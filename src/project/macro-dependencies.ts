@@ -9,7 +9,7 @@ export interface MacroDispatchContext {
 const adapterParentTypes: Readonly<Record<string, readonly string[]>> = {
   databricks: ["spark"],
   redshift: ["postgres"],
-  starburst: ["trino"]
+  starburst: ["trino"],
 };
 
 export function adapterDispatchPrefixes(adapterType: string): string[] {
@@ -26,9 +26,7 @@ export function adapterDispatchPrefixes(adapterType: string): string[] {
 }
 
 function mapping(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function macroIdForName(macros: Record<string, unknown>, name: string, rootPackageName: string): string | undefined {
@@ -42,12 +40,7 @@ function macroIdForName(macros: Record<string, unknown>, name: string, rootPacka
   return firstAvailable;
 }
 
-function dispatchedMacroId(
-  name: string,
-  namespace: string | undefined,
-  macros: Record<string, unknown>,
-  context: MacroDispatchContext
-): string | undefined {
+function dispatchedMacroId(name: string, namespace: string | undefined, macros: Record<string, unknown>, context: MacroDispatchContext): string | undefined {
   if (namespace === undefined) {
     for (const prefix of adapterDispatchPrefixes(context.adapterType)) {
       const id = macroIdForName(macros, `${prefix}__${name}`, context.rootPackageName);
@@ -58,9 +51,7 @@ function dispatchedMacroId(
 
   const macroNamespace = namespace;
   const configured = context.dispatch?.find((entry) => entry.macroNamespace === macroNamespace);
-  const searchOrder = configured?.searchOrder ?? (macroNamespace === "dbt"
-    ? [context.rootPackageName, "dbt"]
-    : [macroNamespace]);
+  const searchOrder = configured?.searchOrder ?? (macroNamespace === "dbt" ? [context.rootPackageName, "dbt"] : [macroNamespace]);
   for (const packageName of searchOrder) {
     for (const prefix of adapterDispatchPrefixes(context.adapterType)) {
       const id = `macro.${packageName}.${prefix}__${name}`;
@@ -70,21 +61,18 @@ function dispatchedMacroId(
   return undefined;
 }
 
-export function macroDependenciesFor(
-  record: Record<string, unknown>,
-  macros: Record<string, unknown>,
-  context: MacroDispatchContext
-): Set<string> {
+export function macroDependenciesFor(record: Record<string, unknown>, macros: Record<string, unknown>, context: MacroDispatchContext): Set<string> {
   const dependencies = new Set<string>();
   const declared = mapping(record.depends_on)?.macros;
   if (Array.isArray(declared)) {
     for (const id of declared) if (typeof id === "string") dependencies.add(id);
   }
 
-  const source = typeof record.macro_sql === "string"
-    ? record.macro_sql
-    : typeof record.raw_code === "string" ? record.raw_code : "";
-  const dispatchPattern = new RegExp(String.raw`\badapter\s*\.\s*dispatch\s*\(\s*(?<nameQuote>['"])(?<name>${JINJA_IDENTIFIER_PATTERN})\k<nameQuote>\s*(?:,\s*(?:(?<namespaceQuote>['"])(?<namespace>${JINJA_IDENTIFIER_PATTERN})\k<namespaceQuote>|macro_namespace\s*=\s*(?<keywordQuote>['"])(?<keywordNamespace>${JINJA_IDENTIFIER_PATTERN})\k<keywordQuote>)\s*)?\)`, "gu");
+  const source = typeof record.macro_sql === "string" ? record.macro_sql : typeof record.raw_code === "string" ? record.raw_code : "";
+  const dispatchPattern = new RegExp(
+    String.raw`\badapter\s*\.\s*dispatch\s*\(\s*(?<nameQuote>['"])(?<name>${JINJA_IDENTIFIER_PATTERN})\k<nameQuote>\s*(?:,\s*(?:(?<namespaceQuote>['"])(?<namespace>${JINJA_IDENTIFIER_PATTERN})\k<namespaceQuote>|macro_namespace\s*=\s*(?<keywordQuote>['"])(?<keywordNamespace>${JINJA_IDENTIFIER_PATTERN})\k<keywordQuote>)\s*)?\)`,
+    "gu",
+  );
   for (const match of source.matchAll(dispatchPattern)) {
     const name = match.groups?.name;
     if (!name) continue;
@@ -98,8 +86,5 @@ export function macroDependenciesFor(
 export function adapterTypeForStateRecord(record: Record<string, unknown>, fallback: string): string {
   const config = mapping(record.config);
   const configured = record.adapter ?? config?.adapter;
-  return typeof configured === "string" && configured.trim().length > 0
-    ? configured.trim().toLowerCase()
-    : fallback;
+  return typeof configured === "string" && configured.trim().length > 0 ? configured.trim().toLowerCase() : fallback;
 }
-

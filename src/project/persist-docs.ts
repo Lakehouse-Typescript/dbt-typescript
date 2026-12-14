@@ -15,7 +15,7 @@ const supportedAdapters = new Set([
   "snowflake",
   "spark",
   "trino",
-  "starburst"
+  "starburst",
 ]);
 
 function sqlString(value: string): string {
@@ -33,16 +33,11 @@ function relationDdlType(metadata: DbtRelationMetadata): RelationDdlType {
 function unsupported(node: DbtNode, adapter: DbtAdapter, detail: string): DbtError {
   return new DbtError(`persist_docs for ${node.resourceType} ${node.name} is not supported by ${adapter.type}: ${detail}`, {
     code: "UNSUPPORTED_PERSIST_DOCS",
-    filePath: node.originalFilePath
+    filePath: node.originalFilePath,
   });
 }
 
-function relationCommentSql(options: {
-  adapter: DbtAdapter;
-  relation: string;
-  relationType: RelationDdlType;
-  description: string;
-}): string {
+function relationCommentSql(options: { adapter: DbtAdapter; relation: string; relationType: RelationDdlType; description: string }): string {
   const { adapter, relation, relationType, description } = options;
   const comment = sqlString(description);
   if (adapter.type === "duckdb" && relationType === "MACRO TABLE") return `COMMENT ON MACRO TABLE ${relation} IS ${comment}`;
@@ -58,13 +53,7 @@ function relationCommentSql(options: {
   return `COMMENT ON ${relationType} ${relation} IS ${comment}`;
 }
 
-function columnCommentSql(options: {
-  adapter: DbtAdapter;
-  relation: string;
-  relationType: RelationDdlType;
-  columnName: string;
-  description: string;
-}): string {
+function columnCommentSql(options: { adapter: DbtAdapter; relation: string; relationType: RelationDdlType; columnName: string; description: string }): string {
   const { adapter, relation, relationType, columnName, description } = options;
   const column = adapter.quote(columnName);
   const comment = sqlString(description);
@@ -85,9 +74,10 @@ export async function persistResourceDocs(options: {
   project: Pick<DbtProjectConfig, "name" | "version" | "raw">;
 }): Promise<void> {
   const { adapter, node, relation, project } = options;
-  const projectFlags = typeof project.raw.flags === "object" && project.raw.flags !== null && !Array.isArray(project.raw.flags)
-    ? project.raw.flags as Record<string, unknown>
-    : {};
+  const projectFlags =
+    typeof project.raw.flags === "object" && project.raw.flags !== null && !Array.isArray(project.raw.flags)
+      ? (project.raw.flags as Record<string, unknown>)
+      : {};
   const persistRelationEnabled = node.config.persistDocs?.relation === true;
   const persistColumnsEnabled = node.config.persistDocs?.columns === true;
   if (adapter.type === "athena" && (persistRelationEnabled || persistColumnsEnabled) && adapter.persistResourceDocs) {
@@ -99,12 +89,14 @@ export async function persistResourceDocs(options: {
     }
     return;
   }
-  const persistRelation = node.config.persistDocs?.relation === true
-    && node.description.trim().length > 0
-    && !(adapter.type === "bigquery" && projectFlags.bigquery_noop_alter_relation_comment === true);
-  const documentedColumns = node.config.persistDocs?.columns === true
-    ? node.columns.filter((column) => typeof column.description === "string" && column.description.trim().length > 0)
-    : [];
+  const persistRelation =
+    node.config.persistDocs?.relation === true &&
+    node.description.trim().length > 0 &&
+    !(adapter.type === "bigquery" && projectFlags.bigquery_noop_alter_relation_comment === true);
+  const documentedColumns =
+    node.config.persistDocs?.columns === true
+      ? node.columns.filter((column) => typeof column.description === "string" && column.description.trim().length > 0)
+      : [];
   if (!persistRelation && documentedColumns.length === 0) return;
   if (!supportedAdapters.has(adapter.type)) throw unsupported(node, adapter, "no comment DDL is defined for this adapter");
 
@@ -113,7 +105,7 @@ export async function persistResourceDocs(options: {
   if (!metadata) {
     throw new DbtError(`Cannot persist documentation for ${node.resourceType} ${node.name}: relation ${relationName} does not exist`, {
       code: "PERSIST_DOCS_RELATION_NOT_FOUND",
-      filePath: node.originalFilePath
+      filePath: node.originalFilePath,
     });
   }
   const objectType = relationDdlType(metadata);
@@ -128,8 +120,7 @@ export async function persistResourceDocs(options: {
     throw unsupported(node, adapter, "DuckDB table macros do not expose column comments");
   }
 
-  if (persistRelation && !(adapter.type === "bigquery" && objectType === "MATERIALIZED VIEW")
-    && !(adapter.type === "exasol" && objectType === "VIEW")) {
+  if (persistRelation && !(adapter.type === "bigquery" && objectType === "MATERIALIZED VIEW") && !(adapter.type === "exasol" && objectType === "VIEW")) {
     await adapter.execute(relationCommentSql({ adapter, relation: relationName, relationType: objectType, description: node.description }));
   }
 
@@ -138,20 +129,22 @@ export async function persistResourceDocs(options: {
 
   const existingColumns = await adapter.getColumnsInRelation(relation);
   for (const column of documentedColumns) {
-    const actual = existingColumns.find((candidate) => column.quote
-      ? candidate.name === column.name
-      : candidate.name.toLowerCase() === column.name.toLowerCase());
+    const actual = existingColumns.find((candidate) =>
+      column.quote ? candidate.name === column.name : candidate.name.toLowerCase() === column.name.toLowerCase(),
+    );
     if (!actual) {
       const message = `persist_docs skipped missing column ${JSON.stringify(column.name)} on ${relationName} (${node.name})`;
       emitDbtWarning("PersistDocsMissingColumn", message, `WARNING ${message}`);
       continue;
     }
-    await adapter.execute(columnCommentSql({
-      adapter,
-      relation: relationName,
-      relationType: objectType,
-      columnName: actual.name,
-      description: column.description ?? ""
-    }));
+    await adapter.execute(
+      columnCommentSql({
+        adapter,
+        relation: relationName,
+        relationType: objectType,
+        columnName: actual.name,
+        description: column.description ?? "",
+      }),
+    );
   }
 }

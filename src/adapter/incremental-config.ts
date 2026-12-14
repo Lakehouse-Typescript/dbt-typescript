@@ -27,7 +27,9 @@ export function incrementalMergeUpdateColumns(columns: string[], config?: ModelC
     return updateColumns.map((column) => {
       const resolved = columnNames.get(column.toLowerCase());
       if (!resolved) {
-        throw new DbtError(`merge_update_columns references column ${JSON.stringify(column)} that is not present in the incremental model`, { code: "INVALID_INCREMENTAL_CONFIG" });
+        throw new DbtError(`merge_update_columns references column ${JSON.stringify(column)} that is not present in the incremental model`, {
+          code: "INVALID_INCREMENTAL_CONFIG",
+        });
       }
       return resolved;
     });

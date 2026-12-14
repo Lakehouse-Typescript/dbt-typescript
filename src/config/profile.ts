@@ -20,10 +20,7 @@ const MULTI_ADAPTER_ENVIRONMENT_VARIABLE = "DBT_ENGINE_EXPERIMENTAL_MULTI_ADAPTE
 
 export function requireExperimentalMultiAdapter(feature: string): void {
   if (process.env[MULTI_ADAPTER_ENVIRONMENT_VARIABLE]?.trim().toLowerCase() === "true") return;
-  throw new DbtError(
-    `${feature} requires ${MULTI_ADAPTER_ENVIRONMENT_VARIABLE}=true`,
-    { code: "MULTI_ADAPTER_EXPERIMENTAL" }
-  );
+  throw new DbtError(`${feature} requires ${MULTI_ADAPTER_ENVIRONMENT_VARIABLE}=true`, { code: "MULTI_ADAPTER_EXPERIMENTAL" });
 }
 
 function asMapping(value: unknown, description: string, filePath: string): Mapping {
@@ -89,7 +86,11 @@ function profileConnections(value: unknown, profileName: string, targetName: str
     }
   }
 
-  if (entries.length === 0) throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} must contain at least one connection`, { code: "INVALID_PROFILE", filePath });
+  if (entries.length === 0)
+    throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} must contain at least one connection`, {
+      code: "INVALID_PROFILE",
+      filePath,
+    });
   const connections = entries.map((entry, index): RawProfileConnection => {
     const description = `Target ${targetName} connection ${index + 1}`;
     const rawTarget = asMapping(entry, description, filePath);
@@ -119,18 +120,24 @@ function profileConnections(value: unknown, profileName: string, targetName: str
       name: typeof rawName === "string" ? rawName.trim() : "default",
       named: typeof rawName === "string",
       isDefault: listShape ? rawDefault === true : true,
-      target
+      target,
     };
   });
 
   const markedDefaults = connections.filter((connection) => connection.isDefault);
   if (markedDefaults.length > 1) {
-    throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} marks more than one connection as default`, { code: "INVALID_PROFILE", filePath });
+    throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} marks more than one connection as default`, {
+      code: "INVALID_PROFILE",
+      filePath,
+    });
   }
 
   const adapterTypes = new Set(connections.map((connection) => connection.adapterType));
   if (markedDefaults.length === 0 && adapterTypes.size > 1) {
-    throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} must mark one connection with default: true`, { code: "INVALID_PROFILE", filePath });
+    throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} must mark one connection with default: true`, {
+      code: "INVALID_PROFILE",
+      filePath,
+    });
   }
   if (markedDefaults.length === 0) connections[0]!.isDefault = true;
 
@@ -139,7 +146,10 @@ function profileConnections(value: unknown, profileName: string, targetName: str
     if (!connection.named) continue;
     const key = `${connection.adapterType}\0${connection.name}`;
     if (explicitNames.has(key)) {
-      throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} repeats connection name ${JSON.stringify(connection.name)} for adapter ${JSON.stringify(connection.adapterType)}`, { code: "INVALID_PROFILE", filePath });
+      throw new DbtError(
+        `Target ${JSON.stringify(targetName)} in profile ${profileName} repeats connection name ${JSON.stringify(connection.name)} for adapter ${JSON.stringify(connection.adapterType)}`,
+        { code: "INVALID_PROFILE", filePath },
+      );
     }
     explicitNames.add(key);
   }
@@ -154,31 +164,44 @@ function profileConnection(
   connection: RawProfileConnection,
   threads: number,
   profilesPath: string,
-  inherited?: { database?: string | null; schema?: string }
+  inherited?: { database?: string | null; schema?: string },
 ): DbtProfileConnection {
   const { adapterType } = connection;
   const target = connection.target;
-  const schema = target.schema ?? target.dataset ?? (adapterType === "lakecompute" ? inherited?.schema : undefined)
-    ?? (adapterType === "salesforce" ? "default" : undefined)
-    ?? (adapterType === "duckdb" || adapterType === "lakecompute" ? "main" : undefined);
+  const schema =
+    target.schema ??
+    target.dataset ??
+    (adapterType === "lakecompute" ? inherited?.schema : undefined) ??
+    (adapterType === "salesforce" ? "default" : undefined) ??
+    (adapterType === "duckdb" || adapterType === "lakecompute" ? "main" : undefined);
   if (typeof schema !== "string") {
-    throw new DbtError(`Target adapter ${JSON.stringify(adapterType)} must define a string schema (or dataset)`, { code: "INVALID_PROFILE", filePath: profilesPath });
+    throw new DbtError(`Target adapter ${JSON.stringify(adapterType)} must define a string schema (or dataset)`, {
+      code: "INVALID_PROFILE",
+      filePath: profilesPath,
+    });
   }
   const databasePathValue = target.path;
   if (adapterType === "duckdb" && databasePathValue !== undefined && typeof databasePathValue !== "string") {
     throw new DbtError(`Target adapter ${JSON.stringify(adapterType)} path must be a string`, { code: "INVALID_PROFILE", filePath: profilesPath });
   }
-  const resolvedDuckDbPath = adapterType === "duckdb" && typeof databasePathValue === "string"
-    ? resolveDuckDbProfilePath(databasePathValue, profilesPath)
-    : undefined;
-  const rawDatabase = target.database ?? target.project ?? target.project_id ?? target.catalog
-    ?? (adapterType === "duckdb" ? duckDbProfileDatabaseName(typeof databasePathValue === "string" ? databasePathValue : undefined) : undefined)
-    ?? (adapterType === "lakecompute" ? inherited?.database : undefined);
+  const resolvedDuckDbPath =
+    adapterType === "duckdb" && typeof databasePathValue === "string" ? resolveDuckDbProfilePath(databasePathValue, profilesPath) : undefined;
+  const rawDatabase =
+    target.database ??
+    target.project ??
+    target.project_id ??
+    target.catalog ??
+    (adapterType === "duckdb" ? duckDbProfileDatabaseName(typeof databasePathValue === "string" ? databasePathValue : undefined) : undefined) ??
+    (adapterType === "lakecompute" ? inherited?.database : undefined);
   const pathValue = target.path;
-  const resolvedPath = pathValue === undefined
-    ? undefined
-    : adapterType === "duckdb" ? resolvedDuckDbPath!
-      : String(pathValue) === ":memory:" ? ":memory:" : path.resolve(project.root, String(pathValue));
+  const resolvedPath =
+    pathValue === undefined
+      ? undefined
+      : adapterType === "duckdb"
+        ? resolvedDuckDbPath!
+        : String(pathValue) === ":memory:"
+          ? ":memory:"
+          : path.resolve(project.root, String(pathValue));
   const targetWithThreads = { ...target, threads };
   return {
     name: connection.name,
@@ -186,17 +209,19 @@ function profileConnection(
     schema,
     ...(rawDatabase === undefined ? {} : { database: rawDatabase === null ? null : String(rawDatabase) }),
     ...(resolvedPath === undefined ? {} : { path: resolvedPath }),
-    threads
+    threads,
   };
 }
 
-function profileTemplateContext(variables: Record<string, unknown>, filePath: string): { environment: nunjucks.Environment; context: Record<string, unknown>; secrets: Map<string, string> } {
+function profileTemplateContext(
+  variables: Record<string, unknown>,
+  filePath: string,
+): { environment: nunjucks.Environment; context: Record<string, unknown>; secrets: Map<string, string> } {
   const secrets = new Map<string, string>();
   const nonce = randomUUID().replace(/\D/g, "");
   const contextArgument = (args: unknown[], index: number, key: string): { found: boolean; value: unknown } => {
     const keywordArguments = args.at(-1);
-    if (typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments)
-      && Object.hasOwn(keywordArguments, key)) {
+    if (typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments) && Object.hasOwn(keywordArguments, key)) {
       return { found: true, value: (keywordArguments as Record<string, unknown>)[key] };
     }
     return index < args.length ? { found: true, value: args[index] } : { found: false, value: undefined };
@@ -247,8 +272,10 @@ function profileTemplateContext(variables: Record<string, unknown>, filePath: st
     if (converted !== undefined) return converted;
     throw new DbtError(`Cannot convert ${JSON.stringify(value)} to a number`, { code: "INVALID_PROFILE", filePath });
   });
-  environment.addFilter("tojson", (value: unknown, ...arguments_: unknown[]) =>
-    new nunjucks.runtime.SafeString(jinjaTojsonFilter(value, arguments_, { code: "INVALID_PROFILE", filePath })));
+  environment.addFilter(
+    "tojson",
+    (value: unknown, ...arguments_: unknown[]) => new nunjucks.runtime.SafeString(jinjaTojsonFilter(value, arguments_, { code: "INVALID_PROFILE", filePath })),
+  );
   const context: Record<string, unknown> = { env_var: envVar, var: variable, dbt_version: DBT_VERSION };
   context.builtins = { env_var: envVar, var: variable, dbt_version: DBT_VERSION };
   return { environment, context, secrets };
@@ -267,18 +294,27 @@ function replaceProfileSecrets(value: unknown, secrets: ReadonlyMap<string, stri
   return value;
 }
 
-function renderProfileData(value: unknown, environment: nunjucks.Environment, context: Record<string, unknown>, filePath: string, secrets: ReadonlyMap<string, string>): unknown {
+function renderProfileData(
+  value: unknown,
+  environment: nunjucks.Environment,
+  context: Record<string, unknown>,
+  filePath: string,
+  secrets: ReadonlyMap<string, string>,
+): unknown {
   if (typeof value === "string") {
     if (!value.includes("{{") && !value.includes("%}") && !value.includes("{#")) return value;
     const expression = value.match(/^\s*\{\{\s*([\s\S]*?)\s*\}\}\s*$/);
     try {
-      const rendered = expression?.[1] !== undefined
-        ? renderNativeJinjaExpression(environment, expression[1], context)
-        : environment.renderString(value, context);
+      const rendered =
+        expression?.[1] !== undefined ? renderNativeJinjaExpression(environment, expression[1], context) : environment.renderString(value, context);
       return replaceProfileSecrets(rendered, secrets);
     } catch (error) {
       if (error instanceof DbtError) throw error;
-      throw new DbtError(`Could not render profiles.yml: ${error instanceof Error ? error.message : String(error)}`, { code: "INVALID_PROFILE", filePath, cause: error });
+      throw new DbtError(`Could not render profiles.yml: ${error instanceof Error ? error.message : String(error)}`, {
+        code: "INVALID_PROFILE",
+        filePath,
+        cause: error,
+      });
     }
   }
   if (Array.isArray(value)) return value.map((entry) => renderProfileData(entry, environment, context, filePath, secrets));
@@ -313,7 +349,10 @@ async function findProfilesFile(project: DbtProject, requestedDirectory?: string
   }
 }
 
-export async function loadProfile(project: DbtProject, options: { profilesDirectory?: string; profileName?: string; targetName?: string; threads?: number; variables?: Record<string, unknown> } = {}): Promise<DbtProfile> {
+export async function loadProfile(
+  project: DbtProject,
+  options: { profilesDirectory?: string; profileName?: string; targetName?: string; threads?: number; variables?: Record<string, unknown> } = {},
+): Promise<DbtProfile> {
   const environmentProfileName = process.env.DBT_ENGINE_PROFILE?.trim() || undefined;
   const profileName = options.profileName ?? environmentProfileName ?? project.config.profile ?? project.config.name;
   const filePath = await findProfilesFile(project, options.profilesDirectory);
@@ -324,12 +363,19 @@ export async function loadProfile(project: DbtProject, options: { profilesDirect
       throw new DbtError(document.errors.map((error) => error.message).join("\n"), { code: "INVALID_PROFILE_YAML", filePath: candidate });
     }
     const renderer = profileTemplateContext(options.variables ?? {}, candidate);
-    const rendered = renderProfileData(yamlToJS(() => document.toJS(), { code: "INVALID_PROFILE_YAML", filePath: candidate }), renderer.environment, renderer.context, candidate, renderer.secrets);
+    const rendered = renderProfileData(
+      yamlToJS(() => document.toJS(), { code: "INVALID_PROFILE_YAML", filePath: candidate }),
+      renderer.environment,
+      renderer.context,
+      candidate,
+      renderer.secrets,
+    );
     return asMapping(rendered, "profiles.yml", candidate);
   };
   const profiles = await readProfiles(filePath);
   const definition = profiles[profileName];
-  if (definition === undefined) throw new DbtError(`Profile ${JSON.stringify(profileName)} was not found in ${filePath}`, { code: "PROFILE_NOT_FOUND", filePath });
+  if (definition === undefined)
+    throw new DbtError(`Profile ${JSON.stringify(profileName)} was not found in ${filePath}`, { code: "PROFILE_NOT_FOUND", filePath });
   const profile = asMapping(definition, `Profile ${profileName}`, filePath);
   const globalConfig = profile.config === undefined ? undefined : asMapping(profile.config, `Profile ${profileName} config`, filePath);
   if (globalConfig) {
@@ -369,16 +415,14 @@ export async function loadProfile(project: DbtProject, options: { profilesDirect
   const targetName = options.targetName ?? environmentTargetName ?? (typeof profile.target === "string" ? profile.target : undefined);
   if (!targetName) throw new DbtError(`Profile ${profileName} does not define a target`, { code: "PROFILE_TARGET_NOT_FOUND", filePath });
   const targetValue = outputs[targetName];
-  if (targetValue === undefined) throw new DbtError(`Target ${JSON.stringify(targetName)} was not found in profile ${profileName}`, { code: "PROFILE_TARGET_NOT_FOUND", filePath });
+  if (targetValue === undefined)
+    throw new DbtError(`Target ${JSON.stringify(targetName)} was not found in profile ${profileName}`, { code: "PROFILE_TARGET_NOT_FOUND", filePath });
   const connections = profileConnections(targetValue, profileName, targetName, filePath);
   const defaultConnection = connections.find((connection) => connection.isDefault);
-  if (!defaultConnection) throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} has no default connection`, { code: "INVALID_PROFILE", filePath });
-  const targetSettings = typeof targetValue === "object" && targetValue !== null && !Array.isArray(targetValue)
-    ? targetValue as Mapping
-    : undefined;
-  const configuredAllowClones = targetSettings?.allow_clones !== undefined
-    ? targetSettings.allow_clones
-    : defaultConnection.target.allow_clones;
+  if (!defaultConnection)
+    throw new DbtError(`Target ${JSON.stringify(targetName)} in profile ${profileName} has no default connection`, { code: "INVALID_PROFILE", filePath });
+  const targetSettings = typeof targetValue === "object" && targetValue !== null && !Array.isArray(targetValue) ? (targetValue as Mapping) : undefined;
+  const configuredAllowClones = targetSettings?.allow_clones !== undefined ? targetSettings.allow_clones : defaultConnection.target.allow_clones;
   if (configuredAllowClones !== undefined && typeof configuredAllowClones !== "boolean") {
     throw new DbtError(`Target ${targetName} allow_clones must be a boolean`, { code: "INVALID_PROFILE", filePath });
   }
@@ -392,32 +436,38 @@ export async function loadProfile(project: DbtProject, options: { profilesDirect
   for (const connection of connections) rawAdapters.set(connection.adapterType, [...(rawAdapters.get(connection.adapterType) ?? []), connection]);
   const adapters: Record<string, DbtProfileAdapter> = {};
   for (const [type, adapterConnections] of rawAdapters) {
-    const defaultIndex = Math.max(0, adapterConnections.findIndex((connection) => connection.isDefault));
+    const defaultIndex = Math.max(
+      0,
+      adapterConnections.findIndex((connection) => connection.isDefault),
+    );
     if (adapterConnections.length > 1) {
       const selectedName = adapterConnections[defaultIndex]?.name ?? adapterConnections[0]?.name ?? "default";
       emitDbtWarning(
         "ProfileConnectionSelection",
         `Target ${JSON.stringify(targetName)} declares ${adapterConnections.length} connections for adapter ${JSON.stringify(type)}; only ${JSON.stringify(selectedName)} is used.`,
-        `WARNING: Target ${JSON.stringify(targetName)} declares multiple ${type} connections; using ${JSON.stringify(selectedName)}.`
+        `WARNING: Target ${JSON.stringify(targetName)} declares multiple ${type} connections; using ${JSON.stringify(selectedName)}.`,
       );
     }
-    const resolvedConnections = adapterConnections.map((connection) => profileConnection(
-      project,
-      connection,
-      threadValue,
-      filePath,
-      connection.adapterType === "lakecompute" && adapterType !== "lakecompute"
-        ? {
-          ...(defaultProfileConnection.database === undefined ? {} : { database: defaultProfileConnection.database }),
-          schema: defaultProfileConnection.schema
-        }
-        : undefined
-    ));
+    const resolvedConnections = adapterConnections.map((connection) =>
+      profileConnection(
+        project,
+        connection,
+        threadValue,
+        filePath,
+        connection.adapterType === "lakecompute" && adapterType !== "lakecompute"
+          ? {
+              ...(defaultProfileConnection.database === undefined ? {} : { database: defaultProfileConnection.database }),
+              schema: defaultProfileConnection.schema,
+            }
+          : undefined,
+      ),
+    );
     adapters[type] = { connections: resolvedConnections, defaultConnection: defaultIndex };
   }
   const selectedAdapter = adapters[adapterType];
   const selectedConnection = selectedAdapter?.connections[selectedAdapter.defaultConnection];
-  if (!selectedConnection) throw new DbtError(`Target ${JSON.stringify(targetName)} has no usable ${JSON.stringify(adapterType)} connection`, { code: "INVALID_PROFILE", filePath });
+  if (!selectedConnection)
+    throw new DbtError(`Target ${JSON.stringify(targetName)} has no usable ${JSON.stringify(adapterType)} connection`, { code: "INVALID_PROFILE", filePath });
   return {
     profileName,
     targetName,
@@ -432,7 +482,7 @@ export async function loadProfile(project: DbtProject, options: { profilesDirect
     ...(selectedConnection.path === undefined ? {} : { path: selectedConnection.path }),
     threads: threadValue,
     credentials: selectedConnection.target,
-    target: selectedConnection.target
+    target: selectedConnection.target,
   };
 }
 
@@ -441,7 +491,9 @@ export function profileForAdapterType(profile: DbtProfile, adapterType: string):
   const adapter = profile.adapters?.[normalized];
   const connection = adapter?.connections[adapter.defaultConnection];
   if (!adapter || !connection) {
-    throw new DbtError(`Adapter ${JSON.stringify(adapterType)} is not declared by profile target ${JSON.stringify(profile.targetName)}`, { code: "ADAPTER_NOT_IN_PROFILE" });
+    throw new DbtError(`Adapter ${JSON.stringify(adapterType)} is not declared by profile target ${JSON.stringify(profile.targetName)}`, {
+      code: "ADAPTER_NOT_IN_PROFILE",
+    });
   }
   const { database: _database, path: _path, ...base } = profile;
   return {
@@ -452,7 +504,7 @@ export function profileForAdapterType(profile: DbtProfile, adapterType: string):
     ...(connection.path === undefined ? {} : { path: connection.path }),
     threads: connection.threads,
     credentials: connection.target,
-    target: connection.target
+    target: connection.target,
   };
 }
 
@@ -475,7 +527,7 @@ export function resolvePropagationTarget(
   profile: DbtProfile | undefined,
   selectedAdapterType: string,
   config: Record<string, unknown>,
-  catalogRequiresSnowflake = false
+  catalogRequiresSnowflake = false,
 ): string | undefined {
   if (selectedAdapterType !== "lakecompute") return undefined;
   const rawPropagation = config.propagate;
@@ -494,7 +546,9 @@ export function resolvePropagationTarget(
   const defaultAdapterType = profile?.defaultAdapterType ?? profile?.adapterType ?? selectedAdapterType;
   const profileAdapterTypes = Object.keys(profile?.adapters ?? { [defaultAdapterType]: undefined });
   if (defaultAdapterType === "bigquery" && catalogRequiresSnowflake) {
-    throw new DbtError("This catalog requires Snowflake propagation, which is not supported with a BigQuery default adapter", { code: "INVALID_PROPAGATION_TARGET" });
+    throw new DbtError("This catalog requires Snowflake propagation, which is not supported with a BigQuery default adapter", {
+      code: "INVALID_PROPAGATION_TARGET",
+    });
   }
   const target = explicit[0];
   if (target !== undefined) {
@@ -502,7 +556,9 @@ export function resolvePropagationTarget(
       throw new DbtError(`Adapter ${JSON.stringify(target)} is not a supported Lake Compute propagation target`, { code: "INVALID_PROPAGATION_TARGET" });
     }
     if (!profileAdapterTypes.includes(target)) {
-      throw new DbtError(`Propagation target ${JSON.stringify(target)} is not declared by profile target ${JSON.stringify(profile?.targetName ?? "default")}`, { code: "ADAPTER_NOT_IN_PROFILE" });
+      throw new DbtError(`Propagation target ${JSON.stringify(target)} is not declared by profile target ${JSON.stringify(profile?.targetName ?? "default")}`, {
+        code: "ADAPTER_NOT_IN_PROFILE",
+      });
     }
     if (target === "bigquery" && defaultAdapterType !== "bigquery") {
       throw new DbtError("BigQuery propagation requires BigQuery to be the profile's default adapter", { code: "INVALID_PROPAGATION_TARGET" });

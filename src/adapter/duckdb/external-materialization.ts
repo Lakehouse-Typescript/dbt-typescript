@@ -75,18 +75,32 @@ function parsePartitionColumns(value: unknown): string[] {
   const columns = Array.isArray(value)
     ? value
     : typeof value === "string"
-      ? value.trim().replace(/^\((.*)\)$/, "$1").split(",")
+      ? value
+          .trim()
+          .replace(/^\((.*)\)$/, "$1")
+          .split(",")
       : undefined;
   if (!columns || columns.some((column) => typeof column !== "string" || !column.trim())) {
     throw invalidConfig("DuckDB external options.partition_by must be a column name or list of column names");
   }
-  return columns.map((column) => String(column).trim().replace(/^"(.*)"$/, "$1").replaceAll('""', '"'));
+  return columns.map((column) =>
+    String(column)
+      .trim()
+      .replace(/^"(.*)"$/, "$1")
+      .replaceAll('""', '"'),
+  );
 }
 
 function optionBoolean(value: unknown): boolean {
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return value !== 0;
-  if (typeof value === "string") return !["false", "0", "f", "no", "n", "off", ""].includes(value.trim().replace(/^['"]|['"]$/g, "").toLowerCase());
+  if (typeof value === "string")
+    return !["false", "0", "f", "no", "n", "off", ""].includes(
+      value
+        .trim()
+        .replace(/^['"]|['"]$/g, "")
+        .toLowerCase(),
+    );
   return Boolean(value);
 }
 
@@ -118,25 +132,19 @@ function extensionOf(location: string): string {
 function resolveFormat(value: unknown, location: string | undefined, options: Record<string, unknown>): DuckDbExternalFormat {
   const configuredFormat = value ?? options.format;
   const inferredFormat = location ? extensionOf(location) : undefined;
-  const candidate = configuredFormat === undefined
-    ? inferredFormat || (location && options.delimiter !== undefined ? "csv" : "parquet")
-    : configuredFormat;
+  const candidate = configuredFormat === undefined ? inferredFormat || (location && options.delimiter !== undefined ? "csv" : "parquet") : configuredFormat;
   if (typeof candidate !== "string" || !["csv", "json", "parquet"].includes(candidate.toLowerCase())) {
     throw invalidConfig(`DuckDB external format must be csv, json, or parquet; received ${JSON.stringify(candidate)}`);
   }
   return candidate.toLowerCase() as DuckDbExternalFormat;
 }
 
-function resolveReadOptions(
-  format: DuckDbExternalFormat,
-  config: Record<string, unknown>,
-  copyOptions: Record<string, unknown>
-): Record<string, unknown> {
+function resolveReadOptions(format: DuckDbExternalFormat, config: Record<string, unknown>, copyOptions: Record<string, unknown>): Record<string, unknown> {
   const configKey = `${format}_read_options`;
   const defaults: Record<DuckDbExternalFormat, Record<string, unknown>> = {
     csv: { auto_detect: true },
     json: { auto_detect: true },
-    parquet: { union_by_name: false }
+    parquet: { union_by_name: false },
   };
   const readOptions = { ...defaults[format], ...normalizeOptions(config[configKey], `${configKey}`) };
   if (format === "csv") {
@@ -159,21 +167,19 @@ function compressedExtension(format: DuckDbExternalFormat, copyOptions: Record<s
   const configuredExtension = copyOptions.file_extension;
   const extension = typeof configuredExtension === "string" ? configuredExtension.replace(/^\./, "") : format;
   if (format !== "csv" && format !== "json") return `.${extension}`;
-  const compression = String(copyOptions.compression ?? "").replace(/^['"]|['"]$/g, "").toLowerCase();
+  const compression = String(copyOptions.compression ?? "")
+    .replace(/^['"]|['"]$/g, "")
+    .toLowerCase();
   const suffix = compression === "gzip" ? ".gz" : compression === "zstd" ? ".zst" : "";
   return `.${extension}${extension.endsWith(suffix) ? "" : suffix}`;
 }
 
-function externalReadLocation(
-  location: string,
-  format: DuckDbExternalFormat,
-  copyOptions: Record<string, unknown>,
-  partitionColumns: string[]
-): string {
-  const multiFile = partitionColumns.length > 0
-    || optionBoolean(copyOptions.per_thread_output)
-    || copyOptions.file_size_bytes !== undefined
-    || copyOptions.row_groups_per_file !== undefined;
+function externalReadLocation(location: string, format: DuckDbExternalFormat, copyOptions: Record<string, unknown>, partitionColumns: string[]): string {
+  const multiFile =
+    partitionColumns.length > 0 ||
+    optionBoolean(copyOptions.per_thread_output) ||
+    copyOptions.file_size_bytes !== undefined ||
+    copyOptions.row_groups_per_file !== undefined;
   if (!multiFile) return location;
   const globs = [location, "*", ...partitionColumns.map(() => "*")];
   return `${globs.join("/")}${compressedExtension(format, copyOptions)}`;
@@ -194,12 +200,13 @@ export function resolveDuckDbExternalMaterialization(options: {
     throw invalidConfig("DuckDB external location must be a non-empty string");
   }
   const locationBeforeDefault = typeof configuredLocation === "string" ? configuredLocation.trim() : undefined;
-  const formatOptions = config.delimiter === undefined
-    ? configuredWriteOptions
-    : { ...configuredWriteOptions, delimiter: config.delimiter };
+  const formatOptions = config.delimiter === undefined ? configuredWriteOptions : { ...configuredWriteOptions, delimiter: config.delimiter };
   const format = resolveFormat(config.format, locationBeforeDefault, formatOptions);
-  if (config.format !== undefined && configuredWriteOptions.format !== undefined
-    && String(config.format).toLowerCase() !== String(configuredWriteOptions.format).toLowerCase()) {
+  if (
+    config.format !== undefined &&
+    configuredWriteOptions.format !== undefined &&
+    String(config.format).toLowerCase() !== String(configuredWriteOptions.format).toLowerCase()
+  ) {
     throw invalidConfig("DuckDB external format conflicts with options.format");
   }
 
@@ -215,18 +222,19 @@ export function resolveDuckDbExternalMaterialization(options: {
   let location = locationBeforeDefault;
   if (!location) {
     const root = options.externalRoot?.trim() || process.cwd();
-    const fileName = writeOptions.partition_by === undefined
-      ? `${options.modelName}.${format}`
-      : options.modelName;
+    const fileName = writeOptions.partition_by === undefined ? `${options.modelName}.${format}` : options.modelName;
     location = joinRoot(root, fileName);
   } else if (!hasUriScheme(location)) {
     location = path.resolve(location);
   }
 
   const lowerLocation = location.toLowerCase();
-  const inferredCompression = format !== "parquet" && /\.(csv|json)\.gz(?:[?#].*)?$/.test(lowerLocation)
-    ? "gzip"
-    : format !== "parquet" && /\.(csv|json)\.zst(?:[?#].*)?$/.test(lowerLocation) ? "zstd" : undefined;
+  const inferredCompression =
+    format !== "parquet" && /\.(csv|json)\.gz(?:[?#].*)?$/.test(lowerLocation)
+      ? "gzip"
+      : format !== "parquet" && /\.(csv|json)\.zst(?:[?#].*)?$/.test(lowerLocation)
+        ? "zstd"
+        : undefined;
   if (inferredCompression && writeOptions.compression === undefined && format !== "parquet") {
     writeOptions.compression = inferredCompression;
   }
@@ -239,12 +247,12 @@ export function resolveDuckDbExternalMaterialization(options: {
   if (partitionColumns.length > 0) {
     writeOptions.partition_by = `(${partitionColumns.map(quoteIdentifier).join(", ")})`;
   }
-  const copyOptionsSql = Object.entries(writeOptions).map(([key, value]) => {
-    const rendered = key === "partition_by"
-      ? String(value)
-      : renderOptionValue(value, `options.${key}`);
-    return `${key.toUpperCase()} ${rendered}`;
-  }).join(", ");
+  const copyOptionsSql = Object.entries(writeOptions)
+    .map(([key, value]) => {
+      const rendered = key === "partition_by" ? String(value) : renderOptionValue(value, `options.${key}`);
+      return `${key.toUpperCase()} ${rendered}`;
+    })
+    .join(", ");
   const readOptions = resolveReadOptions(format, config, writeOptions);
   const readLocation = externalReadLocation(location, format, writeOptions, partitionColumns);
   const localPath = localFilePath(location);
@@ -259,17 +267,12 @@ export function resolveDuckDbExternalMaterialization(options: {
     readOptions,
     partitionColumns,
     needsSentinel: format !== "parquet" || multiFile,
-    csvHeader: format !== "csv" || optionBoolean(writeOptions.header)
+    csvHeader: format !== "csv" || optionBoolean(writeOptions.header),
   };
 }
 
-export function renderDuckDbExternalViewQuery(
-  materialization: DuckDbExternalMaterialization,
-  columns: DbtAdapterColumn[],
-  empty: boolean
-): string {
-  const reader = materialization.format === "parquet" ? "read_parquet"
-    : materialization.format === "json" ? "read_json" : "read_csv";
+export function renderDuckDbExternalViewQuery(materialization: DuckDbExternalMaterialization, columns: DbtAdapterColumn[], empty: boolean): string {
+  const reader = materialization.format === "parquet" ? "read_parquet" : materialization.format === "json" ? "read_json" : "read_csv";
   const readOptions = { ...materialization.readOptions };
   if (materialization.format === "csv" && !materialization.csvHeader && readOptions.names === undefined) {
     const partitionNames = new Set(materialization.partitionColumns.map((column) => column.toLowerCase()));
@@ -277,8 +280,6 @@ export function renderDuckDbExternalViewQuery(
   }
   const optionsSql = Object.entries(readOptions).map(([key, value]) => `${key} = ${renderOptionValue(value, `${reader}.${key}`)}`);
   const from = `${reader}(${quoteLiteral(materialization.readLocation)}${optionsSql.length ? `, ${optionsSql.join(", ")}` : ""})`;
-  const emptyFilter = empty && columns.length > 0
-    ? `\nWHERE ${columns.map((column) => `${quoteIdentifier(column.name)} IS NOT NULL`).join(" AND ")}`
-    : "";
+  const emptyFilter = empty && columns.length > 0 ? `\nWHERE ${columns.map((column) => `${quoteIdentifier(column.name)} IS NOT NULL`).join(" AND ")}` : "";
   return `SELECT * FROM ${from}${emptyFilter}`;
 }

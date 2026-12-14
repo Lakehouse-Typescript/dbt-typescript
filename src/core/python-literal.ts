@@ -37,7 +37,10 @@ export class PythonBytes extends Uint8Array {
 }
 
 export class PythonComplex {
-  constructor(readonly real: number, readonly imag: number) {
+  constructor(
+    readonly real: number,
+    readonly imag: number,
+  ) {
     Object.freeze(this);
   }
 
@@ -173,8 +176,7 @@ export class PythonDictionary extends Map<unknown, unknown> {
 
 function pythonLiteralString(value: unknown): string {
   if (typeof value === "string") {
-    const escaped = value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")
-      .replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t");
+    const escaped = value.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t");
     return `'${escaped}'`;
   }
   if (value === null) return "None";
@@ -186,7 +188,9 @@ function pythonLiteralString(value: unknown): string {
   if (value instanceof Set) return value.size === 0 ? "set()" : `{${[...value].map(pythonLiteralString).join(", ")}}`;
   if (value instanceof Map) return `{${[...value].map(([key, entry]) => `${pythonLiteralString(key)}: ${pythonLiteralString(entry)}`).join(", ")}}`;
   if (typeof value === "object" && value !== null) {
-    return `{${Object.entries(value).map(([key, entry]) => `${pythonLiteralString(key)}: ${pythonLiteralString(entry)}`).join(", ")}}`;
+    return `{${Object.entries(value)
+      .map(([key, entry]) => `${pythonLiteralString(key)}: ${pythonLiteralString(entry)}`)
+      .join(", ")}}`;
   }
   return String(value);
 }
@@ -201,10 +205,7 @@ export function pythonNumberValue(value: unknown): number | bigint | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "bigint") return value;
   const parsed = parsePythonLiteral(String(value).trim());
-  return parsed.parsed
-    && (typeof parsed.value === "bigint" || typeof parsed.value === "number" && Number.isFinite(parsed.value))
-    ? parsed.value
-    : undefined;
+  return parsed.parsed && (typeof parsed.value === "bigint" || (typeof parsed.value === "number" && Number.isFinite(parsed.value))) ? parsed.value : undefined;
 }
 
 export function parsePythonLiteral(source: string): ParsedPythonLiteral {
@@ -253,8 +254,16 @@ export function parsePythonLiteral(source: string): ParsedPythonLiteral {
           continue;
         }
         const simpleEscapes: Record<string, string> = {
-          a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\x0b",
-          "\\": "\\", "'": "'", '"': '"'
+          a: "\x07",
+          b: "\b",
+          f: "\f",
+          n: "\n",
+          r: "\r",
+          t: "\t",
+          v: "\x0b",
+          "\\": "\\",
+          "'": "'",
+          '"': '"',
         };
         if (Object.hasOwn(simpleEscapes, escaped)) {
           value += simpleEscapes[escaped];
@@ -293,15 +302,14 @@ export function parsePythonLiteral(source: string): ParsedPythonLiteral {
     let end = index;
     while (/[rRuUbB]/.test(source[end] ?? "")) end += 1;
     const prefix = source.slice(index, end).toLowerCase();
-    return ["r", "u", "b", "br", "rb"].includes(prefix)
-      && (source[end] === "'" || source[end] === '"');
+    return ["r", "u", "b", "br", "rb"].includes(prefix) && (source[end] === "'" || source[end] === '"');
   };
   const readStringToken = (): { kind: "text"; value: string } | { kind: "bytes"; value: PythonBytes } => {
     let end = index;
     while (/[rRuUbB]/.test(source[end] ?? "")) end += 1;
     const prefix = source.slice(index, end).toLowerCase();
     const hasQuote = source[end] === "'" || source[end] === '"';
-    if (!hasQuote || prefix !== "" && !["r", "u", "b", "br", "rb"].includes(prefix)) {
+    if (!hasQuote || (prefix !== "" && !["r", "u", "b", "br", "rb"].includes(prefix))) {
       throw new Error("Invalid string prefix");
     }
     index = end;
@@ -328,7 +336,9 @@ export function parsePythonLiteral(source: string): ParsedPythonLiteral {
   };
   const readNumber = (): number | bigint | PythonComplex => {
     const remainder = source.slice(index);
-    const match = remainder.match(/^[+-]?(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[oO][0-7](?:_?[0-7])*|0[bB][01](?:_?[01])*|(?:(?:0|[1-9](?:_?\d)*)(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?)/);
+    const match = remainder.match(
+      /^[+-]?(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[oO][0-7](?:_?[0-7])*|0[bB][01](?:_?[01])*|(?:(?:0|[1-9](?:_?\d)*)(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?)/,
+    );
     if (!match) throw new Error("Invalid number literal");
     const token = match[0];
     const following = remainder[token.length] ?? "";
@@ -352,9 +362,7 @@ export function parsePythonLiteral(source: string): ParsedPythonLiteral {
     const sign = normalized.startsWith("-") ? -1n : 1n;
     const unsigned = normalized.replace(/^[+-]/, "");
     const integer = BigInt(unsigned) * sign;
-    return integer <= BigInt(Number.MAX_SAFE_INTEGER) && integer >= BigInt(Number.MIN_SAFE_INTEGER)
-      ? Number(integer)
-      : integer;
+    return integer <= BigInt(Number.MAX_SAFE_INTEGER) && integer >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(integer) : integer;
   };
   const readNumericValue = (): number | bigint | PythonComplex => {
     const first = readNumber();
@@ -387,7 +395,11 @@ export function parsePythonLiteral(source: string): ParsedPythonLiteral {
       index += 5;
       return new PythonSet();
     }
-    for (const [name, value] of [["True", true], ["False", false], ["None", null]] as const) {
+    for (const [name, value] of [
+      ["True", true],
+      ["False", false],
+      ["None", null],
+    ] as const) {
       if (source.startsWith(name, index) && !/[\w]/.test(source[index + name.length] ?? "")) {
         index += name.length;
         return value;
@@ -495,4 +507,3 @@ export function parsePythonLiteral(source: string): ParsedPythonLiteral {
     return { parsed: false };
   }
 }
-

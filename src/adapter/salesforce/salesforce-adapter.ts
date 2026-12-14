@@ -13,7 +13,7 @@ import type {
   ModelConfig,
   QueryResult,
   RelationParts,
-  SnapshotOptions
+  SnapshotOptions,
 } from "../../core/types.js";
 
 type Mapping = Record<string, unknown>;
@@ -27,7 +27,7 @@ interface SalesforceQueryResponse extends Mapping {
 }
 
 function mapping(value: unknown): Mapping {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Mapping : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Mapping) : {};
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -67,7 +67,10 @@ function normalizedApiVersion(value: unknown): string {
 function salesforceObjectName(identifier: string): string {
   const value = identifier.endsWith("__dll") ? identifier : `${identifier}__dll`;
   if (!/^[A-Za-z][A-Za-z0-9_]*__dll$/.test(value)) {
-    throw new DbtError(`Salesforce Data 360 model name ${JSON.stringify(identifier)} must start with a letter and contain only letters, numbers, or underscores`, { code: "INVALID_MODEL_NAME" });
+    throw new DbtError(
+      `Salesforce Data 360 model name ${JSON.stringify(identifier)} must start with a letter and contain only letters, numbers, or underscores`,
+      { code: "INVALID_MODEL_NAME" },
+    );
   }
   return value;
 }
@@ -75,7 +78,9 @@ function salesforceObjectName(identifier: string): string {
 function dataTransformName(identifier: string): string {
   const base = identifier.replace(/__dll$/, "");
   if (base.includes("__")) {
-    throw new DbtError(`Salesforce Data 360 model name ${JSON.stringify(identifier)} cannot contain a double underscore before the __dll suffix`, { code: "INVALID_MODEL_NAME" });
+    throw new DbtError(`Salesforce Data 360 model name ${JSON.stringify(identifier)} cannot contain a double underscore before the __dll suffix`, {
+      code: "INVALID_MODEL_NAME",
+    });
   }
   let name = `dbt_${base}`.replace(/[^A-Za-z0-9_]/g, "_");
   if (name.length > 40) name = `dbt_${base.slice(0, 27)}_${createHash("sha256").update(base).digest("hex").slice(0, 8)}`;
@@ -86,7 +91,10 @@ function dataTransformName(identifier: string): string {
 }
 
 function fieldType(sqlType: string): string {
-  const type = sqlType.trim().toLowerCase().replace(/\s*\(.*\)$/, "");
+  const type = sqlType
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\(.*\)$/, "");
   if (["bool", "boolean"].includes(type)) return "Boolean";
   if (type === "date") return "Date";
   if (["timestamp", "datetime", "timestamp with time zone", "timestamp without time zone"].includes(type)) return "DateTime";
@@ -110,7 +118,7 @@ function resultRows(payload: Mapping, columns: string[]): unknown[][] {
 
 function metadataColumns(payload: Mapping): DbtAdapterColumn[] {
   const metadata = payload.metadata;
-  const fields = Array.isArray(metadata) ? metadata : Array.isArray(mapping(metadata).fields) ? mapping(metadata).fields as unknown[] : [];
+  const fields = Array.isArray(metadata) ? metadata : Array.isArray(mapping(metadata).fields) ? (mapping(metadata).fields as unknown[]) : [];
   return fields.flatMap((entry) => {
     const field = mapping(entry);
     const name = stringValue(field.name) ?? stringValue(field.fieldName) ?? stringValue(field.label);
@@ -125,9 +133,7 @@ function queryStatus(payload: Mapping): string {
 }
 
 function queryIdentifier(payload: Mapping): string | undefined {
-  return stringValue(mapping(payload.status).queryId)
-    ?? stringValue(payload.queryId)
-    ?? stringValue(payload.queryID);
+  return stringValue(mapping(payload.status).queryId) ?? stringValue(payload.queryId) ?? stringValue(payload.queryID);
 }
 
 function isQueryComplete(payload: Mapping): boolean {
@@ -138,10 +144,12 @@ function isQueryComplete(payload: Mapping): boolean {
 
 function apiErrorMessage(payload: unknown): string | undefined {
   if (Array.isArray(payload)) {
-    const messages = payload.map((entry) => {
-      const item = mapping(entry);
-      return stringValue(item.message) ?? stringValue(item.error_description);
-    }).filter((entry): entry is string => entry !== undefined);
+    const messages = payload
+      .map((entry) => {
+        const item = mapping(entry);
+        return stringValue(item.message) ?? stringValue(item.error_description);
+      })
+      .filter((entry): entry is string => entry !== undefined);
     if (messages.length > 0) return messages.join("; ");
   }
   const record = mapping(payload);
@@ -200,12 +208,14 @@ export class SalesforceData360Adapter implements DbtAdapter {
     }
     const now = Math.floor(Date.now() / 1000);
     const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-    const claims = base64Url(JSON.stringify({
-      iss: this.clientId,
-      sub: this.username,
-      aud: this.loginUrl,
-      exp: now + 180
-    }));
+    const claims = base64Url(
+      JSON.stringify({
+        iss: this.clientId,
+        sub: this.username,
+        aud: this.loginUrl,
+        exp: now + 180,
+      }),
+    );
     const unsignedToken = `${header}.${claims}`;
     const signer = createSign("RSA-SHA256");
     signer.update(unsignedToken);
@@ -213,7 +223,7 @@ export class SalesforceData360Adapter implements DbtAdapter {
     const assertion = `${unsignedToken}.${signer.sign(this.privateKey, "base64url")}`;
     const body = new URLSearchParams({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion
+      assertion,
     });
     let response: Response;
     try {
@@ -221,14 +231,18 @@ export class SalesforceData360Adapter implements DbtAdapter {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body,
-        signal: AbortSignal.timeout(30_000)
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (error) {
       throw new DbtError(`Could not reach Salesforce login URL ${JSON.stringify(this.loginUrl)}`, { code: "SALESFORCE_AUTH_FAILED", cause: error });
     }
     const text = await response.text();
     let payload: unknown;
-    try { payload = text ? JSON.parse(text) : {}; } catch { payload = { message: text }; }
+    try {
+      payload = text ? JSON.parse(text) : {};
+    } catch {
+      payload = { message: text };
+    }
     if (!response.ok) {
       throw new DbtError(`Salesforce JWT authentication failed: ${apiErrorMessage(payload) ?? response.statusText}`, { code: "SALESFORCE_AUTH_FAILED" });
     }
@@ -266,7 +280,11 @@ export class SalesforceData360Adapter implements DbtAdapter {
     }
     const text = await response.text();
     let payload: unknown;
-    try { payload = text ? JSON.parse(text) : {}; } catch { payload = { message: text }; }
+    try {
+      payload = text ? JSON.parse(text) : {};
+    } catch {
+      payload = { message: text };
+    }
     if (!response.ok) {
       const code = response.status === 404 ? "SALESFORCE_API_NOT_FOUND" : "SALESFORCE_API_ERROR";
       throw new DbtError(`Salesforce ${method} ${url.pathname} failed (${response.status}): ${apiErrorMessage(payload) ?? response.statusText}`, { code });
@@ -286,10 +304,12 @@ export class SalesforceData360Adapter implements DbtAdapter {
   }
 
   private async querySql(sql: string, fetchRows: boolean): Promise<SalesforceQueryResponse> {
-    const response = mapping(await this.apiRequest(this.queryPath(), {
-      method: "POST",
-      body: { sql, adaptiveTimeout: 15, rowLimit: fetchRows ? 2_000 : 1 }
-    }));
+    const response = mapping(
+      await this.apiRequest(this.queryPath(), {
+        method: "POST",
+        body: { sql, adaptiveTimeout: 15, rowLimit: fetchRows ? 2_000 : 1 },
+      }),
+    );
     const firstMetadata = metadataColumns(response);
     const firstColumns = firstMetadata.map((column) => column.name);
     const queryId = queryIdentifier(response);
@@ -354,7 +374,7 @@ export class SalesforceData360Adapter implements DbtAdapter {
       columnTypes,
       rows,
       rowCount: Number.isFinite(rowCount) ? rowCount : rows.length,
-      ...(queryId === undefined ? {} : { queryId })
+      ...(queryId === undefined ? {} : { queryId }),
     };
   }
 
@@ -370,7 +390,7 @@ export class SalesforceData360Adapter implements DbtAdapter {
         ...(options.fetch ? { columnTypes: result.columnTypes } : {}),
         rows: options.fetch ? result.rows : [],
         rowCount: result.rowCount,
-        ...(result.queryId === undefined ? {} : { queryId: result.queryId })
+        ...(result.queryId === undefined ? {} : { queryId: result.queryId }),
       };
     };
     return runtime?.trackAdapterQuery ? runtime.trackAdapterQuery(query, run) : run();
@@ -446,7 +466,9 @@ export class SalesforceData360Adapter implements DbtAdapter {
     contractEnforced?: boolean;
   }): Promise<void> {
     if (options.materialized !== "table") {
-      throw new DbtError(`Salesforce Data 360 supports table materialization; received ${JSON.stringify(options.materialized)}`, { code: "UNSUPPORTED_MATERIALIZATION" });
+      throw new DbtError(`Salesforce Data 360 supports table materialization; received ${JSON.stringify(options.materialized)}`, {
+        code: "UNSUPPORTED_MATERIALIZATION",
+      });
     }
     const modelConfig = options.modelConfig ?? {};
     const primaryKey = modelConfig.primary_key;
@@ -455,22 +477,28 @@ export class SalesforceData360Adapter implements DbtAdapter {
     }
     const category = modelConfig.category;
     if (typeof category !== "string" || category.toLowerCase() !== "profile") {
-      throw new DbtError(`Salesforce Data 360 model ${JSON.stringify(options.relation.identifier)} requires category='Profile'`, { code: "INVALID_MODEL_CONFIG" });
+      throw new DbtError(`Salesforce Data 360 model ${JSON.stringify(options.relation.identifier)} requires category='Profile'`, {
+        code: "INVALID_MODEL_CONFIG",
+      });
     }
     const objectName = salesforceObjectName(options.relation.identifier);
     const transformName = dataTransformName(objectName);
     if (await this.relationExists({ ...options.relation, identifier: objectName })) {
-      throw new DbtError(`Salesforce Data 360 model ${objectName} already exists; remove its Data 360 transform and DLO before rebuilding`, { code: "SALESFORCE_MODEL_ALREADY_EXISTS" });
+      throw new DbtError(`Salesforce Data 360 model ${objectName} already exists; remove its Data 360 transform and DLO before rebuilding`, {
+        code: "SALESFORCE_MODEL_ALREADY_EXISTS",
+      });
     }
     const sql = cleanSql(options.sql);
     if (!sql) throw new DbtError(`Model ${objectName} compiled to an empty query`, { code: "EMPTY_MODEL" });
     const header = options.sqlHeader?.trim();
     const query = header ? `${header}\n${sql}` : sql;
-    const columns = options.contract?.columns.map((column) => ({ name: column.name, type: column.dataType })) ?? await this.getColumnsInQuery(query);
+    const columns = options.contract?.columns.map((column) => ({ name: column.name, type: column.dataType })) ?? (await this.getColumnsInQuery(query));
     if (columns.length === 0) throw new DbtError(`Salesforce Data 360 could not discover columns for ${objectName}`, { code: "MODEL_COLUMNS_UNAVAILABLE" });
     const invalidColumns = columns.filter((column) => !column.name.endsWith("__c"));
     if (invalidColumns.length > 0) {
-      throw new DbtError(`Salesforce Data 360 columns must end with __c: ${invalidColumns.map((column) => column.name).join(", ")}`, { code: "INVALID_MODEL_COLUMN_NAME" });
+      throw new DbtError(`Salesforce Data 360 columns must end with __c: ${invalidColumns.map((column) => column.name).join(", ")}`, {
+        code: "INVALID_MODEL_COLUMN_NAME",
+      });
     }
     if (!columns.some((column) => column.name.toLowerCase() === primaryKey.toLowerCase())) {
       throw new DbtError(`Salesforce Data 360 primary_key ${JSON.stringify(primaryKey)} must be returned by the model query`, { code: "INVALID_MODEL_CONFIG" });
@@ -479,7 +507,7 @@ export class SalesforceData360Adapter implements DbtAdapter {
       name: column.name,
       label: column.name.replace(/__c$/, "").replaceAll("_", " "),
       type: fieldType(column.type),
-      isPrimaryKey: column.name.toLowerCase() === primaryKey.toLowerCase()
+      isPrimaryKey: column.name.toLowerCase() === primaryKey.toLowerCase(),
     }));
     const transform = {
       name: transformName,
@@ -487,8 +515,8 @@ export class SalesforceData360Adapter implements DbtAdapter {
       type: "BATCH",
       definition: {
         expression: sql,
-        outputDataObjects: [{ name: objectName, label: objectName, category: "Profile", fields }]
-      }
+        outputDataObjects: [{ name: objectName, label: objectName, category: "Profile", fields }],
+      },
     };
     await this.apiRequest(`/services/data/v${this.apiVersion}/ssot/data-transforms`, { method: "POST", body: transform });
     await this.apiRequest(`/services/data/v${this.apiVersion}/ssot/data-transforms/${encodeURIComponent(transformName)}/actions/run`, { method: "POST" });

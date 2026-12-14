@@ -48,7 +48,7 @@ npm test
 
 ### Source formatting and linting
 
-Biome formats selected CLI, compiler, planner, adapter modules, and test files. Run `npm run format` to apply their style, `npm run format:check` to verify formatting, and `npm run lint` to run static checks across the source and test trees. CI runs formatting and lint checks on both supported Node.js versions.
+Biome formats the full TypeScript source and test trees. Run `npm run format` to apply the style, `npm run format:check` to verify formatting, and `npm run lint` to run static checks across both trees. CI runs formatting and lint checks on both supported Node.js versions.
 
 The package provides the `dbt-typescript` command and the shorter `dbt-ts` alias. Use `mf-typescript` for semantic-layer commands. Run a command from a dbt project directory, pass `--project-dir`, or set `DBT_ENGINE_PROJECT_DIR`. The CLI option takes precedence over the environment variable; without either, dbt searches the current directory and its parents. Artifact output defaults to `target/`; `--target-path` takes precedence over `DBT_ENGINE_TARGET_PATH`, which takes precedence over `target-path` in `dbt_project.yml`:
 

@@ -35,9 +35,7 @@ export function parseUnrenderedPropertyYaml(source: string): Record<string, unkn
     expressions.push(expression);
     return marker;
   });
-  masked = masked
-    .replace(/\{%[\s\S]*?%\}/g, (tag) => tag.replace(/[^\r\n]/g, " "))
-    .replace(/\{#[\s\S]*?#\}/g, (comment) => comment.replace(/[^\r\n]/g, " "));
+  masked = masked.replace(/\{%[\s\S]*?%\}/g, (tag) => tag.replace(/[^\r\n]/g, " ")).replace(/\{#[\s\S]*?#\}/g, (comment) => comment.replace(/[^\r\n]/g, " "));
   try {
     const document = parseDocument(masked, { uniqueKeys: false, prettyErrors: true });
     if (document.errors.length > 0) return undefined;

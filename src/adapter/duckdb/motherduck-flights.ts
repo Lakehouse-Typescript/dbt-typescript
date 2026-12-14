@@ -56,8 +56,16 @@ function configNumber(value: unknown, field: string, defaultValue: number, minim
 export function duckDbFlightsConfig(value: unknown): DuckDbFlightsConfig {
   const config = configMapping(value, "flights");
   const supportedKeys = new Set([
-    "enabled_by_default", "access_token_name", "max_runtime_sec", "instance_type", "timeout_sec",
-    "poll_interval_sec", "log_lines", "log_url_template", "requirements", "duckdb_version"
+    "enabled_by_default",
+    "access_token_name",
+    "max_runtime_sec",
+    "instance_type",
+    "timeout_sec",
+    "poll_interval_sec",
+    "log_lines",
+    "log_url_template",
+    "requirements",
+    "duckdb_version",
   ]);
   for (const key of Object.keys(config)) {
     if (!supportedKeys.has(key)) throw new DbtError(`DuckDB profile flights contains unknown setting ${JSON.stringify(key)}`, { code: "INVALID_PROFILE" });
@@ -88,7 +96,7 @@ export function duckDbFlightsConfig(value: unknown): DuckDbFlightsConfig {
     requirements: (config.requirements as string[] | undefined)?.map((entry) => entry.trim()).filter(Boolean) ?? [],
     ...(config.duckdb_version === undefined || config.duckdb_version === null
       ? {}
-      : { duckdbVersion: configString(config.duckdb_version, "flights.duckdb_version") })
+      : { duckdbVersion: configString(config.duckdb_version, "flights.duckdb_version") }),
   };
 }
 
@@ -98,7 +106,9 @@ export function duckDbPythonSubmissionMethod(config: ModelConfig, flights: DuckD
   if (typeof value !== "string") throw new DbtError("DuckDB Python model submission_method must be 'local' or 'flight'", { code: "INVALID_MODEL_CONFIG" });
   const method = value.trim().toLowerCase();
   if (method !== "local" && method !== "flight") {
-    throw new DbtError(`Unsupported DuckDB Python model submission_method ${JSON.stringify(value)}; expected 'local' or 'flight'`, { code: "INVALID_MODEL_CONFIG" });
+    throw new DbtError(`Unsupported DuckDB Python model submission_method ${JSON.stringify(value)}; expected 'local' or 'flight'`, {
+      code: "INVALID_MODEL_CONFIG",
+    });
   }
   return method;
 }
@@ -124,7 +134,7 @@ function buildRequirements(config: DuckDbFlightsConfig, modelConfig: ModelConfig
   const packages = [
     `duckdb==${config.duckdbVersion ?? duckdbVersion.replace(/^v/i, "")}`,
     ...config.requirements,
-    ...((modelPackages as string[] | undefined) ?? [])
+    ...((modelPackages as string[] | undefined) ?? []),
   ];
   const resolved = new Map<string, string>();
   const passthrough: string[] = [];
@@ -138,19 +148,24 @@ function buildRequirements(config: DuckDbFlightsConfig, modelConfig: ModelConfig
   const requirements = [...passthrough, ...resolved.values()].join("\n") + "\n";
   const size = Buffer.byteLength(requirements, "utf8");
   if (size > maxRequirementsBytes) {
-    throw new DbtError(`Python model requirements are too large for a MotherDuck Flight: ${size} bytes exceeds the ${maxRequirementsBytes} byte limit`, { code: "FLIGHT_REQUIREMENTS_TOO_LARGE" });
+    throw new DbtError(`Python model requirements are too large for a MotherDuck Flight: ${size} bytes exceeds the ${maxRequirementsBytes} byte limit`, {
+      code: "FLIGHT_REQUIREMENTS_TOO_LARGE",
+    });
   }
   return requirements;
 }
 
-function buildFlightSource(options: PythonModelOptions, runtime: {
-  refs: Record<string, string>;
-  sources: Record<string, string>;
-  thisSql: string;
-  outputSql: string;
-  outputSchemaSql: string;
-  settingsSql: string[];
-}): string {
+function buildFlightSource(
+  options: PythonModelOptions,
+  runtime: {
+    refs: Record<string, string>;
+    sources: Record<string, string>;
+    thisSql: string;
+    outputSql: string;
+    outputSchemaSql: string;
+    settingsSql: string[];
+  },
+): string {
   const payload = JSON.stringify({
     config: options.config,
     relation: options.relation,
@@ -160,12 +175,15 @@ function buildFlightSource(options: PythonModelOptions, runtime: {
     thisSql: runtime.thisSql,
     outputSql: runtime.outputSql,
     outputSchemaSql: runtime.outputSchemaSql,
-    settingsSql: runtime.settingsSql
+    settingsSql: runtime.settingsSql,
   });
   const source = `${options.code.trimStart()}\n\nimport json as __dbt_json\n__dbt_flight_config = __dbt_json.loads(${pyString(payload)})\n\n${flightEntrypoint}`;
   const size = Buffer.byteLength(source, "utf8");
   if (size > maxSourceBytes) {
-    throw new DbtError(`Python model is too large to run as a MotherDuck Flight: ${size} bytes exceeds the ${maxSourceBytes} byte limit`, { code: "FLIGHT_SOURCE_TOO_LARGE", ...modelFileOptions(options) });
+    throw new DbtError(`Python model is too large to run as a MotherDuck Flight: ${size} bytes exceeds the ${maxSourceBytes} byte limit`, {
+      code: "FLIGHT_SOURCE_TOO_LARGE",
+      ...modelFileOptions(options),
+    });
   }
   return source;
 }
@@ -256,17 +274,21 @@ export class MotherDuckFlightRunner {
   constructor(
     private readonly config: DuckDbFlightsConfig,
     private readonly query: Query,
-    private readonly log: (level: "debug" | "warn", message: string) => void = () => undefined
+    private readonly log: (level: "debug" | "warn", message: string) => void = () => undefined,
   ) {}
 
-  async submit(options: PythonModelOptions, runtime: {
-    thisSql: string;
-    outputSql: string;
-    outputSchemaSql: string;
-    settingsSql: string[];
-    duckdbVersion: string;
-  }): Promise<void> {
-    if (!options.outputRelation) throw new DbtError("DuckDB Python Flight requires an output relation", { code: "PYTHON_MODEL_OUTPUT_MISSING", ...modelFileOptions(options) });
+  async submit(
+    options: PythonModelOptions,
+    runtime: {
+      thisSql: string;
+      outputSql: string;
+      outputSchemaSql: string;
+      settingsSql: string[];
+      duckdbVersion: string;
+    },
+  ): Promise<void> {
+    if (!options.outputRelation)
+      throw new DbtError("DuckDB Python Flight requires an output relation", { code: "PYTHON_MODEL_OUTPUT_MISSING", ...modelFileOptions(options) });
     const name = this.flightName(options);
     const instanceType = this.instanceType(options.config);
     const spec: FlightSpec = {
@@ -276,12 +298,12 @@ export class MotherDuckFlightRunner {
         thisSql: runtime.thisSql,
         outputSql: runtime.outputSql,
         outputSchemaSql: runtime.outputSchemaSql,
-        settingsSql: runtime.settingsSql
+        settingsSql: runtime.settingsSql,
       }),
       requirements: buildRequirements(this.config, options.config, runtime.duckdbVersion),
       ...(instanceType ? { instanceType } : {}),
       ...(this.config.accessTokenName ? { accessTokenName: this.config.accessTokenName } : {}),
-      ...(this.config.maxRuntimeSec !== undefined ? { maxRuntimeSec: this.config.maxRuntimeSec } : {})
+      ...(this.config.maxRuntimeSec !== undefined ? { maxRuntimeSec: this.config.maxRuntimeSec } : {}),
     };
     const flightId = await this.upsertFlight(name, spec);
     const runNumber = await this.startRun(flightId);
@@ -290,18 +312,25 @@ export class MotherDuckFlightRunner {
     if (result.status !== "SUCCEEDED") {
       throw new DbtError(
         `Python model failed on MotherDuck Flight '${name}' (run ${runNumber}, status ${result.status}, exit code ${result.exitCode ?? "unknown"}).\n${await this.logPointer(flightId, runNumber)}`,
-        { code: "PYTHON_MODEL_EXECUTION_FAILED", ...modelFileOptions(options) }
+        { code: "PYTHON_MODEL_EXECUTION_FAILED", ...modelFileOptions(options) },
       );
     }
   }
 
   private flightName(options: PythonModelOptions): string {
     const relation = options.relation;
-    const name = options.flightName ?? ["dbt", options.modelPackageName, relation.database, relation.schema, relation.identifier].filter((part) => typeof part === "string" && part.length > 0).join("-");
+    const name =
+      options.flightName ??
+      ["dbt", options.modelPackageName, relation.database, relation.schema, relation.identifier]
+        .filter((part) => typeof part === "string" && part.length > 0)
+        .join("-");
     const safeName = name.replace(/[^A-Za-z0-9_.-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "");
     if (!safeName) throw new DbtError("The Flight name resolved to an empty value", { code: "INVALID_FLIGHT_NAME", ...modelFileOptions(options) });
     if (safeName.length > maxFlightNameLength) {
-      throw new DbtError(`Flight name '${safeName}' is ${safeName.length} characters, over MotherDuck's ${maxFlightNameLength} character limit`, { code: "INVALID_FLIGHT_NAME", ...modelFileOptions(options) });
+      throw new DbtError(`Flight name '${safeName}' is ${safeName.length} characters, over MotherDuck's ${maxFlightNameLength} character limit`, {
+        code: "INVALID_FLIGHT_NAME",
+        ...modelFileOptions(options),
+      });
     }
     return safeName;
   }
@@ -338,7 +367,10 @@ export class MotherDuckFlightRunner {
       this.flightIds.delete(name);
       const existingId = await this.findFlight(name);
       if (!existingId) {
-        throw new DbtError(`A MotherDuck Flight named '${name}' already exists but is not available to this account. Use a unique model alias to give this project's Flights distinct names.`, { code: "FLIGHT_NAME_CONFLICT", cause: error });
+        throw new DbtError(
+          `A MotherDuck Flight named '${name}' already exists but is not available to this account. Use a unique model alias to give this project's Flights distinct names.`,
+          { code: "FLIGHT_NAME_CONFLICT", cause: error },
+        );
       }
       return this.upsertFlight(name, spec);
     }
@@ -349,7 +381,9 @@ export class MotherDuckFlightRunner {
     if (cached) return cached;
     const pageSize = 200;
     for (let offset = 0; ; offset += pageSize) {
-      const rows = await this.fetchRows(`SELECT flight_id, flight_name FROM MD_LIST_FLIGHTS("limit" := ${pageSize}, "offset" := ${offset}, owner_only := true)`);
+      const rows = await this.fetchRows(
+        `SELECT flight_id, flight_name FROM MD_LIST_FLIGHTS("limit" := ${pageSize}, "offset" := ${offset}, owner_only := true)`,
+      );
       for (const row of rows) {
         if (row[0] !== undefined && row[1] !== undefined) this.flightIds.set(String(row[1]), String(row[0]));
       }
@@ -363,11 +397,16 @@ export class MotherDuckFlightRunner {
     const current = await this.fetchOne(`SELECT current_version FROM MD_GET_FLIGHT(flight_id := ${quoteLiteral(flightId)})`);
     const version = current?.[0];
     if (version === undefined || version === null) return false;
-    const fields: Array<[string, string | number]> = [["source_code", spec.source], ["requirements_txt", spec.requirements]];
+    const fields: Array<[string, string | number]> = [
+      ["source_code", spec.source],
+      ["requirements_txt", spec.requirements],
+    ];
     if (spec.accessTokenName) fields.push(["access_token_name", spec.accessTokenName]);
     if (spec.maxRuntimeSec !== undefined) fields.push(["max_runtime_sec", spec.maxRuntimeSec]);
     if (spec.instanceType) fields.push(["instance_type", spec.instanceType]);
-    const row = await this.fetchOne(`SELECT ${fields.map(([column]) => column).join(", ")} FROM MD_GET_FLIGHT_VERSION(flight_id := ${quoteLiteral(flightId)}, version_number := ${Number(version)})`);
+    const row = await this.fetchOne(
+      `SELECT ${fields.map(([column]) => column).join(", ")} FROM MD_GET_FLIGHT_VERSION(flight_id := ${quoteLiteral(flightId)}, version_number := ${Number(version)})`,
+    );
     return Boolean(row && row.length === fields.length && fields.every(([, expected], index) => row[index] === expected));
   }
 
@@ -393,7 +432,7 @@ export class MotherDuckFlightRunner {
         }
         throw new DbtError(
           `Timed out after ${this.config.timeoutSec}s waiting for MotherDuck Flight '${name}' run ${runNumber} (last status: ${status}). ${cancelled ? "The run was cancelled." : "The run could not be confirmed as cancelled."}\n${await this.logPointer(flightId, runNumber)}`,
-          { code: "FLIGHT_RUN_TIMEOUT" }
+          { code: "FLIGHT_RUN_TIMEOUT" },
         );
       }
       await new Promise<void>((resolve) => setTimeout(resolve, this.config.pollIntervalSec * 1000));
@@ -417,7 +456,7 @@ export class MotherDuckFlightRunner {
     if (this.config.logLines <= 0) return `Logs: ${url}`;
     try {
       const rows = await this.fetchRows(
-        `SELECT line FROM MD_GET_FLIGHT_LOGS(flight_id := ${quoteLiteral(flightId)}, run_number := ${runNumber}, "limit" := ${this.config.logLines}, "order" := 'desc') ORDER BY line_number`
+        `SELECT line FROM MD_GET_FLIGHT_LOGS(flight_id := ${quoteLiteral(flightId)}, run_number := ${runNumber}, "limit" := ${this.config.logLines}, "order" := 'desc') ORDER BY line_number`,
       );
       const tail = rows.map((row) => String(row[0] ?? "")).join("\n");
       return [`Logs: ${url}`, tail].filter(Boolean).join("\n");

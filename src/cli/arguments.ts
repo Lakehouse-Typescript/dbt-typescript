@@ -186,19 +186,26 @@ const VALUE_OPTIONS = new Map<string, keyof CliArguments>([
   ["--jinja-render-mode", "jinjaRenderMode"],
   ["--warn-error-options", "warnErrorOptions"],
   ["--add-package", "addPackages"],
-  ["--source", "packageSource"]
+  ["--source", "packageSource"],
 ]);
 
 const DEPRECATED_NO_EFFECT_FLAGS = new Set([
   "--inline-direct",
-  "--log-cache-events", "--no-log-cache-events",
-  "--partial-parse-file-diff", "--no-partial-parse-file-diff",
-  "--partial-parse", "--no-partial-parse",
-  "--show-resource-report", "--no-show-resource-report",
-  "--single-threaded", "--no-single-threaded",
-  "--use-experimental-parser", "--no-use-experimental-parser",
+  "--log-cache-events",
+  "--no-log-cache-events",
+  "--partial-parse-file-diff",
+  "--no-partial-parse-file-diff",
+  "--partial-parse",
+  "--no-partial-parse",
+  "--show-resource-report",
+  "--no-show-resource-report",
+  "--single-threaded",
+  "--no-single-threaded",
+  "--use-experimental-parser",
+  "--no-use-experimental-parser",
   "--empty-catalog",
-  "--inject-ephemeral-ctes", "--no-inject-ephemeral-ctes"
+  "--inject-ephemeral-ctes",
+  "--no-inject-ephemeral-ctes",
 ]);
 
 function staticAnalysisMode(value: string, source: string): StaticAnalysisMode {
@@ -232,7 +239,8 @@ function logFormat(value: string, source: string): LogFormat {
 
 function logLevelFile(value: string, source: string): LogLevelFile {
   const normalized = value.trim().toLowerCase();
-  if (normalized === "trace" || normalized === "debug" || normalized === "info" || normalized === "warn" || normalized === "error" || normalized === "none") return normalized;
+  if (normalized === "trace" || normalized === "debug" || normalized === "info" || normalized === "warn" || normalized === "error" || normalized === "none")
+    return normalized;
   throw new DbtError(`${source} must be trace, debug, info, warn, error, or none`, { code: "CLI_USAGE" });
 }
 
@@ -255,9 +263,10 @@ export function parseArguments(args: string[]): CliArguments {
   const deferFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_DEFER, "DBT_ENGINE_DEFER") ?? false;
   const profilesDirectoryFromEnvironment = process.env.DBT_ENGINE_PROFILES_DIR?.trim() || undefined;
   const targetNameFromEnvironment = process.env.DBT_ENGINE_TARGET?.trim() || undefined;
-  const indirectSelectionFromEnvironment = process.env.DBT_ENGINE_INDIRECT_SELECTION === undefined
-    ? undefined
-    : indirectSelectionMode(process.env.DBT_ENGINE_INDIRECT_SELECTION, "DBT_ENGINE_INDIRECT_SELECTION");
+  const indirectSelectionFromEnvironment =
+    process.env.DBT_ENGINE_INDIRECT_SELECTION === undefined
+      ? undefined
+      : indirectSelectionMode(process.env.DBT_ENGINE_INDIRECT_SELECTION, "DBT_ENGINE_INDIRECT_SELECTION");
   const fullRefreshFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_FULL_REFRESH, "DBT_ENGINE_FULL_REFRESH");
   const emptyFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_EMPTY, "DBT_ENGINE_EMPTY");
   const favorStateFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_FAVOR_STATE, "DBT_ENGINE_FAVOR_STATE");
@@ -276,26 +285,31 @@ export function parseArguments(args: string[]): CliArguments {
   const printFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_PRINT ?? process.env.DBT_PRINT, "DBT_PRINT");
   const writeJsonFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_WRITE_JSON ?? process.env.DBT_WRITE_JSON, "DBT_WRITE_JSON");
   const introspectFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_INTROSPECT ?? process.env.DBT_INTROSPECT, "DBT_INTROSPECT");
-  const cacheSelectedOnlyFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_CACHE_SELECTED_ONLY ?? process.env.DBT_CACHE_SELECTED_ONLY, "DBT_CACHE_SELECTED_ONLY");
+  const cacheSelectedOnlyFromEnvironment = booleanEnvironment(
+    process.env.DBT_ENGINE_CACHE_SELECTED_ONLY ?? process.env.DBT_CACHE_SELECTED_ONLY,
+    "DBT_CACHE_SELECTED_ONLY",
+  );
   const populateCacheFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_POPULATE_CACHE ?? process.env.DBT_POPULATE_CACHE, "DBT_POPULATE_CACHE");
   const batchTestsFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_BATCH_TESTS, "DBT_ENGINE_BATCH_TESTS");
   const partialParseFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_PARTIAL_PARSE ?? process.env.DBT_PARTIAL_PARSE, "DBT_ENGINE_PARTIAL_PARSE");
-  const sqlParseFromEnvironment = process.env.DBT_ENGINE_SQLPARSE === undefined
-    ? undefined
-    : parseSqlParseSettings(process.env.DBT_ENGINE_SQLPARSE, "DBT_ENGINE_SQLPARSE");
+  const sqlParseFromEnvironment =
+    process.env.DBT_ENGINE_SQLPARSE === undefined ? undefined : parseSqlParseSettings(process.env.DBT_ENGINE_SQLPARSE, "DBT_ENGINE_SQLPARSE");
   const staticParserFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_STATIC_PARSER ?? process.env.DBT_STATIC_PARSER, "DBT_ENGINE_STATIC_PARSER");
   const warnErrorFromEnvironment = booleanEnvironment(process.env.DBT_ENGINE_WARN_ERROR ?? process.env.WARN_ERROR, "WARN_ERROR");
-  const warnErrorOptionsFromEnvironment = process.env.DBT_WARN_ERROR_OPTIONS === undefined
-    ? undefined
-    : parseWarnErrorOptions(process.env.DBT_WARN_ERROR_OPTIONS, "DBT_WARN_ERROR_OPTIONS");
+  const warnErrorOptionsFromEnvironment =
+    process.env.DBT_WARN_ERROR_OPTIONS === undefined ? undefined : parseWarnErrorOptions(process.env.DBT_WARN_ERROR_OPTIONS, "DBT_WARN_ERROR_OPTIONS");
   const output: CliArguments = {
     command: "help",
     positional,
     ...(process.env.DBT_ENGINE_LOG_PATH?.trim() ? { logPath: process.env.DBT_ENGINE_LOG_PATH } : {}),
     ...(process.env.DBT_ENGINE_LOG_FORMAT?.trim() ? { logFormat: logFormat(process.env.DBT_ENGINE_LOG_FORMAT, "DBT_ENGINE_LOG_FORMAT") } : {}),
     ...(process.env.DBT_ENGINE_LOG_LEVEL?.trim() ? { logLevel: logLevel(process.env.DBT_ENGINE_LOG_LEVEL, "DBT_ENGINE_LOG_LEVEL") } : {}),
-    ...(process.env.DBT_ENGINE_LOG_FORMAT_FILE?.trim() ? { logFormatFile: logFormatFile(process.env.DBT_ENGINE_LOG_FORMAT_FILE, "DBT_ENGINE_LOG_FORMAT_FILE") } : {}),
-    ...(process.env.DBT_ENGINE_LOG_LEVEL_FILE?.trim() ? { logLevelFile: logLevelFile(process.env.DBT_ENGINE_LOG_LEVEL_FILE, "DBT_ENGINE_LOG_LEVEL_FILE") } : {}),
+    ...(process.env.DBT_ENGINE_LOG_FORMAT_FILE?.trim()
+      ? { logFormatFile: logFormatFile(process.env.DBT_ENGINE_LOG_FORMAT_FILE, "DBT_ENGINE_LOG_FORMAT_FILE") }
+      : {}),
+    ...(process.env.DBT_ENGINE_LOG_LEVEL_FILE?.trim()
+      ? { logLevelFile: logLevelFile(process.env.DBT_ENGINE_LOG_LEVEL_FILE, "DBT_ENGINE_LOG_LEVEL_FILE") }
+      : {}),
     ...(debugFromEnvironment === undefined ? {} : { debug: debugFromEnvironment }),
     ...(quietFromEnvironment === undefined ? {} : { quiet: quietFromEnvironment }),
     ...(useColorsFromEnvironment === undefined ? {} : { useColors: useColorsFromEnvironment }),
@@ -334,7 +348,7 @@ export function parseArguments(args: string[]): CliArguments {
     upgrade: false,
     lockOnly: false,
     help: false,
-    version: false
+    version: false,
   };
   let commandFound = false;
   const providedOptions = new Set<string>();
@@ -467,7 +481,12 @@ export function parseArguments(args: string[]): CliArguments {
       (output.deprecatedCliFlags ??= []).push(arg.startsWith("-r") ? "-r" : "--record-timing-info");
       continue;
     }
-    if (arg === "--printer-width" || arg.startsWith("--printer-width=") || arg === "--partial-parse-file-path" || arg.startsWith("--partial-parse-file-path=")) {
+    if (
+      arg === "--printer-width" ||
+      arg.startsWith("--printer-width=") ||
+      arg === "--partial-parse-file-path" ||
+      arg.startsWith("--partial-parse-file-path=")
+    ) {
       const optionName = arg.startsWith("--printer-width") ? "--printer-width" : "--partial-parse-file-path";
       const equalsIndex = arg.indexOf("=");
       let value = equalsIndex < 0 ? undefined : arg.slice(equalsIndex + 1);
@@ -715,9 +734,8 @@ export function parseArguments(args: string[]): CliArguments {
       output.batchTests = true;
       continue;
     }
-    const manSchemaOption = arg === "--schema" || arg.startsWith("--schema=")
-      ? "schema"
-      : arg === "--pre-schema" || arg.startsWith("--pre-schema=") ? "preSchema" : undefined;
+    const manSchemaOption =
+      arg === "--schema" || arg.startsWith("--schema=") ? "schema" : arg === "--pre-schema" || arg.startsWith("--pre-schema=") ? "preSchema" : undefined;
     if (manSchemaOption) {
       const inlineValue = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : undefined;
       const values = output[manSchemaOption] ?? (output[manSchemaOption] = []);
@@ -743,7 +761,8 @@ export function parseArguments(args: string[]): CliArguments {
         output.warnErrorOptions = parseWarnErrorOptions(value, optionName);
       } else if (option === "vars" || option === "macroArgs") {
         const document = parseDocument(value, { uniqueKeys: true, prettyErrors: true });
-        if (document.errors.length > 0) throw new DbtError(`Invalid YAML passed to ${arg}: ${document.errors.map((error) => error.message).join("; ")}`, { code: "CLI_USAGE" });
+        if (document.errors.length > 0)
+          throw new DbtError(`Invalid YAML passed to ${arg}: ${document.errors.map((error) => error.message).join("; ")}`, { code: "CLI_USAGE" });
         const parsed = yamlToJS(() => document.toJS(), { code: "CLI_USAGE" });
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new DbtError(`${arg} must be a YAML mapping`, { code: "CLI_USAGE" });
         if (option === "vars") output.vars = parsed as Record<string, unknown>;
@@ -791,7 +810,10 @@ export function parseArguments(args: string[]): CliArguments {
         if (option === "select" && output.namedSelector !== undefined) {
           throw new DbtError("--selector cannot be combined with --select", { code: "CLI_USAGE" });
         }
-        (output as unknown as Record<string, unknown>)[option] = previous && (option === "select" || option === "exclude" || option === "resourceType" || option === "excludeResourceType") ? `${String(previous)} ${value}` : value;
+        (output as unknown as Record<string, unknown>)[option] =
+          previous && (option === "select" || option === "exclude" || option === "resourceType" || option === "excludeResourceType")
+            ? `${String(previous)} ${value}`
+            : value;
       }
       continue;
     }
@@ -834,7 +856,19 @@ export function parseArguments(args: string[]): CliArguments {
     throw new DbtError("--schema and --pre-schema can only be used with man", { code: "CLI_USAGE" });
   }
   const resourceTypeFilterCommands = new Set([
-    "build", "check", "clone", "compile", "freshness", "list", "ls", "run", "seed", "show", "snapshot", "source", "test"
+    "build",
+    "check",
+    "clone",
+    "compile",
+    "freshness",
+    "list",
+    "ls",
+    "run",
+    "seed",
+    "show",
+    "snapshot",
+    "source",
+    "test",
   ]);
   if (resourceTypeFilterCommands.has(output.command)) {
     const resourceTypes = process.env.DBT_RESOURCE_TYPES?.trim() || process.env.DBT_ENGINE_RESOURCE_TYPES?.trim();
@@ -1003,11 +1037,42 @@ Options:
 `;
 
 const SHARED_HELP_OPTIONS = [
-  "--project-dir", "--profiles-dir", "--profile", "--target", "--target-path", "--threads", "--vars", "--feature",
-  "--version-check", "--no-version-check", "--no-parallel", "--log-path", "--log-format", "--log-level", "--log-format-file", "--log-level-file",
-  "--otel-file-name", "--otel-parquet-file-name", "--export-to-otlp", "--send-anonymous-usage-stats", "--no-send-anonymous-usage-stats", "--fail-fast", "--warn-error", "--warn-error-options",
-  "--write-json", "--no-write-json", "--debug", "--quiet", "--use-colors", "--use-colors-file", "--hints-enabled", "--cache-selected-only", "--populate-cache",
-  "--static-parser", "--help", "--version"
+  "--project-dir",
+  "--profiles-dir",
+  "--profile",
+  "--target",
+  "--target-path",
+  "--threads",
+  "--vars",
+  "--feature",
+  "--version-check",
+  "--no-version-check",
+  "--no-parallel",
+  "--log-path",
+  "--log-format",
+  "--log-level",
+  "--log-format-file",
+  "--log-level-file",
+  "--otel-file-name",
+  "--otel-parquet-file-name",
+  "--export-to-otlp",
+  "--send-anonymous-usage-stats",
+  "--no-send-anonymous-usage-stats",
+  "--fail-fast",
+  "--warn-error",
+  "--warn-error-options",
+  "--write-json",
+  "--no-write-json",
+  "--debug",
+  "--quiet",
+  "--use-colors",
+  "--use-colors-file",
+  "--hints-enabled",
+  "--cache-selected-only",
+  "--populate-cache",
+  "--static-parser",
+  "--help",
+  "--version",
 ] as const;
 
 const COMMAND_HELP_OPTIONS: Readonly<Record<string, readonly string[]>> = {
@@ -1017,26 +1082,293 @@ const COMMAND_HELP_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   "login status": [],
   "state explain": ["--log-file", "--select", "--exclude", "--verbose"],
   deps: ["--upgrade", "--lock", "--add-package", "--source", "--ai-provider"],
-  clone: ["--state", "--state-mode", "--manage-state", "--no-manage-state", "--select", "--exclude", "--selector", "--resource-type", "--exclude-resource-type", "--full-refresh", "--defer", "--favor-state", "--ai-provider"],
+  clone: [
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--select",
+    "--exclude",
+    "--selector",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--full-refresh",
+    "--defer",
+    "--favor-state",
+    "--ai-provider",
+  ],
   debug: ["--connection", "--config-dir"],
   parse: ["--write-catalog", "--write-index", "--no-write-index", "--show-all-deprecations", "--info-schema-dir", "--ai-provider"],
-  compile: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--inline", "--full-refresh", "--defer-state", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--defer", "--favor-state", "--introspect", "--static-analysis", "--sqlparse", "--write-catalog", "--write-index", "--no-write-index", "--info-schema-dir", "--ai-provider"],
-  run: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--indirect-selection", "--full-refresh", "--empty", "--sample", "--event-time-start", "--event-time-end", "--defer-state", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--defer", "--favor-state", "--sqlparse", "--write-catalog", "--write-index", "--no-write-index", "--info-schema-dir", "--ai-provider"],
-  build: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--indirect-selection", "--full-refresh", "--empty", "--sample", "--event-time-start", "--event-time-end", "--defer-state", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--defer", "--favor-state", "--skip-checks", "--store-failures", "--batch-tests", "--use-fast-test-edges", "--static-analysis", "--sqlparse", "--write-catalog", "--write-index", "--no-write-index", "--info-schema-dir", "--ai-provider"],
+  compile: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--inline",
+    "--full-refresh",
+    "--defer-state",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--defer",
+    "--favor-state",
+    "--introspect",
+    "--static-analysis",
+    "--sqlparse",
+    "--write-catalog",
+    "--write-index",
+    "--no-write-index",
+    "--info-schema-dir",
+    "--ai-provider",
+  ],
+  run: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--indirect-selection",
+    "--full-refresh",
+    "--empty",
+    "--sample",
+    "--event-time-start",
+    "--event-time-end",
+    "--defer-state",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--defer",
+    "--favor-state",
+    "--sqlparse",
+    "--write-catalog",
+    "--write-index",
+    "--no-write-index",
+    "--info-schema-dir",
+    "--ai-provider",
+  ],
+  build: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--indirect-selection",
+    "--full-refresh",
+    "--empty",
+    "--sample",
+    "--event-time-start",
+    "--event-time-end",
+    "--defer-state",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--defer",
+    "--favor-state",
+    "--skip-checks",
+    "--store-failures",
+    "--batch-tests",
+    "--use-fast-test-edges",
+    "--static-analysis",
+    "--sqlparse",
+    "--write-catalog",
+    "--write-index",
+    "--no-write-index",
+    "--info-schema-dir",
+    "--ai-provider",
+  ],
   check: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--limit", "--ai-provider"],
-  test: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--indirect-selection", "--full-refresh", "--store-failures", "--batch-tests", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--defer-state", "--defer", "--favor-state", "--static-analysis", "--sqlparse", "--ai-provider"],
-  retry: ["--select", "--selector", "--exclude", "--full-refresh", "--empty", "--sample", "--event-time-start", "--event-time-end", "--store-failures", "--batch-tests", "--static-analysis", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--defer-state", "--defer", "--favor-state", "--write-index", "--no-write-index", "--info-schema-dir", "--ai-provider"],
+  test: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--indirect-selection",
+    "--full-refresh",
+    "--store-failures",
+    "--batch-tests",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--defer-state",
+    "--defer",
+    "--favor-state",
+    "--static-analysis",
+    "--sqlparse",
+    "--ai-provider",
+  ],
+  retry: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--full-refresh",
+    "--empty",
+    "--sample",
+    "--event-time-start",
+    "--event-time-end",
+    "--store-failures",
+    "--batch-tests",
+    "--static-analysis",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--defer-state",
+    "--defer",
+    "--favor-state",
+    "--write-index",
+    "--no-write-index",
+    "--info-schema-dir",
+    "--ai-provider",
+  ],
   "run-operation": ["--args", "--sql", "--adapter", "--full-refresh", "--ai-provider"],
-  docs: ["--output-dir", "--compile", "--no-compile", "--target-path", "--host", "--port", "--no-open", "--full-refresh", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--write-index", "--no-write-index", "--info-schema-dir", "--ai-provider"],
-  "docs generate": ["--output-dir", "--compile", "--no-compile", "--full-refresh", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--write-index", "--no-write-index", "--info-schema-dir", "--sqlparse", "--ai-provider"],
+  docs: [
+    "--output-dir",
+    "--compile",
+    "--no-compile",
+    "--target-path",
+    "--host",
+    "--port",
+    "--no-open",
+    "--full-refresh",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--write-index",
+    "--no-write-index",
+    "--info-schema-dir",
+    "--ai-provider",
+  ],
+  "docs generate": [
+    "--output-dir",
+    "--compile",
+    "--no-compile",
+    "--full-refresh",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--write-index",
+    "--no-write-index",
+    "--info-schema-dir",
+    "--sqlparse",
+    "--ai-provider",
+  ],
   "docs serve": ["--target-path", "--host", "--port", "--no-open", "--ai-provider"],
-  freshness: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--write-index", "--no-write-index", "--info-schema-dir", "--sqlparse", "--ai-provider"],
-  show: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--inline", "--info", "--limit", "--output", "--adapter", "--introspect", "--static-analysis", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--defer-state", "--defer", "--favor-state", "--info-schema-dir", "--sqlparse", "--ai-provider"],
+  freshness: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--write-index",
+    "--no-write-index",
+    "--info-schema-dir",
+    "--sqlparse",
+    "--ai-provider",
+  ],
+  show: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--inline",
+    "--info",
+    "--limit",
+    "--output",
+    "--adapter",
+    "--introspect",
+    "--static-analysis",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--defer-state",
+    "--defer",
+    "--favor-state",
+    "--info-schema-dir",
+    "--sqlparse",
+    "--ai-provider",
+  ],
   source: ["--ai-provider"],
-  "source freshness": ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--write-index", "--no-write-index", "--info-schema-dir", "--sqlparse", "--ai-provider"],
-  list: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--indirect-selection", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--output", "--output-keys", "--ai-provider"],
-  seed: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--full-refresh", "--empty", "--show", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--defer-state", "--defer", "--favor-state", "--sqlparse", "--ai-provider"],
-  snapshot: ["--select", "--selector", "--exclude", "--resource-type", "--exclude-resource-type", "--full-refresh", "--state", "--state-mode", "--manage-state", "--no-manage-state", "--defer-state", "--defer", "--favor-state", "--sqlparse", "--ai-provider"],
+  "source freshness": [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--write-index",
+    "--no-write-index",
+    "--info-schema-dir",
+    "--sqlparse",
+    "--ai-provider",
+  ],
+  list: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--indirect-selection",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--output",
+    "--output-keys",
+    "--ai-provider",
+  ],
+  seed: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--full-refresh",
+    "--empty",
+    "--show",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--defer-state",
+    "--defer",
+    "--favor-state",
+    "--sqlparse",
+    "--ai-provider",
+  ],
+  snapshot: [
+    "--select",
+    "--selector",
+    "--exclude",
+    "--resource-type",
+    "--exclude-resource-type",
+    "--full-refresh",
+    "--state",
+    "--state-mode",
+    "--manage-state",
+    "--no-manage-state",
+    "--defer-state",
+    "--defer",
+    "--favor-state",
+    "--sqlparse",
+    "--ai-provider",
+  ],
   system: [],
   "system install-drivers": [],
   state: [],
@@ -1045,30 +1377,33 @@ const COMMAND_HELP_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   lint: ["--config", "--rules", "--exclude-rules", "--fix", "--changed", "--layout", "--jinja-render-mode"],
   lsp: ["--static-analysis"],
   man: ["--schema", "--pre-schema"],
-  completions: []
+  completions: [],
 };
 
 const NO_EFFECT_CLI_OPTIONS = new Set([
   ...DEPRECATED_NO_EFFECT_FLAGS,
-  "--show", "-r", "--record-timing-info", "--printer-width", "--partial-parse-file-path",
-  "--print", "--no-print", "--clean-project-files-only", "--no-clean-project-files-only"
+  "--show",
+  "-r",
+  "--record-timing-info",
+  "--printer-width",
+  "--partial-parse-file-path",
+  "--print",
+  "--no-print",
+  "--clean-project-files-only",
+  "--no-clean-project-files-only",
 ]);
 
 function commandOptionTarget(args: CliArguments): string {
-  const command = args.command === "help"
-    ? normalizeHelpCommand(args.positional[0] ?? "help")
-    : normalizeHelpCommand(args.command);
+  const command = args.command === "help" ? normalizeHelpCommand(args.positional[0] ?? "help") : normalizeHelpCommand(args.command);
   const subcommand = args.command === "help" ? args.positional[1] : args.positional[0];
   const validSubcommands: Readonly<Record<string, readonly string[]>> = {
     docs: ["generate", "serve"],
     login: ["status"],
     source: ["freshness"],
     state: ["explain"],
-    system: ["install-drivers"]
+    system: ["install-drivers"],
   };
-  return subcommand !== undefined && validSubcommands[command]?.includes(subcommand)
-    ? `${command} ${subcommand}`
-    : command;
+  return subcommand !== undefined && validSubcommands[command]?.includes(subcommand) ? `${command} ${subcommand}` : command;
 }
 
 function canonicalCommandOption(option: string, command: string): string {
@@ -1106,7 +1441,7 @@ function canonicalCommandOption(option: string, command: string): string {
     "--no-populate-cache": "--populate-cache",
     "--no-partial-parse": "--partial-parse",
     "--no-static-parser": "--static-parser",
-    "--no-use-fast-test-edges": "--use-fast-test-edges"
+    "--no-use-fast-test-edges": "--use-fast-test-edges",
   };
   if (option === "-s") return command === "init" ? "--skip-profile-setup" : "--select";
   if (option === "-l") return command === "state" || command === "state explain" ? "--log-file" : "--layout";
@@ -1162,7 +1497,7 @@ const COMMAND_HELP_USAGE: Readonly<Record<string, string>> = {
   lint: "dbt lint [<path> ...] [options]",
   lsp: "dbt lsp [options]",
   man: "dbt man [options]",
-  completions: "dbt completions <shell>"
+  completions: "dbt completions <shell>",
 };
 
 const COMMAND_HELP_DESCRIPTIONS: Readonly<Record<string, string>> = {
@@ -1172,7 +1507,7 @@ const COMMAND_HELP_DESCRIPTIONS: Readonly<Record<string, string>> = {
   source: "Evaluate configured source freshness",
   state: "Explain decisions from the most recent dbt State log",
   system: "Manage supported ADBC warehouse drivers",
-  completions: "Generate shell completion scripts"
+  completions: "Generate shell completion scripts",
 };
 
 function helpOptionLines(): string[] {
@@ -1194,9 +1529,7 @@ function commandHelpDescription(command: string): string {
     if (separator < 0) continue;
     const label = trimmed.slice(0, separator).trim();
     const aliases = label.split(",").map((value) => value.trim());
-    const matches = label === command
-      || label.startsWith(`${command} `)
-      || aliases.includes(command);
+    const matches = label === command || label.startsWith(`${command} `) || aliases.includes(command);
     if (!matches) continue;
     return trimmed.slice(separator).trim();
   }
@@ -1210,9 +1543,10 @@ function normalizeHelpCommand(command: string): string {
 }
 
 export function commandHelpText(command: string, positional: readonly string[] = []): string {
-  const input = command === "help"
-    ? [...positional]
-    : [command, ...(["docs", "login", "source", "state", "system"].includes(command) && positional[0] ? [positional[0]] : [])];
+  const input =
+    command === "help"
+      ? [...positional]
+      : [command, ...(["docs", "login", "source", "state", "system"].includes(command) && positional[0] ? [positional[0]] : [])];
   if (input.length === 0) return HELP_TEXT;
   if (input.length > 2) throw new DbtError("Command help accepts a command and at most one subcommand", { code: "CLI_USAGE" });
 
@@ -1222,15 +1556,13 @@ export function commandHelpText(command: string, positional: readonly string[] =
     login: ["status"],
     source: ["freshness"],
     state: ["explain"],
-    system: ["install-drivers"]
+    system: ["install-drivers"],
   };
   const subcommand = input[1];
   if (subcommand !== undefined && validSubcommands[root] && !validSubcommands[root].includes(subcommand)) {
     throw new DbtError(`Unknown ${root} command ${JSON.stringify(subcommand)}`, { code: "CLI_USAGE" });
   }
-  const target = subcommand !== undefined && validSubcommands[root]?.includes(subcommand)
-    ? `${root} ${subcommand}`
-    : root;
+  const target = subcommand !== undefined && validSubcommands[root]?.includes(subcommand) ? `${root} ${subcommand}` : root;
   const optionKeys = COMMAND_HELP_OPTIONS[target];
   const usage = COMMAND_HELP_USAGE[target];
   if (!optionKeys || !usage) throw new DbtError(`Unknown command ${JSON.stringify(input.join(" "))}`, { code: "CLI_USAGE" });
@@ -1245,16 +1577,46 @@ export function commandHelpText(command: string, positional: readonly string[] =
   return [
     `dbt-typescript\n\nUsage: ${usage.replace(/^dbt /, "dbt-typescript ")}\n\n${description}.`,
     ...(optionSection.length === 0 ? [] : ["\nOptions:", ...optionSection]),
-    "\nUse `dbt-typescript --help` to list all commands and shared options."
+    "\nUse `dbt-typescript --help` to list all commands and shared options.",
   ].join("\n");
 }
 
 export const COMPLETION_SHELLS = ["bash", "elvish", "fish", "powershell", "zsh"] as const;
 
 const COMPLETION_COMMANDS = [
-  "init", "login", "state", "deps", "clone", "debug", "parse", "compile", "run", "build", "check", "test", "retry",
-  "run-operation", "docs", "freshness", "show", "source", "list", "ls", "seed", "snapshot", "system", "clean",
-  "format", "fmt", "lint", "lsp", "man", "completions", "help", "sl", "mf"
+  "init",
+  "login",
+  "state",
+  "deps",
+  "clone",
+  "debug",
+  "parse",
+  "compile",
+  "run",
+  "build",
+  "check",
+  "test",
+  "retry",
+  "run-operation",
+  "docs",
+  "freshness",
+  "show",
+  "source",
+  "list",
+  "ls",
+  "seed",
+  "snapshot",
+  "system",
+  "clean",
+  "format",
+  "fmt",
+  "lint",
+  "lsp",
+  "man",
+  "completions",
+  "help",
+  "sl",
+  "mf",
 ];
 const COMPLETION_SUBCOMMANDS: Record<string, string[]> = {
   login: ["status"],
@@ -1263,12 +1625,11 @@ const COMPLETION_SUBCOMMANDS: Record<string, string[]> = {
   source: ["freshness"],
   system: ["install-drivers"],
   sl: ["query", "list", "validate", "validate-configs", "health-checks", "tutorial"],
-  mf: ["query", "list", "validate", "validate-configs", "health-checks", "tutorial"]
+  mf: ["query", "list", "validate", "validate-configs", "health-checks", "tutorial"],
 };
-const COMPLETION_OPTIONS = [...new Set([
-  ...VALUE_OPTIONS.keys(),
-  ...[...HELP_TEXT.matchAll(/--[a-z0-9][a-z0-9-]*|-[A-Za-z]/g)].map((match) => match[0]!)
-])].filter((option) => option !== "--schema" && option !== "--pre-schema");
+const COMPLETION_OPTIONS = [
+  ...new Set([...VALUE_OPTIONS.keys(), ...[...HELP_TEXT.matchAll(/--[a-z0-9][a-z0-9-]*|-[A-Za-z]/g)].map((match) => match[0]!)]),
+].filter((option) => option !== "--schema" && option !== "--pre-schema");
 const COMPLETION_VALUE_OPTIONS = new Set(VALUE_OPTIONS.keys());
 
 function shellWords(values: string[], quote: (value: string) => string): string {
@@ -1407,11 +1768,17 @@ set edit:completion:arg-completer[dbt-typescript] = $dbt-completer
 
 export function generateShellCompletions(shell: string): string | undefined {
   switch (shell) {
-    case "bash": return bashCompletions();
-    case "elvish": return elvishCompletions();
-    case "fish": return fishCompletions();
-    case "powershell": return powershellCompletions();
-    case "zsh": return zshCompletions();
-    default: return undefined;
+    case "bash":
+      return bashCompletions();
+    case "elvish":
+      return elvishCompletions();
+    case "fish":
+      return fishCompletions();
+    case "powershell":
+      return powershellCompletions();
+    case "zsh":
+      return zshCompletions();
+    default:
+      return undefined;
   }
 }

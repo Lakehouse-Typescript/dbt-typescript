@@ -18,9 +18,7 @@ export interface StateSelectorNodeData {
 }
 
 function mapping(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function hash(value: string | Buffer, algorithm: "md5" | "sha256" = "md5"): string {
@@ -66,7 +64,7 @@ function pythonJson(value: unknown): string {
     if (Object.is(value, -0)) return "-0.0";
     return String(value);
   }
-  if (Array.isArray(value)) return `[${value.map((entry) => entry === undefined ? "null" : pythonJson(entry)).join(", ")}]`;
+  if (Array.isArray(value)) return `[${value.map((entry) => (entry === undefined ? "null" : pythonJson(entry))).join(", ")}]`;
   const record = mapping(value);
   if (!record) return "null";
   const entries = Object.entries(record)
@@ -89,11 +87,12 @@ function nodeConfig(node: Record<string, unknown>): Record<string, unknown> {
 
 function configsHash(node: Record<string, unknown>, resourceType: string): string | undefined {
   const config = nodeConfig(node);
-  const excludedConfigKeys = resourceType === "model" || resourceType === "snapshot"
-    ? new Set(["tags", "group", "static_analysis", "static_analysis_config", "schema", "database", "alias"])
-    : resourceType === "seed" || resourceType === "function" || resourceType === "test"
-      ? new Set(["tags", "group", "static_analysis", "schema", "database", "alias"])
-      : new Set<string>();
+  const excludedConfigKeys =
+    resourceType === "model" || resourceType === "snapshot"
+      ? new Set(["tags", "group", "static_analysis", "static_analysis_config", "schema", "database", "alias"])
+      : resourceType === "seed" || resourceType === "function" || resourceType === "test"
+        ? new Set(["tags", "group", "static_analysis", "schema", "database", "alias"])
+        : new Set<string>();
   const comparable = Object.fromEntries(Object.entries(config).filter(([key]) => !excludedConfigKeys.has(key)));
   return Object.keys(comparable).length > 0 ? hashPythonJson(comparable) : undefined;
 }
@@ -105,10 +104,9 @@ function persistedDescriptionsHash(node: Record<string, unknown>): string | unde
   if (persistDocs.relation === true) parts.description = typeof node.description === "string" ? node.description : "";
   if (persistDocs.columns === true) {
     const columns = mapping(node.columns) ?? {};
-    parts.columns = Object.fromEntries(Object.entries(columns).map(([name, value]) => [
-      name,
-      typeof mapping(value)?.description === "string" ? mapping(value)?.description : ""
-    ]));
+    parts.columns = Object.fromEntries(
+      Object.entries(columns).map(([name, value]) => [name, typeof mapping(value)?.description === "string" ? mapping(value)?.description : ""]),
+    );
   }
   return Object.keys(parts).length > 0 ? hashPythonJson(parts) : undefined;
 }
@@ -131,9 +129,12 @@ function macroHash(node: Record<string, unknown>, macros: Record<string, unknown
     }
   }
   if (resolved.size === 0) return hash("");
-  return hash([...resolved.entries()].sort(([left], [right]) => lexical(left, right))
-    .map(([, macro]) => typeof macro.macro_sql === "string" ? macro.macro_sql : "")
-    .join(""));
+  return hash(
+    [...resolved.entries()]
+      .sort(([left], [right]) => lexical(left, right))
+      .map(([, macro]) => (typeof macro.macro_sql === "string" ? macro.macro_sql : ""))
+      .join(""),
+  );
 }
 
 export interface StateSelectorNodeDataOptions {
@@ -170,7 +171,7 @@ function modelRefRepresentationHash(node: Record<string, unknown>): string {
   return hashPythonJson({
     access: typeof node.access === "string" ? node.access : "None",
     deprecation_date: typeof node.deprecation_date === "string" ? node.deprecation_date : "None",
-    latest_version: node.latest_version ?? null
+    latest_version: node.latest_version ?? null,
   });
 }
 
@@ -178,7 +179,7 @@ async function nodeBodyHash(
   node: Record<string, unknown>,
   resourceType: string,
   originalFilePath: string | undefined,
-  projectRoot: string
+  projectRoot: string,
 ): Promise<string | undefined> {
   if (resourceType === "seed") {
     const relativePath = originalFilePath ?? (typeof node.path === "string" ? node.path : undefined);
@@ -190,7 +191,7 @@ async function nodeBodyHash(
       throw new DbtError(`Could not read seed while calculating dbt State hashes: ${error instanceof Error ? error.message : String(error)}`, {
         code: "STATE_HASH_FILE_READ_FAILED",
         filePath,
-        cause: error
+        cause: error,
       });
     }
   }
@@ -201,7 +202,7 @@ async function nodeBodyHash(
 export async function buildStateSelectorNodeData(
   discovered: DiscoveredProject,
   uniqueIds?: ReadonlySet<string>,
-  options: StateSelectorNodeDataOptions = {}
+  options: StateSelectorNodeDataOptions = {},
 ): Promise<StateSelectorNodeData[]> {
   const manifest = buildManifest(discovered, options.adapterType ? { adapterType: options.adapterType } : {});
   const manifestNodes = { ...manifest.nodes, ...manifest.functions };
@@ -218,20 +219,21 @@ export async function buildStateSelectorNodeData(
     const macroContext: MacroDispatchContext = {
       adapterType: adapterTypeForStateRecord(node, options.adapterType ?? "duckdb"),
       rootPackageName: discovered.project.config.name,
-      dispatch: discovered.project.config.dispatch
+      dispatch: discovered.project.config.dispatch,
     };
     const macros = macroHash(node, macroRecords, macroContext);
     const fqn = Array.isArray(node.fqn) ? node.fqn.filter((part): part is string => typeof part === "string").join(".") : "";
     const modelContract = resourceType === "model" ? contractHash(node) : undefined;
     const modelRef = resourceType === "model" ? modelRefRepresentationHash(node) : undefined;
     const genericTest = resourceType === "test" && mapping(node.test_metadata) !== undefined;
-    const nodeHash = resourceType === "seed"
-      ? body ?? ""
-      : resourceType === "model"
-        ? hashParts([body, configs, persistedDescriptions, macros, fqn, modelContract, modelRef])
-        : genericTest
-          ? hashParts([configs, fqn])
-          : hashParts([body, configs, persistedDescriptions, macros, fqn]);
+    const nodeHash =
+      resourceType === "seed"
+        ? (body ?? "")
+        : resourceType === "model"
+          ? hashParts([body, configs, persistedDescriptions, macros, fqn, modelContract, modelRef])
+          : genericTest
+            ? hashParts([configs, fqn])
+            : hashParts([body, configs, persistedDescriptions, macros, fqn]);
     const nodeData: StateSelectorNodeData = { node_unique_id: discoveredNode.uniqueId, node_hash: nodeHash };
     if (body !== undefined) nodeData.node_body_hash = body;
     if (configs !== undefined) nodeData.node_configs_hash = configs;

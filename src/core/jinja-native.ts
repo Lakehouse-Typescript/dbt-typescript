@@ -18,16 +18,12 @@ export function installNativeJinjaCaptureFilter(environment: nunjucks.Environmen
   });
 }
 
-export function renderNativeJinjaExpression(
-  environment: nunjucks.Environment,
-  expression: string,
-  context: Record<string, unknown>
-): unknown {
+export function renderNativeJinjaExpression(environment: nunjucks.Environment, expression: string, context: Record<string, unknown>): unknown {
   const captureName = `__dbt_native_capture_${randomUUID().replaceAll("-", "")}`;
   const capture: NativeCapture = { captured: false, value: undefined };
   environment.renderString(`{{ ${expression} | ${NATIVE_CAPTURE_FILTER}(${captureName}) }}`, {
     ...context,
-    [captureName]: capture
+    [captureName]: capture,
   });
   if (!capture.captured) throw new Error("Jinja expression did not produce a native value");
   return capture.value;

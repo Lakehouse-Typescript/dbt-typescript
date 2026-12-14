@@ -36,11 +36,12 @@ export function resolveManageStateEnabled(options: ManageStateOptions): boolean 
   if (options.noManageState) return false;
   if (options.manageState) return true;
 
-  const configuredValue = typeof options.projectFlags?.manage_state === "boolean"
-    ? options.projectFlags.manage_state
-    : typeof options.userSettingsFlags?.manage_state === "boolean"
-      ? options.userSettingsFlags.manage_state
-      : undefined;
+  const configuredValue =
+    typeof options.projectFlags?.manage_state === "boolean"
+      ? options.projectFlags.manage_state
+      : typeof options.userSettingsFlags?.manage_state === "boolean"
+        ? options.userSettingsFlags.manage_state
+        : undefined;
   if (configuredValue === false) return false;
   return environmentValue ?? configuredValue ?? options.defaultEnabled ?? false;
 }

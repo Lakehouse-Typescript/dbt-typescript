@@ -13,7 +13,7 @@ const DURATION_UNITS: Array<{ names: string[]; milliseconds: number }> = [
   { names: ["seconds", "second", "secs", "sec", "s"], milliseconds: 1000 },
   { names: ["milliseconds", "millisecond", "msecs", "msec", "ms"], milliseconds: 1 },
   { names: ["microseconds", "microsecond", "usecs", "usec", "us", "µs"], milliseconds: 0.001 },
-  { names: ["nanoseconds", "nanosecond", "nsecs", "nsec", "ns"], milliseconds: 0.000001 }
+  { names: ["nanoseconds", "nanosecond", "nsecs", "nsec", "ns"], milliseconds: 0.000001 },
 ].sort((left, right) => Math.max(...right.names.map((name) => name.length)) - Math.max(...left.names.map((name) => name.length)));
 
 export function parseSchemaRefreshInterval(value: unknown, context = "sync.schema_refresh_interval"): number | undefined {

@@ -95,20 +95,23 @@ function skillEnabled(rootProject: DbtProject, sourceProject: DbtProject, skillN
   const sourceSkill = settingsEntry(sourcePackage[skillName], sourceProject, `${packageName}.${skillName}`);
   const rootDirectSkill = settingsEntry(rootSettings[skillName], rootProject, skillName);
 
-  return configuredEnabled(rootSkill, rootProject, `${packageName}.${skillName}`)
-    ?? configuredEnabled(rootPackage, rootProject, packageName)
-    ?? configuredEnabled(rootDirectSkill, rootProject, skillName)
-    ?? configuredEnabled(rootSettings, rootProject, "")
-    ?? configuredEnabled(sourceSkill, sourceProject, `${packageName}.${skillName}`)
-    ?? configuredEnabled(sourcePackage, sourceProject, packageName)
-    ?? configuredEnabled(settingsEntry(sourceSettings[skillName], sourceProject, skillName), sourceProject, skillName)
-    ?? configuredEnabled(sourceSettings, sourceProject, "")
-    ?? true;
+  return (
+    configuredEnabled(rootSkill, rootProject, `${packageName}.${skillName}`) ??
+    configuredEnabled(rootPackage, rootProject, packageName) ??
+    configuredEnabled(rootDirectSkill, rootProject, skillName) ??
+    configuredEnabled(rootSettings, rootProject, "") ??
+    configuredEnabled(sourceSkill, sourceProject, `${packageName}.${skillName}`) ??
+    configuredEnabled(sourcePackage, sourceProject, packageName) ??
+    configuredEnabled(settingsEntry(sourceSettings[skillName], sourceProject, skillName), sourceProject, skillName) ??
+    configuredEnabled(sourceSettings, sourceProject, "") ??
+    true
+  );
 }
 
 function parseProviders(value: unknown, source: string): string[] {
   const values = typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
-  const providers = values.flatMap((entry) => typeof entry === "string" ? entry.split(",") : [String(entry)])
+  const providers = values
+    .flatMap((entry) => (typeof entry === "string" ? entry.split(",") : [String(entry)]))
     .map((entry) => entry.trim().toLowerCase())
     .filter(Boolean);
   if (providers.length === 0) {
@@ -116,14 +119,16 @@ function parseProviders(value: unknown, source: string): string[] {
   }
   for (const provider of providers) {
     if (!SUPPORTED_PROVIDERS.has(provider)) {
-      throw new DbtError(`Unsupported ai_provider ${JSON.stringify(provider)}; supported values are ${[...SUPPORTED_PROVIDERS].join(", ")}`, { code: "INVALID_AI_PROVIDER" });
+      throw new DbtError(`Unsupported ai_provider ${JSON.stringify(provider)}; supported values are ${[...SUPPORTED_PROVIDERS].join(", ")}`, {
+        code: "INVALID_AI_PROVIDER",
+      });
     }
   }
   return [...new Set(providers)];
 }
 
 function providerDirectories(providers: readonly string[]): string[] {
-  return [...new Set(providers.map((provider) => provider === "claude" ? ".claude/skills" : ".agents/skills"))];
+  return [...new Set(providers.map((provider) => (provider === "claude" ? ".claude/skills" : ".agents/skills")))];
 }
 
 function resolveProviders(rootProject: DbtProject, cliProvider: string | undefined): string[] | undefined {
@@ -161,15 +166,15 @@ async function walkSkillDirectories(directory: string, rootPath: string, project
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return result;
     throw error;
   }
-  const hasSkillFile = entries.some((entry) => entry.isFile()
-    && entry.name === "SKILL.md"
-    && !isDbtPathIgnored(project.root, path.join(directory, entry.name), ignoreMatcher));
+  const hasSkillFile = entries.some(
+    (entry) => entry.isFile() && entry.name === "SKILL.md" && !isDbtPathIgnored(project.root, path.join(directory, entry.name), ignoreMatcher),
+  );
   if (hasSkillFile && directory !== rootPath) result.push(directory);
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     if (!entry.isDirectory() || EXCLUDED_DIRECTORIES.has(entry.name)) continue;
     const child = path.join(directory, entry.name);
     if (!insideDirectory(project.root, child) || isDbtPathIgnored(project.root, child, ignoreMatcher, true)) continue;
-    result.push(...await walkSkillDirectories(child, rootPath, project, ignoreMatcher));
+    result.push(...(await walkSkillDirectories(child, rootPath, project, ignoreMatcher)));
   }
   return result;
 }
@@ -201,7 +206,11 @@ async function hashSkillDirectory(directory: string, projectRoot: string, ignore
   const hash = createHash("sha256");
   for (const filePath of files) {
     const relative = path.relative(directory, filePath).split(path.sep).join("/");
-    hash.update(relative).update("\0").update(await readFile(filePath)).update("\0");
+    hash
+      .update(relative)
+      .update("\0")
+      .update(await readFile(filePath))
+      .update("\0");
   }
   return `sha256:${hash.digest("hex")}`;
 }
@@ -227,7 +236,10 @@ async function collectProjectSkills(rootProject: DbtProject, projects: readonly 
         throw error;
       }
       if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
-        throw new DbtError(`skill-paths entry ${JSON.stringify(configuredPath)} must be a directory`, { code: "INVALID_PROJECT_CONFIG", filePath: project.configPath });
+        throw new DbtError(`skill-paths entry ${JSON.stringify(configuredPath)} must be a directory`, {
+          code: "INVALID_PROJECT_CONFIG",
+          filePath: project.configPath,
+        });
       }
       for (const directory of await walkSkillDirectories(skillRoot, skillRoot, project, ignoreMatcher)) {
         const filePath = path.join(directory, "SKILL.md");
@@ -263,7 +275,7 @@ async function collectProjectSkills(rootProject: DbtProject, projects: readonly 
           description: parsed.frontmatter.description,
           hash: await hashSkillDirectory(directory, project.root, ignoreMatcher),
           sourceText,
-          ignoreMatcher
+          ignoreMatcher,
         });
       }
     }
@@ -281,7 +293,7 @@ function skillTextWithMetadata(skill: SkillSource, installedAt: string): string 
     "dbt.package": skill.packageName,
     "dbt.source_path": skill.relativePath,
     "dbt.source_hash": skill.hash,
-    "dbt.installed_at": installedAt
+    "dbt.installed_at": installedAt,
   };
   const frontmatter = stringify(parsed.frontmatter, { lineWidth: 0 }).trimEnd();
   return `---\n${frontmatter}\n---\n${parsed.body}`;
@@ -368,11 +380,7 @@ async function writeSkillCopy(plan: SkillInstallPlan): Promise<void> {
   }
 }
 
-export async function installProjectSkills(
-  project: DbtProject,
-  resourceProjects: readonly DbtProject[],
-  cliProvider?: string
-): Promise<number> {
+export async function installProjectSkills(project: DbtProject, resourceProjects: readonly DbtProject[], cliProvider?: string): Promise<number> {
   const projects = resourceProjects.some((entry) => entry.root === project.root) ? resourceProjects : [project, ...resourceProjects];
   const providers = resolveProviders(project, cliProvider);
   const skills = await collectProjectSkills(project, projects);
@@ -381,7 +389,7 @@ export async function installProjectSkills(
     emitDbtWarningOnce(
       "AiProviderUnset",
       `Found ${skills.length} skill(s) in this project and its packages, but ai_provider is not set. Set it with --ai-provider, DBT_ENGINE_AI_PROVIDER, or flags.ai_provider.`,
-      `[warning] [AiProviderUnset]: Found ${skills.length} skill(s), but ai_provider is not set. Set it with --ai-provider, DBT_ENGINE_AI_PROVIDER, or flags.ai_provider.`
+      `[warning] [AiProviderUnset]: Found ${skills.length} skill(s), but ai_provider is not set. Set it with --ai-provider, DBT_ENGINE_AI_PROVIDER, or flags.ai_provider.`,
     );
     return 0;
   }
@@ -392,7 +400,7 @@ export async function installProjectSkills(
     if (prior) {
       throw new DbtError(
         `Skills named ${JSON.stringify(skill.name)} from ${prior.sourceType === "project" ? "this project" : `package ${JSON.stringify(prior.packageName)}`} and ${skill.sourceType === "project" ? "this project" : `package ${JSON.stringify(skill.packageName)}`} would install into the same directory. Skill names must be unique.`,
-        { code: "DUPLICATE_SKILL_NAME" }
+        { code: "DUPLICATE_SKILL_NAME" },
       );
     }
     names.set(skill.name, skill);
@@ -412,7 +420,7 @@ export async function installProjectSkills(
         providerDirectory,
         destination,
         installedText: skillTextWithMetadata(skill, new Date().toISOString()),
-        write
+        write,
       });
     }
   }
@@ -491,11 +499,13 @@ export async function loadInstalledSkillProjects(project: DbtProject): Promise<D
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    projects.push(await loadProject(path.dirname(projectFile), {
-      variables: project.config.vars,
-      deferTarget: true,
-      deferUnknownProjectFlags: true
-    }));
+    projects.push(
+      await loadProject(path.dirname(projectFile), {
+        variables: project.config.vars,
+        deferTarget: true,
+        deferUnknownProjectFlags: true,
+      }),
+    );
   }
   return projects;
 }

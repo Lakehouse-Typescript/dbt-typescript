@@ -47,13 +47,15 @@ function windowFromDates(start: Date, end: Date): DbtSampleWindow {
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end.getTime() <= start.getTime()) {
     throw invalidSample("Sample end must be after sample start");
   }
-  const formatTimestamp = (value: Date): string => value.toISOString()
-    .replace("T", " ")
-    .replace(/\.000Z$/, "+00:00")
-    .replace(/Z$/, "+00:00");
+  const formatTimestamp = (value: Date): string =>
+    value
+      .toISOString()
+      .replace("T", " ")
+      .replace(/\.000Z$/, "+00:00")
+      .replace(/Z$/, "+00:00");
   return {
     eventTimeStart: formatTimestamp(start),
-    eventTimeEnd: formatTimestamp(end)
+    eventTimeEnd: formatTimestamp(end),
   };
 }
 

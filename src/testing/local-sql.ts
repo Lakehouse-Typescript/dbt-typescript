@@ -13,7 +13,7 @@ function quotedEnd(sql: string, start: number, dialect: LocalSqlDialect): number
   let index = start + width;
   while (index < sql.length) {
     const character = sql[index];
-    if (character === "\\" && (quote === "`" || dialect === "bigquery" && (quote === "'" || quote === '"')) && index + 1 < sql.length) {
+    if (character === "\\" && (quote === "`" || (dialect === "bigquery" && (quote === "'" || quote === '"'))) && index + 1 < sql.length) {
       index += 2;
       continue;
     }
@@ -116,8 +116,18 @@ function bigQueryString(raw: string, decodeEscapes: boolean): string {
     }
     const escape = raw[++index] ?? "";
     const simpleEscapes: Record<string, string> = {
-      "0": "\0", a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\x0b",
-      "\\": "\\", "'": "'", '"': '"', "?": "?"
+      "0": "\0",
+      a: "\x07",
+      b: "\b",
+      f: "\f",
+      n: "\n",
+      r: "\r",
+      t: "\t",
+      v: "\x0b",
+      "\\": "\\",
+      "'": "'",
+      '"': '"',
+      "?": "?",
     };
     if (simpleEscapes[escape] !== undefined) {
       decoded += simpleEscapes[escape];
@@ -139,18 +149,38 @@ function bigQueryString(raw: string, decodeEscapes: boolean): string {
 
 function datePart(argument: string | undefined): string | undefined {
   if (argument === undefined) return undefined;
-  const normalized = argument.trim().replace(/^['"]|['"]$/g, "").toLowerCase();
+  const normalized = argument
+    .trim()
+    .replace(/^['"]|['"]$/g, "")
+    .toLowerCase();
   const aliases: Record<string, string> = {
-    yy: "year", yyyy: "year", year: "year",
-    qq: "quarter", q: "quarter", quarter: "quarter",
-    mm: "month", m: "month", month: "month",
-    wk: "week", ww: "week", week: "week",
-    dd: "day", d: "day", day: "day",
-    hh: "hour", hour: "hour",
-    mi: "minute", n: "minute", minute: "minute",
-    ss: "second", s: "second", second: "second",
-    ms: "millisecond", millisecond: "millisecond",
-    us: "microsecond", microsecond: "microsecond"
+    yy: "year",
+    yyyy: "year",
+    year: "year",
+    qq: "quarter",
+    q: "quarter",
+    quarter: "quarter",
+    mm: "month",
+    m: "month",
+    month: "month",
+    wk: "week",
+    ww: "week",
+    week: "week",
+    dd: "day",
+    d: "day",
+    day: "day",
+    hh: "hour",
+    hour: "hour",
+    mi: "minute",
+    n: "minute",
+    minute: "minute",
+    ss: "second",
+    s: "second",
+    second: "second",
+    ms: "millisecond",
+    millisecond: "millisecond",
+    us: "microsecond",
+    microsecond: "microsecond",
   };
   return aliases[normalized];
 }
@@ -177,7 +207,11 @@ function translatedCall(name: string, args: string[], dialect: LocalSqlDialect):
     if (!unit) return undefined;
     return `date_add(${args[2]}, INTERVAL (${args[1]}) ${unit.toUpperCase()})`;
   }
-  if (["date_add", "datetime_add", "timestamp_add", "date_sub", "datetime_sub", "timestamp_sub"].includes(lowerName) && dialect === "bigquery" && args.length === 2) {
+  if (
+    ["date_add", "datetime_add", "timestamp_add", "date_sub", "datetime_sub", "timestamp_sub"].includes(lowerName) &&
+    dialect === "bigquery" &&
+    args.length === 2
+  ) {
     const interval = intervalExpression(args[1]);
     if (!interval) return undefined;
     const subtract = lowerName.endsWith("_sub");
@@ -221,9 +255,7 @@ function translateFragment(sql: string, dialect: LocalSqlDialect): string {
       const end = quotedEnd(sql, index, dialect);
       const width = quoteWidth(sql, index, dialect);
       const body = sql.slice(index + width, Math.max(index + width, end - width));
-      output += dialect === "bigquery" && (character === '"' || width === 3)
-        ? bigQueryString(body, character === '"' || width === 3)
-        : sql.slice(index, end);
+      output += dialect === "bigquery" && (character === '"' || width === 3) ? bigQueryString(body, character === '"' || width === 3) : sql.slice(index, end);
       index = end;
       continue;
     }
@@ -281,7 +313,7 @@ export function translateLocalSqlToDuckDb(sql: string, dialect: LocalSqlDialect)
     if (error instanceof DbtError) throw error;
     throw new DbtError(`Could not translate ${dialect} SQL for local unit test execution`, {
       code: "LOCAL_SQL_TRANSLATION_FAILED",
-      cause: error
+      cause: error,
     });
   }
 }

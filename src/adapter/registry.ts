@@ -10,25 +10,33 @@ import { SalesforceData360Adapter } from "./salesforce/salesforce-adapter.js";
 
 export type DbtAdapterFactory = (profile: DbtProfile) => DbtAdapter | Promise<DbtAdapter>;
 
-export function configureAdapterProjectFlags(
-  adapter: DbtAdapter,
-  project: DbtProject,
-  userSettingsFlags?: Readonly<Record<string, unknown>>
-): void {
+export function configureAdapterProjectFlags(adapter: DbtAdapter, project: DbtProject, userSettingsFlags?: Readonly<Record<string, unknown>>): void {
   const rawFlags = project.config.raw.flags;
-  const projectFlags = typeof rawFlags === "object" && rawFlags !== null && !Array.isArray(rawFlags)
-    ? rawFlags as Record<string, unknown>
-    : {};
+  const projectFlags = typeof rawFlags === "object" && rawFlags !== null && !Array.isArray(rawFlags) ? (rawFlags as Record<string, unknown>) : {};
   adapter.setProjectFlags?.(projectFlags, userSettingsFlags);
 }
 
 const factories = new Map<string, DbtAdapterFactory>([
   ["duckdb", () => new DuckDbAdapter()],
   ["postgres", () => new PostgresAdapter()],
-  ["salesforce", () => new SalesforceData360Adapter()]
+  ["salesforce", () => new SalesforceData360Adapter()],
 ]);
-export const ADBC_ADAPTER_TYPES = ["athena", "bigquery", "clickhouse", "databricks", "exasol", "lakecompute", "redshift", "snowflake", "spark", "trino", "starburst"] as const;
-export const ADBC_DRIVER_NAMES = [...new Set(ADBC_ADAPTER_TYPES.map((adapterType) => adapterType === "starburst" ? "trino" : adapterType === "lakecompute" ? "dbt" : adapterType))];
+export const ADBC_ADAPTER_TYPES = [
+  "athena",
+  "bigquery",
+  "clickhouse",
+  "databricks",
+  "exasol",
+  "lakecompute",
+  "redshift",
+  "snowflake",
+  "spark",
+  "trino",
+  "starburst",
+] as const;
+export const ADBC_DRIVER_NAMES = [
+  ...new Set(ADBC_ADAPTER_TYPES.map((adapterType) => (adapterType === "starburst" ? "trino" : adapterType === "lakecompute" ? "dbt" : adapterType))),
+];
 for (const adapterType of ADBC_ADAPTER_TYPES) {
   factories.set(adapterType, async () => {
     const { AdbcAdapter } = await import("./adbc/adbc-adapter.js");
@@ -51,7 +59,7 @@ const adapterMethods = [
   "expandTargetColumnTypes",
   "createModel",
   "createSnapshot",
-  "loadSeed"
+  "loadSeed",
 ] as const;
 
 function normalizedType(adapterType: string): string {
@@ -69,7 +77,8 @@ function validateAdapter(value: unknown, adapterType: string): DbtAdapter {
     throw new DbtError(`Adapter instance type must be ${JSON.stringify(adapterType)}`, { code: "INVALID_ADAPTER" });
   }
   for (const method of adapterMethods) {
-    if (typeof adapter[method] !== "function") throw new DbtError(`Adapter ${JSON.stringify(adapterType)} does not implement ${method}()`, { code: "INVALID_ADAPTER" });
+    if (typeof adapter[method] !== "function")
+      throw new DbtError(`Adapter ${JSON.stringify(adapterType)} does not implement ${method}()`, { code: "INVALID_ADAPTER" });
   }
   return adapter as DbtAdapter;
 }
@@ -91,9 +100,11 @@ function configuredAdapterPackage(profile: DbtProfile): string | undefined {
 function missingAdapterPackage(error: unknown, packageName: string): boolean {
   if (typeof error !== "object" || error === null) return false;
   const candidate = error as { code?: unknown; message?: unknown };
-  return (candidate.code === "ERR_MODULE_NOT_FOUND" || candidate.code === "MODULE_NOT_FOUND")
-    && typeof candidate.message === "string"
-    && candidate.message.includes(packageName);
+  return (
+    (candidate.code === "ERR_MODULE_NOT_FOUND" || candidate.code === "MODULE_NOT_FOUND") &&
+    typeof candidate.message === "string" &&
+    candidate.message.includes(packageName)
+  );
 }
 
 export async function findAdapterProfileTemplateFile(adapterType: string, baseDirectory = process.cwd()): Promise<string | undefined> {
@@ -154,7 +165,7 @@ async function loadAdapterFactory(profile: DbtProfile, baseDirectory: string): P
   }
   let module: Record<string, unknown>;
   try {
-    module = await import(pathToFileURL(packagePath).href) as Record<string, unknown>;
+    module = (await import(pathToFileURL(packagePath).href)) as Record<string, unknown>;
   } catch (error) {
     if (missingAdapterPackage(error, packageName)) return undefined;
     throw error;
@@ -162,20 +173,27 @@ async function loadAdapterFactory(profile: DbtProfile, baseDirectory: string): P
 
   const registered = factories.get(adapterType);
   if (registered && registered !== existing) return registered;
-  const exportedFactory = module.createAdapter ?? (typeof module.default === "object" && module.default !== null
-    ? (module.default as Record<string, unknown>).createAdapter
-    : typeof module.default === "function" ? module.default : undefined);
+  const exportedFactory =
+    module.createAdapter ??
+    (typeof module.default === "object" && module.default !== null
+      ? (module.default as Record<string, unknown>).createAdapter
+      : typeof module.default === "function"
+        ? module.default
+        : undefined);
   if (typeof exportedFactory !== "function") {
     throw new DbtError(`Adapter package ${JSON.stringify(packageName)} must export createAdapter(profile)`, { code: "INVALID_ADAPTER_PACKAGE" });
   }
   return (candidate) => (exportedFactory as (profile: DbtProfile) => DbtAdapter | Promise<DbtAdapter>)(candidate);
 }
 
-export async function createAdapterForProfile(profile: DbtProfile, options: {
-  baseDirectory?: string;
-  project?: DbtProject;
-  userSettingsFlags?: Readonly<Record<string, unknown>>;
-} = {}): Promise<DbtAdapter | undefined> {
+export async function createAdapterForProfile(
+  profile: DbtProfile,
+  options: {
+    baseDirectory?: string;
+    project?: DbtProject;
+    userSettingsFlags?: Readonly<Record<string, unknown>>;
+  } = {},
+): Promise<DbtAdapter | undefined> {
   const adapterType = normalizedType(profile.adapterType);
   const factory = await loadAdapterFactory(profile, options.baseDirectory ?? process.cwd());
   if (!factory) return undefined;

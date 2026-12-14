@@ -78,8 +78,8 @@
     "coverage": "tsc -p tsconfig.json && node --experimental-test-coverage --test",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint",
-    "format": "biome format --write src/cli/command-name.ts src/cli/query-output.ts src/cli/commands.ts src/compiler/renderer.ts src/metricflow/planner.ts src/adapter/duckdb/duckdb-adapter.ts src/adapter/postgres/postgres-adapter.ts src/adapter/adbc/adbc-adapter.ts src/adapter/seed-csv.ts test",
-    "format:check": "biome format src/cli/command-name.ts src/cli/query-output.ts src/cli/commands.ts src/compiler/renderer.ts src/metricflow/planner.ts src/adapter/duckdb/duckdb-adapter.ts src/adapter/postgres/postgres-adapter.ts src/adapter/adbc/adbc-adapter.ts src/adapter/seed-csv.ts test"
+    "format": "biome format --write src test",
+    "format:check": "biome format src test"
   },
   "dependencies": {
     "@apache-arrow/adbc-driver-manager": "^0.25.0",

@@ -31,7 +31,7 @@ function localParts(value: Date): DateParts {
     hour: value.getHours(),
     minute: value.getMinutes(),
     second: value.getSeconds(),
-    millisecond: value.getMilliseconds()
+    millisecond: value.getMilliseconds(),
   };
 }
 
@@ -43,7 +43,7 @@ function utcParts(value: Date): DateParts {
     hour: value.getUTCHours(),
     minute: value.getUTCMinutes(),
     second: value.getUTCSeconds(),
-    millisecond: value.getUTCMilliseconds()
+    millisecond: value.getUTCMilliseconds(),
   };
 }
 
@@ -56,10 +56,18 @@ function partsInZone(value: Date, timeZone: string): DateParts {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hourCycle: "h23"
+    hourCycle: "h23",
   }).formatToParts(value);
   const field = (name: Intl.DateTimeFormatPartTypes): number => Number(parts.find((part) => part.type === name)?.value ?? 0);
-  return { year: field("year"), month: field("month"), day: field("day"), hour: field("hour"), minute: field("minute"), second: field("second"), millisecond: value.getUTCMilliseconds() };
+  return {
+    year: field("year"),
+    month: field("month"),
+    day: field("day"),
+    hour: field("hour"),
+    minute: field("minute"),
+    second: field("second"),
+    millisecond: value.getUTCMilliseconds(),
+  };
 }
 
 function dateFromParts(parts: DateParts): Date {
@@ -67,17 +75,38 @@ function dateFromParts(parts: DateParts): Date {
 }
 
 function validateDateParts(parts: DateParts): void {
-  if (!Number.isInteger(parts.year) || parts.year < 1 || parts.year > 9999
-    || !Number.isInteger(parts.month) || !Number.isInteger(parts.day)
-    || !Number.isInteger(parts.hour) || !Number.isInteger(parts.minute) || !Number.isInteger(parts.second) || !Number.isInteger(parts.millisecond)) {
+  if (
+    !Number.isInteger(parts.year) ||
+    parts.year < 1 ||
+    parts.year > 9999 ||
+    !Number.isInteger(parts.month) ||
+    !Number.isInteger(parts.day) ||
+    !Number.isInteger(parts.hour) ||
+    !Number.isInteger(parts.minute) ||
+    !Number.isInteger(parts.second) ||
+    !Number.isInteger(parts.millisecond)
+  ) {
     throw new TypeError("Datetime components must be integers in the supported range");
   }
   const value = new Date(0);
   value.setUTCFullYear(parts.year, parts.month - 1, parts.day);
   value.setUTCHours(parts.hour, parts.minute, parts.second, parts.millisecond);
-  if (parts.month < 1 || parts.month > 12 || parts.day < 1 || parts.hour < 0 || parts.hour > 23 || parts.minute < 0 || parts.minute > 59
-    || parts.second < 0 || parts.second > 59 || parts.millisecond < 0 || parts.millisecond > 999
-    || value.getUTCFullYear() !== parts.year || value.getUTCMonth() + 1 !== parts.month || value.getUTCDate() !== parts.day) {
+  if (
+    parts.month < 1 ||
+    parts.month > 12 ||
+    parts.day < 1 ||
+    parts.hour < 0 ||
+    parts.hour > 23 ||
+    parts.minute < 0 ||
+    parts.minute > 59 ||
+    parts.second < 0 ||
+    parts.second > 59 ||
+    parts.millisecond < 0 ||
+    parts.millisecond > 999 ||
+    value.getUTCFullYear() !== parts.year ||
+    value.getUTCMonth() + 1 !== parts.month ||
+    value.getUTCDate() !== parts.day
+  ) {
     throw new TypeError("Datetime components are out of range");
   }
 }
@@ -115,10 +144,19 @@ function parseDateTime(value: string): DbtDateTime {
   if (!match) throw new TypeError(`Invalid ISO datetime ${JSON.stringify(value)}`);
   const [, year, month, day, hour = "0", minute = "0", second = "0", fraction = "0", zone] = match;
   const milliseconds = Number(fraction.padEnd(3, "0").slice(0, 3));
-  const parts: DateParts = { year: Number(year), month: Number(month), day: Number(day), hour: Number(hour), minute: Number(minute), second: Number(second), millisecond: milliseconds };
+  const parts: DateParts = {
+    year: Number(year),
+    month: Number(month),
+    day: Number(day),
+    hour: Number(hour),
+    minute: Number(minute),
+    second: Number(second),
+    millisecond: milliseconds,
+  };
   validateDateParts(parts);
   if (zone === undefined) return new DbtDateTime(dateFromParts(parts));
-  if (zone === "Z") return new DbtDateTime(new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond)), "UTC", 0);
+  if (zone === "Z")
+    return new DbtDateTime(new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond)), "UTC", 0);
   const normalized = value.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
   const zoneMatch = /([+-])(\d{2}):?(\d{2})$/.exec(zone);
   if (!zoneMatch) throw new TypeError(`Invalid ISO datetime timezone ${JSON.stringify(zone)}`);
@@ -128,8 +166,18 @@ function parseDateTime(value: string): DbtDateTime {
 
 function parseDateTimeWithFormat(value: string, format: string): DbtDateTime {
   const patterns: Record<string, string> = {
-    Y: "\\d{4}", y: "\\d{2}", m: "\\d{1,2}", d: "\\d{1,2}", H: "\\d{1,2}", I: "\\d{1,2}",
-    M: "\\d{1,2}", S: "\\d{1,2}", f: "\\d{1,6}", j: "\\d{1,3}", p: "(?:AM|PM|am|pm)", "%": "%"
+    Y: "\\d{4}",
+    y: "\\d{2}",
+    m: "\\d{1,2}",
+    d: "\\d{1,2}",
+    H: "\\d{1,2}",
+    I: "\\d{1,2}",
+    M: "\\d{1,2}",
+    S: "\\d{1,2}",
+    f: "\\d{1,6}",
+    j: "\\d{1,3}",
+    p: "(?:AM|PM|am|pm)",
+    "%": "%",
   };
   const fields: string[] = [];
   let pattern = "^";
@@ -216,14 +264,22 @@ export class DbtTimeDelta {
 }
 
 export class DbtDate {
-  constructor(readonly year: number, readonly month: number, readonly day: number) {}
+  constructor(
+    readonly year: number,
+    readonly month: number,
+    readonly day: number,
+  ) {}
 
   isoformat(): string {
     return `${pad(this.year, 4)}-${pad(this.month)}-${pad(this.day)}`;
   }
 
   strftime(format: string): string {
-    return formatDateParts(format, { year: this.year, month: this.month, day: this.day, hour: 0, minute: 0, second: 0, millisecond: 0 }, new Date(this.year, this.month - 1, this.day));
+    return formatDateParts(
+      format,
+      { year: this.year, month: this.month, day: this.day, hour: 0, minute: 0, second: 0, millisecond: 0 },
+      new Date(this.year, this.month - 1, this.day),
+    );
   }
 
   toString(): string {
@@ -236,7 +292,12 @@ export class DbtDate {
 }
 
 export class DbtTime {
-  constructor(readonly hour: number, readonly minute: number, readonly second = 0, readonly microsecond = 0) {}
+  constructor(
+    readonly hour: number,
+    readonly minute: number,
+    readonly second = 0,
+    readonly microsecond = 0,
+  ) {}
 
   isoformat(): string {
     const base = `${pad(this.hour)}:${pad(this.minute)}:${pad(this.second)}`;
@@ -253,7 +314,11 @@ export class DbtTime {
 }
 
 export class DbtDateTime {
-  constructor(readonly value: Date, readonly timeZone?: string, readonly fixedOffsetMinutes?: number) {}
+  constructor(
+    readonly value: Date,
+    readonly timeZone?: string,
+    readonly fixedOffsetMinutes?: number,
+  ) {}
 
   parts(): DateParts {
     if (this.fixedOffsetMinutes !== undefined) return utcParts(new Date(this.value.getTime() + this.fixedOffsetMinutes * 60_000));
@@ -282,9 +347,10 @@ export class DbtDateTime {
 
   strftime(format: string): string {
     const parts = this.parts();
-    const formattingValue = this.fixedOffsetMinutes === undefined
-      ? this.value
-      : new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond));
+    const formattingValue =
+      this.fixedOffsetMinutes === undefined
+        ? this.value
+        : new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond));
     return formatDateParts(format, parts, formattingValue, this.fixedOffsetMinutes === undefined ? this.timeZone : undefined, this.fixedOffsetMinutes);
   }
 
@@ -314,7 +380,7 @@ export class DbtDateTime {
   replace(...args: unknown[]): DbtDateTime {
     const { positional, keywords } = splitArguments(args);
     const parts = { ...this.parts() };
-    for (const [index, key] of ["year", "month", "day", "hour", "minute", "second"] .entries()) {
+    for (const [index, key] of ["year", "month", "day", "hour", "minute", "second"].entries()) {
       const value = Object.hasOwn(keywords, key) ? keywords[key] : positional[index];
       if (value !== undefined) parts[key as keyof DateParts] = numeric(value);
     }
@@ -336,9 +402,12 @@ export class DbtDateTime {
       }
     }
     validateDateParts(parts);
-    const date = fixedOffsetMinutes !== undefined
-      ? new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - fixedOffsetMinutes * 60_000)
-      : timeZone ? dateFromPartsInZone(parts, timeZone) : dateFromParts(parts);
+    const date =
+      fixedOffsetMinutes !== undefined
+        ? new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - fixedOffsetMinutes * 60_000)
+        : timeZone
+          ? dateFromPartsInZone(parts, timeZone)
+          : dateFromParts(parts);
     return new DbtDateTime(date, timeZone, fixedOffsetMinutes);
   }
 
@@ -371,16 +440,22 @@ export class DbtDateTime {
 }
 
 export class DbtTimeZone {
-  constructor(readonly name: string, readonly fixedOffsetMinutes?: number) {
+  constructor(
+    readonly name: string,
+    readonly fixedOffsetMinutes?: number,
+  ) {
     if (fixedOffsetMinutes === undefined) new Intl.DateTimeFormat("en-US", { timeZone: name });
   }
 
   localize(value: unknown): DbtDateTime {
     if (!(value instanceof DbtDateTime)) throw new TypeError("timezone.localize() requires a datetime value");
     const parts = value.parts();
-    const date = this.fixedOffsetMinutes !== undefined
-      ? new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - this.fixedOffsetMinutes * 60_000)
-      : dateFromPartsInZone(parts, this.name);
+    const date =
+      this.fixedOffsetMinutes !== undefined
+        ? new Date(
+            Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - this.fixedOffsetMinutes * 60_000,
+          )
+        : dateFromPartsInZone(parts, this.name);
     return new DbtDateTime(date, this.name, this.fixedOffsetMinutes);
   }
 
@@ -402,14 +477,29 @@ export class DbtTimeZone {
 function formatDateParts(format: string, parts: DateParts, value: Date, timeZone?: string, fixedOffsetMinutes?: number): string {
   const weekday = new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay();
   const dayOfYear = Math.floor((Date.UTC(parts.year, parts.month - 1, parts.day) - Date.UTC(parts.year, 0, 1)) / 86_400_000) + 1;
-  const formatter = (options: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat("en-US", { ...options, ...(timeZone ? { timeZone } : {}) }).format(value);
+  const formatter = (options: Intl.DateTimeFormatOptions): string =>
+    new Intl.DateTimeFormat("en-US", { ...options, ...(timeZone ? { timeZone } : {}) }).format(value);
   const replacements: Record<string, string> = {
-    "%Y": pad(parts.year, 4), "%y": pad(parts.year % 100), "%m": pad(parts.month), "%d": pad(parts.day),
-    "%H": pad(parts.hour), "%I": pad(((parts.hour + 11) % 12) + 1), "%M": pad(parts.minute), "%S": pad(parts.second),
-    "%f": `${pad(parts.millisecond, 3)}000`, "%j": pad(dayOfYear, 3), "%w": String(weekday), "%u": String(weekday === 0 ? 7 : weekday),
-    "%a": formatter({ weekday: "short" }), "%A": formatter({ weekday: "long" }), "%b": formatter({ month: "short" }),
-    "%B": formatter({ month: "long" }), "%p": parts.hour < 12 ? "AM" : "PM", "%z": fixedOffsetMinutes !== undefined ? offsetText(fixedOffsetMinutes, false) : timeZone ? offsetText(offsetMinutes(value, timeZone), false) : "",
-    "%Z": timeZone ?? (fixedOffsetMinutes === undefined ? "" : offsetText(fixedOffsetMinutes, false)), "%%": "%"
+    "%Y": pad(parts.year, 4),
+    "%y": pad(parts.year % 100),
+    "%m": pad(parts.month),
+    "%d": pad(parts.day),
+    "%H": pad(parts.hour),
+    "%I": pad(((parts.hour + 11) % 12) + 1),
+    "%M": pad(parts.minute),
+    "%S": pad(parts.second),
+    "%f": `${pad(parts.millisecond, 3)}000`,
+    "%j": pad(dayOfYear, 3),
+    "%w": String(weekday),
+    "%u": String(weekday === 0 ? 7 : weekday),
+    "%a": formatter({ weekday: "short" }),
+    "%A": formatter({ weekday: "long" }),
+    "%b": formatter({ month: "short" }),
+    "%B": formatter({ month: "long" }),
+    "%p": parts.hour < 12 ? "AM" : "PM",
+    "%z": fixedOffsetMinutes !== undefined ? offsetText(fixedOffsetMinutes, false) : timeZone ? offsetText(offsetMinutes(value, timeZone), false) : "",
+    "%Z": timeZone ?? (fixedOffsetMinutes === undefined ? "" : offsetText(fixedOffsetMinutes, false)),
+    "%%": "%",
   };
   return format.replace(/%[YymdHIMSfjwuabBp zZ%]/g, (token) => replacements[token] ?? token);
 }
@@ -519,10 +609,17 @@ function formatTimeDescription(format: string, datetime: DbtDateTime): string {
   const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
   const dayOfYear = Math.floor((date.getTime() - Date.UTC(parts.year, 0, 1)) / 86_400_000) + 1;
   const offsetMinutes = Math.round(datetime.utcoffset().total_seconds() / 60);
-  const attributeMap = (source: string): Record<string, string> => Object.fromEntries(source.trim().split(/\s+/).filter(Boolean).map((entry) => {
-    const separator = entry.indexOf(":");
-    return separator < 0 ? [entry, ""] : [entry.slice(0, separator), entry.slice(separator + 1)];
-  }));
+  const attributeMap = (source: string): Record<string, string> =>
+    Object.fromEntries(
+      source
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((entry) => {
+          const separator = entry.indexOf(":");
+          return separator < 0 ? [entry, ""] : [entry.slice(0, separator), entry.slice(separator + 1)];
+        }),
+    );
   const monthName = (style: "short" | "long"): string => new Intl.DateTimeFormat("en-US", { month: style, timeZone: "UTC" }).format(date);
   const weekdayName = (style: "short" | "long"): string => new Intl.DateTimeFormat("en-US", { weekday: style, timeZone: "UTC" }).format(date);
   const number = (value: number, width: number, attributes: Record<string, string>): string => {
@@ -566,7 +663,7 @@ function formatTimeDescription(format: string, datetime: DbtDateTime): string {
         return fraction.slice(0, Number(digits));
       }
       case "period":
-        return attributes.case === "lower" ? parts.hour < 12 ? "am" : "pm" : parts.hour < 12 ? "AM" : "PM";
+        return attributes.case === "lower" ? (parts.hour < 12 ? "am" : "pm") : parts.hour < 12 ? "AM" : "PM";
       case "offset_hour": {
         const hours = Math.trunc(Math.abs(offsetMinutes) / 60);
         const sign = offsetMinutes < 0 ? "-" : attributes.sign === "mandatory" ? "+" : "";
@@ -583,7 +680,7 @@ function formatTimeDescription(format: string, datetime: DbtDateTime): string {
     }
   };
   let result = "";
-  for (let index = 0; index < format.length;) {
+  for (let index = 0; index < format.length; ) {
     if (format.startsWith("[[", index)) {
       result += "[";
       index += 2;
@@ -601,7 +698,10 @@ function formatTimeDescription(format: string, datetime: DbtDateTime): string {
     }
     const end = format.indexOf("]", index + 1);
     if (end < 0) throw new TypeError("Invalid datetime format description");
-    const [name, ...modifiers] = format.slice(index + 1, end).trim().split(/\s+/);
+    const [name, ...modifiers] = format
+      .slice(index + 1, end)
+      .trim()
+      .split(/\s+/);
     if (!name) throw new TypeError("Invalid datetime format component");
     result += component(name, attributeMap(modifiers.join(" ")));
     index = end + 1;
@@ -609,12 +709,7 @@ function formatTimeDescription(format: string, datetime: DbtDateTime): string {
   return result;
 }
 
-export function dbtFormatDateFilter(
-  value: unknown,
-  kind: DbtDateFormatKind,
-  format: string,
-  timeZone: string
-): string {
+export function dbtFormatDateFilter(value: unknown, kind: DbtDateFormatKind, format: string, timeZone: string): string {
   let { datetime, hasTime, timeZoneHandled } = dateFilterInput(value, timeZone);
   if (!hasTime && kind !== "dateformat") throw new TypeError("filter requires time, but only received a date");
   if (hasTime && !timeZoneHandled && timeZone !== "original") datetime = datetime.astimezone(new DbtTimeZone(timeZone));
@@ -625,7 +720,7 @@ export function dbtFormatDateFilter(
       long: "[month repr:long] [day padding:none] [year] [hour]:[minute]:[second]",
       full: "[weekday], [month repr:long] [day padding:none] [year] [hour]:[minute]:[second].[subsecond]",
       iso: "[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory]:[offset_minute]",
-      unix: "[unix_timestamp]"
+      unix: "[unix_timestamp]",
     },
     timeformat: {
       short: "[hour]:[minute]",
@@ -633,14 +728,14 @@ export function dbtFormatDateFilter(
       long: "[hour]:[minute]:[second]",
       full: "[hour]:[minute]:[second].[subsecond]",
       iso: "[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory]:[offset_minute]",
-      unix: "[unix_timestamp]"
+      unix: "[unix_timestamp]",
     },
     dateformat: {
       short: "[year]-[month]-[day]",
       medium: "[month repr:short] [day padding:none] [year]",
       long: "[month repr:long] [day padding:none] [year]",
-      full: "[weekday], [month repr:long] [day padding:none] [year]"
-    }
+      full: "[weekday], [month repr:long] [day padding:none] [year]",
+    },
   };
   const description = presets[kind][format] ?? format;
   return formatTimeDescription(description, datetime);
@@ -659,20 +754,36 @@ function constructDateTime(...args: unknown[]): DbtDateTime {
   validateDateParts(parts);
   const timeZone = zone instanceof DbtTimeZone ? zone.name : undefined;
   const fixedOffsetMinutes = zone instanceof DbtTimeZone ? zone.fixedOffsetMinutes : undefined;
-  const date = fixedOffsetMinutes !== undefined
-    ? new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - fixedOffsetMinutes * 60_000)
-    : timeZone ? dateFromPartsInZone(parts, timeZone) : dateFromParts(parts);
+  const date =
+    fixedOffsetMinutes !== undefined
+      ? new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - fixedOffsetMinutes * 60_000)
+      : timeZone
+        ? dateFromPartsInZone(parts, timeZone)
+        : dateFromParts(parts);
   return new DbtDateTime(date, timeZone, fixedOffsetMinutes);
 }
 
 function constructDate(...args: unknown[]): DbtDate {
-  const parts: DateParts = { year: numeric(argument(args, 0, "year")), month: numeric(argument(args, 1, "month")), day: numeric(argument(args, 2, "day")), hour: 0, minute: 0, second: 0, millisecond: 0 };
+  const parts: DateParts = {
+    year: numeric(argument(args, 0, "year")),
+    month: numeric(argument(args, 1, "month")),
+    day: numeric(argument(args, 2, "day")),
+    hour: 0,
+    minute: 0,
+    second: 0,
+    millisecond: 0,
+  };
   validateDateParts(parts);
   return new DbtDate(parts.year, parts.month, parts.day);
 }
 
 function constructTime(...args: unknown[]): DbtTime {
-  return new DbtTime(numeric(argument(args, 0, "hour")), numeric(argument(args, 1, "minute")), numeric(argument(args, 2, "second")), numeric(argument(args, 3, "microsecond")));
+  return new DbtTime(
+    numeric(argument(args, 0, "hour")),
+    numeric(argument(args, 1, "minute")),
+    numeric(argument(args, 2, "second")),
+    numeric(argument(args, 3, "microsecond")),
+  );
 }
 
 function dateTimeArithmetic(value: unknown, operator: unknown, delta: unknown): DbtDateTime | DbtDate {
@@ -691,7 +802,14 @@ function dateTimeArithmetic(value: unknown, operator: unknown, delta: unknown): 
 type ReFlags = { ignoreCase?: boolean; multiline?: boolean; dotAll?: boolean; global?: boolean; verbose?: boolean };
 
 function regexFlags(flags: unknown): ReFlags {
-  if (typeof flags === "string") return { ignoreCase: flags.includes("i"), multiline: flags.includes("m"), dotAll: flags.includes("s"), global: flags.includes("g"), verbose: flags.includes("x") };
+  if (typeof flags === "string")
+    return {
+      ignoreCase: flags.includes("i"),
+      multiline: flags.includes("m"),
+      dotAll: flags.includes("s"),
+      global: flags.includes("g"),
+      verbose: flags.includes("x"),
+    };
   const value = numeric(flags);
   return { ignoreCase: (value & 2) !== 0, multiline: (value & 8) !== 0, dotAll: (value & 16) !== 0, verbose: (value & 64) !== 0 };
 }
@@ -703,7 +821,10 @@ function normalizePythonRegex(pattern: string, verbose: boolean): string {
   let comment = false;
   for (const character of pattern) {
     if (comment) {
-      if (character === "\n") { comment = false; output += character; }
+      if (character === "\n") {
+        comment = false;
+        output += character;
+      }
       continue;
     }
     if (escaped) {
@@ -711,20 +832,34 @@ function normalizePythonRegex(pattern: string, verbose: boolean): string {
       escaped = false;
       continue;
     }
-    if (character === "\\") { output += character; escaped = true; continue; }
-    if (verbose && !characterClass && character === "#") { comment = true; continue; }
+    if (character === "\\") {
+      output += character;
+      escaped = true;
+      continue;
+    }
+    if (verbose && !characterClass && character === "#") {
+      comment = true;
+      continue;
+    }
     if (character === "[") characterClass = true;
     else if (character === "]") characterClass = false;
     if (verbose && !characterClass && /\s/.test(character)) continue;
     output += character;
   }
-  return output.replaceAll("(?P<", "(?<").replace(/\(\?P=([A-Za-z_][A-Za-z0-9_]*)\)/g, "\\k<$1>").replaceAll("\\A", "^").replaceAll("\\Z", "$");
+  return output
+    .replaceAll("(?P<", "(?<")
+    .replace(/\(\?P=([A-Za-z_][A-Za-z0-9_]*)\)/g, "\\k<$1>")
+    .replaceAll("\\A", "^")
+    .replaceAll("\\Z", "$");
 }
 
 function makeRegex(pattern: string, flags: unknown, global = false): RegExp {
   const normalized = regexFlags(flags);
   const source = normalizePythonRegex(pattern, normalized.verbose === true);
-  return new RegExp(source, `d${normalized.ignoreCase ? "i" : ""}${normalized.multiline ? "m" : ""}${normalized.dotAll ? "s" : ""}${global || normalized.global ? "g" : ""}`);
+  return new RegExp(
+    source,
+    `d${normalized.ignoreCase ? "i" : ""}${normalized.multiline ? "m" : ""}${normalized.dotAll ? "s" : ""}${global || normalized.global ? "g" : ""}`,
+  );
 }
 
 class DbtRegexMatch {
@@ -742,7 +877,7 @@ class DbtRegexMatch {
 
   group(...groups: unknown[]): unknown {
     const requested = groups.length === 0 ? [0] : groups;
-    const values = requested.map((group) => typeof group === "string" ? this.match.groups?.[group] ?? null : this.match[Number(group)] ?? null);
+    const values = requested.map((group) => (typeof group === "string" ? (this.match.groups?.[group] ?? null) : (this.match[Number(group)] ?? null)));
     return values.length === 1 ? values[0] : values;
   }
 
@@ -772,19 +907,28 @@ class DbtRegexMatch {
 }
 
 class DbtRegex {
-  constructor(readonly pattern: string, readonly flags: unknown = 0) {}
+  constructor(
+    readonly pattern: string,
+    readonly flags: unknown = 0,
+  ) {}
 
   private find(value: unknown, anchored: boolean, full = false): DbtRegexMatch | null {
     const expression = makeRegex(this.pattern, this.flags);
     const input = String(value);
     const match = expression.exec(input);
-    if (!match || anchored && match.index !== 0 || full && (match.index !== 0 || match[0]?.length !== input.length)) return null;
+    if (!match || (anchored && match.index !== 0) || (full && (match.index !== 0 || match[0]?.length !== input.length))) return null;
     return new DbtRegexMatch(match);
   }
 
-  match(value: unknown): DbtRegexMatch | null { return this.find(value, true); }
-  search(value: unknown): DbtRegexMatch | null { return this.find(value, false); }
-  fullmatch(value: unknown): DbtRegexMatch | null { return this.find(value, true, true); }
+  match(value: unknown): DbtRegexMatch | null {
+    return this.find(value, true);
+  }
+  search(value: unknown): DbtRegexMatch | null {
+    return this.find(value, false);
+  }
+  fullmatch(value: unknown): DbtRegexMatch | null {
+    return this.find(value, true, true);
+  }
 
   findall(value: unknown): unknown[] {
     const expression = makeRegex(this.pattern, this.flags, true);
@@ -804,7 +948,9 @@ class DbtRegex {
 
   sub(replacement: unknown, value: unknown, count = 0): string {
     const expression = makeRegex(this.pattern, this.flags, true);
-    const normalizedReplacement = String(replacement).replace(/\\g<([^>]+)>/g, (_match, group: string) => `$${group}`).replace(/\\(\d+)/g, (_match, group: string) => `$${group}`);
+    const normalizedReplacement = String(replacement)
+      .replace(/\\g<([^>]+)>/g, (_match, group: string) => `$${group}`)
+      .replace(/\\(\d+)/g, (_match, group: string) => `$${group}`);
     if (count <= 0) return String(value).replace(expression, normalizedReplacement);
     let remaining = count;
     return String(value).replace(expression, (...args: unknown[]) => {
@@ -820,7 +966,9 @@ class DbtRegex {
     return maxsplit > 0 ? values.slice(0, maxsplit + 1) : values;
   }
 
-  toString(): string { return `re.compile(${JSON.stringify(this.pattern)})`; }
+  toString(): string {
+    return `re.compile(${JSON.stringify(this.pattern)})`;
+  }
 }
 
 export class DbtTuple extends Array<unknown> {
@@ -830,7 +978,17 @@ export class DbtTuple extends Array<unknown> {
   }
 
   override toString(): string {
-    const values = Array.from(this, (value) => typeof value === "string" ? `'${value.replaceAll("'", "\\'")}'` : value === null ? "None" : value === true ? "True" : value === false ? "False" : String(value));
+    const values = Array.from(this, (value) =>
+      typeof value === "string"
+        ? `'${value.replaceAll("'", "\\'")}'`
+        : value === null
+          ? "None"
+          : value === true
+            ? "True"
+            : value === false
+              ? "False"
+              : String(value),
+    );
     return `(${values.join(", ")}${values.length === 1 ? "," : ""})`;
   }
 }
@@ -893,7 +1051,10 @@ function* chainFromIterable(values: unknown): IterableIterator<unknown> {
 function productTuples(values: unknown[][], repeatCount: number): IterableIterator<DbtTuple> {
   const factors = Array.from({ length: Math.max(0, repeatCount) }, () => values).flat();
   function* walk(depth: number, tuple: unknown[]): IterableIterator<DbtTuple> {
-    if (depth === factors.length) { yield new DbtTuple(tuple); return; }
+    if (depth === factors.length) {
+      yield new DbtTuple(tuple);
+      return;
+    }
     for (const value of factors[depth] ?? []) yield* walk(depth + 1, [...tuple, value]);
   }
   return walk(0, []);
@@ -903,7 +1064,10 @@ function* combinations(value: unknown, count: number, replacement: boolean): Ite
   const values = sequence(value);
   const chosen: unknown[] = [];
   function* walk(start: number): IterableIterator<DbtTuple> {
-    if (chosen.length === count) { yield new DbtTuple(chosen); return; }
+    if (chosen.length === count) {
+      yield new DbtTuple(chosen);
+      return;
+    }
     for (let index = start; index < values.length; index += 1) {
       chosen.push(values[index]);
       yield* walk(replacement ? index : index + 1);
@@ -919,7 +1083,10 @@ function* permutations(value: unknown, length?: number): IterableIterator<DbtTup
   const used = new Set<number>();
   const target = length ?? values.length;
   function* walk(): IterableIterator<DbtTuple> {
-    if (chosen.length === target) { yield new DbtTuple(chosen); return; }
+    if (chosen.length === target) {
+      yield new DbtTuple(chosen);
+      return;
+    }
     for (let index = 0; index < values.length; index += 1) {
       if (used.has(index)) continue;
       used.add(index);
@@ -1001,7 +1168,8 @@ function* accumulate(value: unknown, func?: unknown, initial?: unknown): Iterabl
     else if (typeof total === "string" && typeof item === "string") total += item;
     else if (Array.isArray(total) && Array.isArray(item)) total = [...total, ...item];
     else if (typeof total === "bigint" && typeof item === "bigint") total += item;
-    else if (["number", "bigint", "boolean"].includes(typeof total) && ["number", "bigint", "boolean"].includes(typeof item)) total = Number(total) + Number(item);
+    else if (["number", "bigint", "boolean"].includes(typeof total) && ["number", "bigint", "boolean"].includes(typeof item))
+      total = Number(total) + Number(item);
     else if ((total instanceof DbtDateTime || total instanceof DbtDate) && item instanceof DbtTimeDelta) total = dateTimeArithmetic(total, "+", item);
     else if (total instanceof DbtTimeDelta && (item instanceof DbtDateTime || item instanceof DbtDate)) total = dateTimeArithmetic(item, "+", total);
     else if (total instanceof DbtTimeDelta && item instanceof DbtTimeDelta) total = new DbtTimeDelta({ milliseconds: total.milliseconds + item.milliseconds });
@@ -1046,7 +1214,9 @@ function tee(value: unknown, count: number): DbtTuple {
         position += 1;
         return result;
       },
-      [Symbol.iterator](): IterableIterator<unknown> { return this; }
+      [Symbol.iterator](): IterableIterator<unknown> {
+        return this;
+      },
     };
   });
   return new DbtTuple(copies);
@@ -1062,39 +1232,73 @@ const datetimeConstructor = Object.assign((...args: unknown[]) => constructDateT
   fromisoformat: (value: unknown) => parseDateTime(String(value)),
   fromtimestamp: (...args: unknown[]) => {
     const zone = argument(args, 1, "tz");
-    return new DbtDateTime(new Date(numeric(argument(args, 0, "timestamp")) * 1000), zone instanceof DbtTimeZone ? zone.name : undefined, zone instanceof DbtTimeZone ? zone.fixedOffsetMinutes : undefined);
+    return new DbtDateTime(
+      new Date(numeric(argument(args, 0, "timestamp")) * 1000),
+      zone instanceof DbtTimeZone ? zone.name : undefined,
+      zone instanceof DbtTimeZone ? zone.fixedOffsetMinutes : undefined,
+    );
   },
-  strptime: (...args: unknown[]) => parseDateTimeWithFormat(String(argument(args, 0, "date_string")), String(argument(args, 1, "format")))
+  strptime: (...args: unknown[]) => parseDateTimeWithFormat(String(argument(args, 0, "date_string")), String(argument(args, 1, "format"))),
 });
 
 const dateConstructor = Object.assign((...args: unknown[]) => constructDate(...args), {
-  today: () => { const parts = localParts(new Date()); return new DbtDate(parts.year, parts.month, parts.day); },
-  fromisoformat: (value: unknown) => { const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value)); if (!match) throw new TypeError("Invalid ISO date"); return constructDate(Number(match[1]), Number(match[2]), Number(match[3])); },
-  fromtimestamp: (value: unknown) => { const parts = localParts(new Date(numeric(value) * 1000)); return new DbtDate(parts.year, parts.month, parts.day); }
+  today: () => {
+    const parts = localParts(new Date());
+    return new DbtDate(parts.year, parts.month, parts.day);
+  },
+  fromisoformat: (value: unknown) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
+    if (!match) throw new TypeError("Invalid ISO date");
+    return constructDate(Number(match[1]), Number(match[2]), Number(match[3]));
+  },
+  fromtimestamp: (value: unknown) => {
+    const parts = localParts(new Date(numeric(value) * 1000));
+    return new DbtDate(parts.year, parts.month, parts.day);
+  },
 });
 
 const regexModule = {
-  IGNORECASE: 2, I: 2, MULTILINE: 8, M: 8, DOTALL: 16, S: 16, VERBOSE: 64, X: 64, ASCII: 256, A: 256, UNICODE: 32, U: 32,
+  IGNORECASE: 2,
+  I: 2,
+  MULTILINE: 8,
+  M: 8,
+  DOTALL: 16,
+  S: 16,
+  VERBOSE: 64,
+  X: 64,
+  ASCII: 256,
+  A: 256,
+  UNICODE: 32,
+  U: 32,
   compile: (...args: unknown[]) => new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 1, "flags")),
   match: (...args: unknown[]) => new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 2, "flags")).match(argument(args, 1, "string")),
   search: (...args: unknown[]) => new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 2, "flags")).search(argument(args, 1, "string")),
   fullmatch: (...args: unknown[]) => new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 2, "flags")).fullmatch(argument(args, 1, "string")),
   findall: (...args: unknown[]) => new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 2, "flags")).findall(argument(args, 1, "string")),
   finditer: (...args: unknown[]) => new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 2, "flags")).finditer(argument(args, 1, "string")),
-  sub: (...args: unknown[]) => new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 4, "flags")).sub(argument(args, 1, "repl"), argument(args, 2, "string"), numeric(argument(args, 3, "count"))),
-  split: (...args: unknown[]) => new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 3, "flags")).split(argument(args, 1, "string"), numeric(argument(args, 2, "maxsplit"))),
-  escape: (value: unknown) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  sub: (...args: unknown[]) =>
+    new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 4, "flags")).sub(
+      argument(args, 1, "repl"),
+      argument(args, 2, "string"),
+      numeric(argument(args, 3, "count")),
+    ),
+  split: (...args: unknown[]) =>
+    new DbtRegex(String(argument(args, 0, "pattern")), argument(args, 3, "flags")).split(argument(args, 1, "string"), numeric(argument(args, 2, "maxsplit"))),
+  escape: (value: unknown) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
 };
 
 const timezoneUtc = new DbtTimeZone("UTC", 0);
-const timezoneConstructor = Object.assign((...args: unknown[]) => {
-  const offset = argument(args, 0, "offset");
-  const name = argument(args, 1, "name");
-  if (!(offset instanceof DbtTimeDelta)) throw new TypeError("datetime.timezone() requires a timedelta offset");
-  const minutes = offset.milliseconds / 60_000;
-  if (!Number.isInteger(minutes) || Math.abs(minutes) >= 24 * 60) throw new TypeError("Timezone offsets must be whole minutes within one day");
-  return new DbtTimeZone(typeof name === "string" ? name : (minutes === 0 ? "UTC" : `UTC${offsetText(minutes, true)}`), minutes);
-}, { utc: timezoneUtc });
+const timezoneConstructor = Object.assign(
+  (...args: unknown[]) => {
+    const offset = argument(args, 0, "offset");
+    const name = argument(args, 1, "name");
+    if (!(offset instanceof DbtTimeDelta)) throw new TypeError("datetime.timezone() requires a timedelta offset");
+    const minutes = offset.milliseconds / 60_000;
+    if (!Number.isInteger(minutes) || Math.abs(minutes) >= 24 * 60) throw new TypeError("Timezone offsets must be whole minutes within one day");
+    return new DbtTimeZone(typeof name === "string" ? name : minutes === 0 ? "UTC" : `UTC${offsetText(minutes, true)}`, minutes);
+  },
+  { utc: timezoneUtc },
+);
 
 const itertoolsModule = {
   count: (...args: unknown[]) => count(numeric(argument(args, 0, "start")), numeric(argument(args, 1, "step"), 1)),
@@ -1118,9 +1322,12 @@ const itertoolsModule = {
     const { positional, keywords } = splitArguments(args);
     return productTuples(positional.map(sequence), numeric(keywords.repeat, 1));
   },
-  permutations: (...args: unknown[]) => { const length = argument(args, 1, "r"); return permutations(argument(args, 0, "iterable"), length === undefined ? undefined : numeric(length)); },
+  permutations: (...args: unknown[]) => {
+    const length = argument(args, 1, "r");
+    return permutations(argument(args, 0, "iterable"), length === undefined ? undefined : numeric(length));
+  },
   combinations: (...args: unknown[]) => combinations(argument(args, 0, "iterable"), numeric(argument(args, 1, "r")), false),
-  combinations_with_replacement: (...args: unknown[]) => combinations(argument(args, 0, "iterable"), numeric(argument(args, 1, "r")), true)
+  combinations_with_replacement: (...args: unknown[]) => combinations(argument(args, 0, "iterable"), numeric(argument(args, 1, "r")), true),
 };
 
 export const dbtJinjaModules = {
@@ -1131,15 +1338,15 @@ export const dbtJinjaModules = {
     timedelta: (...args: unknown[]) => new DbtTimeDelta(...args),
     tzinfo: DbtTimeZone,
     timezone: timezoneConstructor,
-    UTC: timezoneUtc
+    UTC: timezoneUtc,
   },
   pytz: {
     utc: new DbtTimeZone("UTC"),
     UTC: new DbtTimeZone("UTC"),
-    timezone: (name: unknown) => new DbtTimeZone(String(name))
+    timezone: (name: unknown) => new DbtTimeZone(String(name)),
   },
   re: regexModule,
-  itertools: itertoolsModule
+  itertools: itertoolsModule,
 };
 
 export function dbtDateTimeArithmetic(value: unknown, operator: unknown, delta: unknown): DbtDateTime | DbtDate {

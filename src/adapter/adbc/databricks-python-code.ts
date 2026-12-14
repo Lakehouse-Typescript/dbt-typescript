@@ -5,23 +5,25 @@ export function buildDatabricksPythonModelCode(
   options: PythonModelOptions,
   relationName: string,
   outputRelationName: string,
-  mlflowConfig?: DatabricksMlflowConfig
+  mlflowConfig?: DatabricksMlflowConfig,
 ): string {
   const pythonString = (value: string): string => JSON.stringify(value);
   const configJson = JSON.stringify(options.config) ?? "{}";
   const refsJson = JSON.stringify(options.refs) ?? "{}";
   const sourcesJson = JSON.stringify(options.sources) ?? "{}";
-  const mlflowTags = mlflowConfig ? databricksMlflowTags(mlflowConfig, {
-    database: options.relation.database,
-    schema: options.relation.schema ?? "default",
-    identifier: options.relation.identifier,
-    relation: relationName,
-    sourcePath: options.modelSourcePath ?? options.modelPath?.split(/[\\/]/).at(-1) ?? options.relation.identifier,
-    isIncremental: options.isIncremental,
-    ...(options.modelUniqueId ? { uniqueId: options.modelUniqueId } : {}),
-    ...(options.modelPackageName ? { packageName: options.modelPackageName } : {}),
-    ...(options.modelInvocationId ? { invocationId: options.modelInvocationId } : {})
-  }) : undefined;
+  const mlflowTags = mlflowConfig
+    ? databricksMlflowTags(mlflowConfig, {
+        database: options.relation.database,
+        schema: options.relation.schema ?? "default",
+        identifier: options.relation.identifier,
+        relation: relationName,
+        sourcePath: options.modelSourcePath ?? options.modelPath?.split(/[\\/]/).at(-1) ?? options.relation.identifier,
+        isIncremental: options.isIncremental,
+        ...(options.modelUniqueId ? { uniqueId: options.modelUniqueId } : {}),
+        ...(options.modelPackageName ? { packageName: options.modelPackageName } : {}),
+        ...(options.modelInvocationId ? { invocationId: options.modelInvocationId } : {}),
+      })
+    : undefined;
   const modelExecution = [
     "df = model(dbt, session)",
     "if hasattr(df, 'to_spark'):",
@@ -32,16 +34,10 @@ export function buildDatabricksPythonModelCode(
     "        df = session.createDataFrame(df)",
     "if df is None or not hasattr(df, 'write'):",
     "    raise TypeError('Python model must return a Spark or pandas DataFrame')",
-    `df.write.mode('overwrite').saveAsTable(${pythonString(outputRelationName)})`
+    `df.write.mode('overwrite').saveAsTable(${pythonString(outputRelationName)})`,
   ];
   const mlflowSections = mlflowConfig
-    ? databricksMlflowCodeSections(
-      mlflowConfig,
-      mlflowTags ?? {},
-      modelExecution,
-      relationName,
-      options.modelPath ?? options.relation.identifier
-    )
+    ? databricksMlflowCodeSections(mlflowConfig, mlflowTags ?? {}, modelExecution, relationName, options.modelPath ?? options.relation.identifier)
     : undefined;
   return [
     "import importlib.util",
@@ -81,13 +77,7 @@ export function buildDatabricksPythonModelCode(
     "        self.this = this()",
     `        self.is_incremental = ${options.isIncremental ? "True" : "False"}`,
     ...(mlflowSections
-      ? [
-        "dbt = dbtObj()",
-        ...mlflowSections.beforeModelSource,
-        options.code,
-        ...mlflowSections.afterModelSource,
-        ...mlflowSections.activeRun
-      ]
-      : [options.code, "dbt = dbtObj()", ...modelExecution])
+      ? ["dbt = dbtObj()", ...mlflowSections.beforeModelSource, options.code, ...mlflowSections.afterModelSource, ...mlflowSections.activeRun]
+      : [options.code, "dbt = dbtObj()", ...modelExecution]),
   ].join("\n");
 }

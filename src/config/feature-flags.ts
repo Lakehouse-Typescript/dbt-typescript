@@ -1,9 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export type FeatureFlagName =
-  | "git_deps_fast_path"
-  | "require_ref_searches_node_package_before_root"
-  | "latest_version_pointer_enabled_by_default";
+export type FeatureFlagName = "git_deps_fast_path" | "require_ref_searches_node_package_before_root" | "latest_version_pointer_enabled_by_default";
 
 interface FeatureFlagDefinition {
   name: FeatureFlagName;
@@ -24,14 +21,14 @@ const definitions: readonly FeatureFlagDefinition[] = [
     name: "require_ref_searches_node_package_before_root",
     stage: "behavior",
     default: true,
-    legacyEnvironment: "DBT_ENGINE_REQUIRE_REF_SEARCHES_NODE_PACKAGE_BEFORE_ROOT"
+    legacyEnvironment: "DBT_ENGINE_REQUIRE_REF_SEARCHES_NODE_PACKAGE_BEFORE_ROOT",
   },
   {
     name: "latest_version_pointer_enabled_by_default",
     stage: "behavior",
     default: true,
-    legacyEnvironment: "DBT_LATEST_VERSION_POINTER_ENABLED_BY_DEFAULT"
-  }
+    legacyEnvironment: "DBT_LATEST_VERSION_POINTER_ENABLED_BY_DEFAULT",
+  },
 ];
 
 const context = new AsyncLocalStorage<FeatureFlagSnapshot>();
@@ -105,7 +102,10 @@ export class FeatureFlagSnapshot {
       if (parsed !== undefined) this.legacyEnvironment.set(definition.name, parsed);
     }
 
-    for (const [assignments, origin] of [[this.cli, "--feature"], [this.environment, FEATURE_ENVIRONMENT]] as const) {
+    for (const [assignments, origin] of [
+      [this.cli, "--feature"],
+      [this.environment, FEATURE_ENVIRONMENT],
+    ] as const) {
       for (const assignment of assignments) {
         if (!definitions.some((definition) => definition.name === assignment.name)) {
           this.warnings.push(`Unknown feature flag '${assignment.name}' in ${origin}; it has no effect`);
@@ -116,12 +116,14 @@ export class FeatureFlagSnapshot {
 
   resolve(name: FeatureFlagName, projectFlags?: Record<string, unknown>): boolean {
     const definition = definitions.find((candidate) => candidate.name === name)!;
-    return lastMatch(this.cli, name)
-      ?? lastMatch(this.environment, name)
-      ?? this.legacyEnvironment.get(name)
-      ?? (definition.stage === "behavior" ? projectValue(projectFlags, name) : undefined)
-      ?? lastMatch(this.userSettings, name)
-      ?? definition.default;
+    return (
+      lastMatch(this.cli, name) ??
+      lastMatch(this.environment, name) ??
+      this.legacyEnvironment.get(name) ??
+      (definition.stage === "behavior" ? projectValue(projectFlags, name) : undefined) ??
+      lastMatch(this.userSettings, name) ??
+      definition.default
+    );
   }
 }
 

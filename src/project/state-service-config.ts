@@ -25,9 +25,7 @@ export interface StateServiceConfig {
 }
 
 function mapping(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function setting(...values: unknown[]): string | undefined {
@@ -72,10 +70,24 @@ function durationSecondsSetting(name: string, value: string | undefined): number
   if (value === undefined) return undefined;
   const normalized = value.trim().toLowerCase();
   const suffixes: Array<[string, number]> = [
-    ["seconds", 1], ["second", 1], ["secs", 1], ["sec", 1], ["s", 1],
-    ["minutes", 60], ["minute", 60], ["mins", 60], ["min", 60], ["m", 60],
-    ["hours", 3600], ["hour", 3600], ["hrs", 3600], ["hr", 3600], ["h", 3600],
-    ["days", 86400], ["day", 86400], ["d", 86400]
+    ["seconds", 1],
+    ["second", 1],
+    ["secs", 1],
+    ["sec", 1],
+    ["s", 1],
+    ["minutes", 60],
+    ["minute", 60],
+    ["mins", 60],
+    ["min", 60],
+    ["m", 60],
+    ["hours", 3600],
+    ["hour", 3600],
+    ["hrs", 3600],
+    ["hr", 3600],
+    ["h", 3600],
+    ["days", 86400],
+    ["day", 86400],
+    ["d", 86400],
   ];
   const suffix = suffixes.find(([unit]) => normalized.endsWith(unit));
   const number = suffix ? normalized.slice(0, -suffix[0].length).trim() : normalized;
@@ -109,17 +121,15 @@ export function resolveStateServiceConfig(options: {
   const runCacheEnabled = setting(environment.RUN_CACHE_ENABLED);
   if (runCacheEnabled !== undefined && !booleanSetting("RUN_CACHE_ENABLED", runCacheEnabled)) return undefined;
   const compareUnrenderedCodeSetting = setting(environment.RUN_CACHE_COMPARE_UNRENDERED_CODE);
-  const cloneTimeTravelLimitSeconds = durationSecondsSetting(
-    "RUN_CACHE_CLONE_TIME_TRAVEL_LIMIT",
-    setting(environment.RUN_CACHE_CLONE_TIME_TRAVEL_LIMIT)
-  );
+  const cloneTimeTravelLimitSeconds = durationSecondsSetting("RUN_CACHE_CLONE_TIME_TRAVEL_LIMIT", setting(environment.RUN_CACHE_CLONE_TIME_TRAVEL_LIMIT));
 
   const cloud = mapping(options.project.config.raw["dbt-cloud"]);
   const apiUrl = setting(environment.RUN_CACHE_API_URL) ?? DEFAULT_API_URL;
   const explicitSecure = setting(environment.RUN_CACHE_API_SECURE);
-  const secure = explicitSecure === undefined
-    ? apiUrl.toLowerCase().startsWith("https://") || apiUrl.toLowerCase().endsWith(":443")
-    : booleanSetting("RUN_CACHE_API_SECURE", explicitSecure);
+  const secure =
+    explicitSecure === undefined
+      ? apiUrl.toLowerCase().startsWith("https://") || apiUrl.toLowerCase().endsWith(":443")
+      : booleanSetting("RUN_CACHE_API_SECURE", explicitSecure);
   const timeoutMs = secondsSetting("RUN_CACHE_API_CLIENT_TIMEOUT", setting(environment.RUN_CACHE_API_CLIENT_TIMEOUT), 30);
   const clientId = setting(environment.DBT_ENGINE_STATE_OAUTH_CLIENT_ID, environment.RUN_CACHE_OAUTH_CLIENT_ID) ?? DEFAULT_OAUTH_CLIENT_ID;
   const clientSecret = setting(environment.DBT_ENV_SECRET_STATE_OAUTH_CLIENT_SECRET, environment.RUN_CACHE_OAUTH_CLIENT_SECRET);
@@ -137,15 +147,14 @@ export function resolveStateServiceConfig(options: {
     tokenUrl: setting(environment.RUN_CACHE_TOKEN_URL) ?? DEFAULT_OAUTH_TOKEN_URL,
     authUrl: setting(environment.RUN_CACHE_AUTH_URL) ?? DEFAULT_OAUTH_AUTH_URL,
     deferTo: setting(environment.RUN_CACHE_DEFER_TO) ?? "prod",
-    compareUnrenderedCode: compareUnrenderedCodeSetting === undefined
-      ? false
-      : booleanSetting("RUN_CACHE_COMPARE_UNRENDERED_CODE", compareUnrenderedCodeSetting),
+    compareUnrenderedCode:
+      compareUnrenderedCodeSetting === undefined ? false : booleanSetting("RUN_CACHE_COMPARE_UNRENDERED_CODE", compareUnrenderedCodeSetting),
     ...(cloneTimeTravelLimitSeconds === undefined ? {} : { cloneTimeTravelLimitSeconds }),
     ...(orgId ? { orgId } : {}),
     ...(platformAccountId ? { platformAccountId } : {}),
     ...(platformProjectId ? { platformProjectId } : {}),
     ...(platformAccountHost ? { platformAccountHost } : {}),
     ...(clientSecret ? { clientSecret } : {}),
-    ...(stateHome ? { stateHome } : {})
+    ...(stateHome ? { stateHome } : {}),
   };
 }

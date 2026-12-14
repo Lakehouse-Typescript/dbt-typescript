@@ -5,7 +5,16 @@ import type { SchemaMapping } from "sqllens";
 import { DuckDbAdapter } from "../adapter/duckdb/duckdb-adapter.js";
 import { DbtError } from "../core/errors.js";
 import { emitDbtWarning } from "../core/warnings.js";
-import type { DbtAdapter, DbtNode, DbtProfile, DbtSourceNode, StaticAnalysisMode, UnitTestDefinition, UnitTestFixture, UnitTestFixtureFormat } from "../core/types.js";
+import type {
+  DbtAdapter,
+  DbtNode,
+  DbtProfile,
+  DbtSourceNode,
+  StaticAnalysisMode,
+  UnitTestDefinition,
+  UnitTestFixture,
+  UnitTestFixtureFormat,
+} from "../core/types.js";
 import type { DiscoveredProject } from "../project/discover.js";
 import { projectQuotingPolicyForAdapter } from "../config/project.js";
 import { selectRefCandidates } from "../project/ref-resolution.js";
@@ -58,7 +67,7 @@ function unitTestHeaderNode(unitTest: UnitTestDefinition, modelNode: DbtNode, sq
     refs: [],
     sources: [],
     description: unitTest.description,
-    tags: unitTest.tags
+    tags: unitTest.tags,
   };
 }
 
@@ -80,7 +89,7 @@ interface ParsedCsv {
 }
 
 function mapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function sqlLiteral(value: unknown): string {
@@ -146,7 +155,7 @@ function parseCsv(source: string, filePath: string): ParsedCsv {
   }
   return {
     columns: header,
-    rows: records.map((values) => Object.fromEntries(header.map((name, index) => [name, csvValue(values[index] ?? "")])) )
+    rows: records.map((values) => Object.fromEntries(header.map((name, index) => [name, csvValue(values[index] ?? "")]))),
   };
 }
 
@@ -167,23 +176,35 @@ function csvQuery(csv: ParsedCsv, adapter: DbtAdapter, fallbackColumns: string[]
   return rowsQuery(csv.rows, adapter, csv.rows.length > 0 ? [] : [...csv.columns, ...fallbackColumns]);
 }
 
-async function readFixtureFile(fixtureName: string, format: UnitTestFixtureFormat | undefined, options: UnitTestOptions): Promise<{ source: string; filePath: string; format: UnitTestFixtureFormat }> {
+async function readFixtureFile(
+  fixtureName: string,
+  format: UnitTestFixtureFormat | undefined,
+  options: UnitTestOptions,
+): Promise<{ source: string; filePath: string; format: UnitTestFixtureFormat }> {
   if (fixtureName === "." || fixtureName === ".." || fixtureName.includes("/") || fixtureName.includes("\\")) {
-    throw new DbtError(`Unit test fixture ${JSON.stringify(fixtureName)} must be a file name`, { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
+    throw new DbtError(`Unit test fixture ${JSON.stringify(fixtureName)} must be a file name`, {
+      code: "INVALID_UNIT_TEST_FIXTURE",
+      filePath: options.unitTest.originalFilePath,
+    });
   }
   const extension = path.extname(fixtureName).toLowerCase();
   const possibleFormats: UnitTestFixtureFormat[] = extension === ".sql" ? ["sql"] : extension === ".csv" ? ["csv"] : format ? [format] : ["csv", "sql"];
-  const extensions = extension ? [""] : possibleFormats.map((candidate) => candidate === "sql" ? ".sql" : ".csv");
-  const candidates = options.project.config.testPaths.flatMap((testPath) => extensions.flatMap((suffix) => [
-    path.resolve(options.unitTest.rootPath, testPath, "fixtures", `${fixtureName}${suffix}`),
-    path.resolve(options.unitTest.rootPath, testPath, `${fixtureName}${suffix}`)
-  ]));
+  const extensions = extension ? [""] : possibleFormats.map((candidate) => (candidate === "sql" ? ".sql" : ".csv"));
+  const candidates = options.project.config.testPaths.flatMap((testPath) =>
+    extensions.flatMap((suffix) => [
+      path.resolve(options.unitTest.rootPath, testPath, "fixtures", `${fixtureName}${suffix}`),
+      path.resolve(options.unitTest.rootPath, testPath, `${fixtureName}${suffix}`),
+    ]),
+  );
   for (const candidate of candidates) {
     try {
       const source = await readFile(candidate, "utf8");
       const detected = path.extname(candidate).toLowerCase() === ".sql" ? "sql" : "csv";
       if (format && format !== "dict" && format !== detected) {
-        throw new DbtError(`Unit test fixture ${fixtureName} is ${detected}, but format is ${format}`, { code: "INVALID_UNIT_TEST_FIXTURE", filePath: candidate });
+        throw new DbtError(`Unit test fixture ${fixtureName} is ${detected}, but format is ${format}`, {
+          code: "INVALID_UNIT_TEST_FIXTURE",
+          filePath: candidate,
+        });
       }
       return { source, filePath: candidate, format: detected };
     } catch (error) {
@@ -191,18 +212,30 @@ async function readFixtureFile(fixtureName: string, format: UnitTestFixtureForma
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  throw new DbtError(`Fixture ${JSON.stringify(fixtureName)} was not found under the configured test paths`, { code: "UNIT_TEST_FIXTURE_NOT_FOUND", filePath: options.unitTest.originalFilePath });
+  throw new DbtError(`Fixture ${JSON.stringify(fixtureName)} was not found under the configured test paths`, {
+    code: "UNIT_TEST_FIXTURE_NOT_FOUND",
+    filePath: options.unitTest.originalFilePath,
+  });
 }
 
 async function fixtureData(fixture: UnitTestFixture, options: UnitTestOptions): Promise<FixtureData> {
   if (fixture.fixture !== undefined) {
     const file = await readFixtureFile(fixture.fixture, fixture.format, options);
-    if (fixture.format === "dict") throw new DbtError("File fixtures require format csv or sql", { code: "INVALID_UNIT_TEST_FIXTURE", filePath: file.filePath });
+    if (fixture.format === "dict")
+      throw new DbtError("File fixtures require format csv or sql", { code: "INVALID_UNIT_TEST_FIXTURE", filePath: file.filePath });
     return { format: file.format, content: file.source };
   }
   const format = fixture.format ?? "dict";
-  if (format === "sql" && typeof fixture.rows !== "string") throw new DbtError("SQL unit test fixtures require rows to contain a query", { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
-  if (format === "csv" && typeof fixture.rows !== "string") throw new DbtError("CSV unit test fixtures require rows to contain CSV text", { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
+  if (format === "sql" && typeof fixture.rows !== "string")
+    throw new DbtError("SQL unit test fixtures require rows to contain a query", {
+      code: "INVALID_UNIT_TEST_FIXTURE",
+      filePath: options.unitTest.originalFilePath,
+    });
+  if (format === "csv" && typeof fixture.rows !== "string")
+    throw new DbtError("CSV unit test fixtures require rows to contain CSV text", {
+      code: "INVALID_UNIT_TEST_FIXTURE",
+      filePath: options.unitTest.originalFilePath,
+    });
   return { format, content: fixture.rows };
 }
 
@@ -262,14 +295,23 @@ function inputResource(input: string, options: UnitTestOptions): { id: string; c
     return { id: model.uniqueId, columns: model.columns.map((column) => column.name), resource: model };
   }
   if (parsed.kind === "ref") {
-    const candidates = options.discovered.nodes.filter((node) => ["model", "seed", "snapshot"].includes(node.resourceType)
-      && node.name === parsed.name);
+    const candidates = options.discovered.nodes.filter((node) => ["model", "seed", "snapshot"].includes(node.resourceType) && node.name === parsed.name);
     const model = selectRefCandidates(candidates, options.project, options.unitTest.packageName, parsed.packageName)[0];
-    if (!model) throw new DbtError(`Unit test input references unknown model ${parsed.packageName ? `${parsed.packageName}.` : ""}${parsed.name}`, { code: "REF_NOT_FOUND", filePath: options.unitTest.originalFilePath });
+    if (!model)
+      throw new DbtError(`Unit test input references unknown model ${parsed.packageName ? `${parsed.packageName}.` : ""}${parsed.name}`, {
+        code: "REF_NOT_FOUND",
+        filePath: options.unitTest.originalFilePath,
+      });
     return { id: model.uniqueId, columns: model.columns.map((column) => column.name), resource: model };
   }
-  const source = options.discovered.sources.find((candidate) => candidate.packageName === options.unitTest.packageName && candidate.sourceName === parsed.name && candidate.name === parsed.table);
-  if (!source) throw new DbtError(`Unit test input references unknown source ${parsed.name}.${parsed.table}`, { code: "SOURCE_NOT_FOUND", filePath: options.unitTest.originalFilePath });
+  const source = options.discovered.sources.find(
+    (candidate) => candidate.packageName === options.unitTest.packageName && candidate.sourceName === parsed.name && candidate.name === parsed.table,
+  );
+  if (!source)
+    throw new DbtError(`Unit test input references unknown source ${parsed.name}.${parsed.table}`, {
+      code: "SOURCE_NOT_FOUND",
+      filePath: options.unitTest.originalFilePath,
+    });
   return { id: source.uniqueId, columns: source.columns.map((column) => column.name), resource: source };
 }
 
@@ -283,8 +325,13 @@ function effectiveModelMode(node: DbtNode, nodes: DbtNode[], cache = new Map<str
     .map((dependency) => byId.get(dependency))
     .filter((parent): parent is DbtNode => parent?.resourceType === "model" || parent?.resourceType === "snapshot")
     .map((parent) => effectiveModelMode(parent, nodes, cache));
-  const parentLimit = parentModes.length === 0 ? "strict" : parentModes.reduce<StaticAnalysisMode>((leastStrict, parentMode) =>
-    STATIC_MODE_RANK[parentMode] > STATIC_MODE_RANK[leastStrict] ? parentMode : leastStrict, "strict");
+  const parentLimit =
+    parentModes.length === 0
+      ? "strict"
+      : parentModes.reduce<StaticAnalysisMode>(
+          (leastStrict, parentMode) => (STATIC_MODE_RANK[parentMode] > STATIC_MODE_RANK[leastStrict] ? parentMode : leastStrict),
+          "strict",
+        );
   const configured = node.config.staticAnalysis ?? "baseline";
   const mode = STATIC_MODE_RANK[configured] > STATIC_MODE_RANK[parentLimit] ? configured : parentLimit;
   cache.set(node.uniqueId, mode);
@@ -294,7 +341,10 @@ function effectiveModelMode(node: DbtNode, nodes: DbtNode[], cache = new Map<str
 function unitTestMode(unitTest: UnitTestDefinition, target: DbtNode, options: UnitTestOptions): StaticAnalysisMode {
   if (unitTest.config.compute === "local") {
     if (unitTest.config.staticAnalysis === "off") {
-      throw new DbtError("Unit test compute: local requires static_analysis to be enabled", { code: "LOCAL_UNIT_TEST_STATIC_ANALYSIS_OFF", filePath: unitTest.originalFilePath });
+      throw new DbtError("Unit test compute: local requires static_analysis to be enabled", {
+        code: "LOCAL_UNIT_TEST_STATIC_ANALYSIS_OFF",
+        filePath: unitTest.originalFilePath,
+      });
     }
     return "strict";
   }
@@ -305,7 +355,7 @@ function unitTestMode(unitTest: UnitTestDefinition, target: DbtNode, options: Un
 }
 
 function resourceColumnTypes(resource: DbtNode | DbtSourceNode): Record<string, string> {
-  const types = Object.fromEntries(resource.columns.flatMap((column) => column.dataType ? [[column.name, column.dataType]] : []));
+  const types = Object.fromEntries(resource.columns.flatMap((column) => (column.dataType ? [[column.name, column.dataType]] : [])));
   for (const column of resource.inferredColumns ?? []) types[column.name] = column.dataType;
   if (resource.resourceType === "seed") {
     const configured = mapping(resource.config.columnTypes ?? resource.config.column_types);
@@ -325,7 +375,11 @@ function literalType(values: unknown[], fallback?: string): string {
   return "VARCHAR";
 }
 
-function fixtureSchema(data: FixtureData, fallback: DbtNode | DbtSourceNode, filePath: string): { columns: string[]; types: Record<string, string> } | undefined {
+function fixtureSchema(
+  data: FixtureData,
+  fallback: DbtNode | DbtSourceNode,
+  filePath: string,
+): { columns: string[]; types: Record<string, string> } | undefined {
   if (data.format === "sql") return undefined;
   const fallbackTypes = resourceColumnTypes(fallback);
   let columns: string[];
@@ -346,7 +400,15 @@ function fixtureSchema(data: FixtureData, fallback: DbtNode | DbtSourceNode, fil
   }
   return {
     columns,
-    types: Object.fromEntries(columns.map((column) => [column, literalType(rows.map((row) => row[column]), fallbackTypes[column])]))
+    types: Object.fromEntries(
+      columns.map((column) => [
+        column,
+        literalType(
+          rows.map((row) => row[column]),
+          fallbackTypes[column],
+        ),
+      ]),
+    ),
   };
 }
 
@@ -373,14 +435,21 @@ function analyzeUnitTestSql(options: {
     schemaMapping: options.schema,
     resourceId: options.resourceId,
     ...(options.snowflakeIgnoreCase === undefined ? {} : { snowflakeIgnoreCase: options.snowflakeIgnoreCase }),
-    ...(options.declaredColumns ? { declaredColumns: options.declaredColumns } : {})
+    ...(options.declaredColumns ? { declaredColumns: options.declaredColumns } : {}),
   });
   if (options.mode === "baseline") {
     for (const message of result.failures) {
-      emitDbtWarning("StaticAnalysis", `${options.resourceId}: ${message} [${options.filePath}]`, `WARN ${options.resourceId}: ${message} [${options.filePath}]`);
+      emitDbtWarning(
+        "StaticAnalysis",
+        `${options.resourceId}: ${message} [${options.filePath}]`,
+        `WARN ${options.resourceId}: ${message} [${options.filePath}]`,
+      );
     }
   } else if (result.failures.length > 0) {
-    throw new DbtError(`Static analysis failed for ${options.resourceId}: ${result.failures.join("; ")}`, { code: "STATIC_ANALYSIS_FAILED", filePath: options.filePath });
+    throw new DbtError(`Static analysis failed for ${options.resourceId}: ${result.failures.join("; ")}`, {
+      code: "STATIC_ANALYSIS_FAILED",
+      filePath: options.filePath,
+    });
   }
   return result;
 }
@@ -390,33 +459,42 @@ function canonicalValue(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
   if (value instanceof Uint8Array) return Buffer.from(value).toString("hex");
   if (Array.isArray(value)) return value.map(canonicalValue);
-  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([left], [right]) => left.localeCompare(right)).map(([key, entry]) => [key, canonicalValue(entry)]));
+  if (typeof value === "object" && value !== null)
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, entry]) => [key, canonicalValue(entry)]),
+    );
   return value;
 }
 
 function canonicalRows(columns: string[], rows: unknown[][]): string[] {
-  return rows.map((row) => {
-    const values = Object.fromEntries(columns.map((column, index) => [column.toLowerCase(), canonicalValue(row[index])]));
-    return JSON.stringify(Object.fromEntries(Object.entries(values).sort(([left], [right]) => left.localeCompare(right))));
-  }).sort();
+  return rows
+    .map((row) => {
+      const values = Object.fromEntries(columns.map((column, index) => [column.toLowerCase(), canonicalValue(row[index])]));
+      return JSON.stringify(Object.fromEntries(Object.entries(values).sort(([left], [right]) => left.localeCompare(right))));
+    })
+    .sort();
 }
 
-async function expectedResult(fixture: UnitTestFixture, options: UnitTestOptions, preparedData?: FixtureData): Promise<{ columns: string[]; rows: unknown[][] }> {
+async function expectedResult(
+  fixture: UnitTestFixture,
+  options: UnitTestOptions,
+  preparedData?: FixtureData,
+): Promise<{ columns: string[]; rows: unknown[][] }> {
   const executionAdapter = options.executionAdapter ?? options.adapter;
-  const data = preparedData ?? await fixtureData(fixture, options);
+  const data = preparedData ?? (await fixtureData(fixture, options));
   if (data.format === "sql") {
-    const query = String(data.content ?? "").trim().replace(/;+\s*$/, "");
+    const query = String(data.content ?? "")
+      .trim()
+      .replace(/;+\s*$/, "");
     if (!query) throw new DbtError("Expected SQL fixture is empty", { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
     const result = await executionAdapter.execute(sqlForExecution(query, options), { fetch: true });
     return { columns: result.columns, rows: result.rows };
   }
-  const rows = data.format === "csv"
-    ? parseCsv(String(data.content ?? ""), options.unitTest.originalFilePath)
-    : data.content;
+  const rows = data.format === "csv" ? parseCsv(String(data.content ?? ""), options.unitTest.originalFilePath) : data.content;
   if (data.format === "dict" && (!Array.isArray(rows) || rows.length === 0)) return { columns: [], rows: [] };
-  const query = data.format === "csv"
-    ? csvQuery(rows as ParsedCsv, executionAdapter, [])
-    : rowsQuery(rows, executionAdapter, []);
+  const query = data.format === "csv" ? csvQuery(rows as ParsedCsv, executionAdapter, []) : rowsQuery(rows, executionAdapter, []);
   const result = await executionAdapter.execute(query, { fetch: true });
   return { columns: result.columns, rows: result.rows };
 }
@@ -425,8 +503,11 @@ async function createInputTable(fixture: UnitTestFixture, data: FixtureData, tab
   const executionAdapter = options.executionAdapter ?? options.adapter;
   let query: string;
   if (data.format === "sql") {
-    query = String(data.content ?? "").trim().replace(/;+\s*$/, "");
-    if (!query) throw new DbtError(`SQL fixture for ${fixture.input} is empty`, { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
+    query = String(data.content ?? "")
+      .trim()
+      .replace(/;+\s*$/, "");
+    if (!query)
+      throw new DbtError(`SQL fixture for ${fixture.input} is empty`, { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
   } else if (data.format === "csv") {
     const csv = parseCsv(String(data.content ?? ""), options.unitTest.originalFilePath);
     query = csvQuery(csv, executionAdapter, columns);
@@ -443,13 +524,28 @@ function envOverrides(unitTest: UnitTestDefinition): Record<string, string> {
   return Object.fromEntries(Object.entries(mapping(unitTest.overrides?.env_vars)).map(([key, value]) => [key, String(value)]));
 }
 
-async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables: boolean): Promise<{ passed: boolean; detail?: string; timing?: UnitTestTiming }> {
+async function executeUnitTestInSession(
+  options: UnitTestOptions,
+  cleanupTables: boolean,
+): Promise<{ passed: boolean; detail?: string; timing?: UnitTestTiming }> {
   const executionAdapter = options.executionAdapter ?? options.adapter;
   const compileStartedAt = new Date();
   const target = options.discovered.nodes.find((node) => node.uniqueId === options.unitTest.modelUniqueId && node.resourceType === "model");
-  if (!target) throw new DbtError(`Unit test target model ${options.unitTest.modelName} was not found`, { code: "UNIT_TEST_MODEL_NOT_FOUND", filePath: options.unitTest.originalFilePath });
-  if (target.config.materialized === "metric_view") throw new DbtError("Metric view definitions are YAML and cannot be executed as unit-test model queries", { code: "UNSUPPORTED_UNIT_TEST_MODEL", filePath: options.unitTest.originalFilePath });
-  if (target.config.materialized === "materialized_view") throw new DbtError("DuckDB unit tests do not support materialized view models", { code: "UNSUPPORTED_UNIT_TEST_MODEL", filePath: options.unitTest.originalFilePath });
+  if (!target)
+    throw new DbtError(`Unit test target model ${options.unitTest.modelName} was not found`, {
+      code: "UNIT_TEST_MODEL_NOT_FOUND",
+      filePath: options.unitTest.originalFilePath,
+    });
+  if (target.config.materialized === "metric_view")
+    throw new DbtError("Metric view definitions are YAML and cannot be executed as unit-test model queries", {
+      code: "UNSUPPORTED_UNIT_TEST_MODEL",
+      filePath: options.unitTest.originalFilePath,
+    });
+  if (target.config.materialized === "materialized_view")
+    throw new DbtError("DuckDB unit tests do not support materialized view models", {
+      code: "UNSUPPORTED_UNIT_TEST_MODEL",
+      filePath: options.unitTest.originalFilePath,
+    });
   const mode = unitTestMode(options.unitTest, target, options);
   const relationOverrides = new Map<string, string>();
   const tableNames: string[] = [];
@@ -461,26 +557,39 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
     resource: ReturnType<typeof inputResource>;
     tableName: string;
   }> = [];
-  const schema: SchemaMapping = mode === "off" ? {} : schemaMappingForResources({
-    nodes: options.discovered.nodes,
-    sources: options.discovered.sources,
-    ...(options.profile.database === undefined ? {} : { defaultDatabase: options.profile.database }),
-    ...(options.profile.schema === undefined ? {} : { defaultSchema: options.profile.schema })
-  });
+  const schema: SchemaMapping =
+    mode === "off"
+      ? {}
+      : schemaMappingForResources({
+          nodes: options.discovered.nodes,
+          sources: options.discovered.sources,
+          ...(options.profile.database === undefined ? {} : { defaultDatabase: options.profile.database }),
+          ...(options.profile.schema === undefined ? {} : { defaultSchema: options.profile.schema }),
+        });
   let expectedData: FixtureData;
   try {
     for (const fixture of options.unitTest.given) {
       const input = fixture.input;
-      if (!input) throw new DbtError(`Unit test ${options.unitTest.name} has a fixture without an input`, { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
+      if (!input)
+        throw new DbtError(`Unit test ${options.unitTest.name} has a fixture without an input`, {
+          code: "INVALID_UNIT_TEST_FIXTURE",
+          filePath: options.unitTest.originalFilePath,
+        });
       const resource = inputResource(input, options);
-      if (relationOverrides.has(resource.id)) throw new DbtError(`Unit test ${options.unitTest.name} defines input ${input} more than once`, { code: "DUPLICATE_UNIT_TEST_INPUT", filePath: options.unitTest.originalFilePath });
+      if (relationOverrides.has(resource.id))
+        throw new DbtError(`Unit test ${options.unitTest.name} defines input ${input} more than once`, {
+          code: "DUPLICATE_UNIT_TEST_INPUT",
+          filePath: options.unitTest.originalFilePath,
+        });
       const data = await fixtureData(fixture, options);
       const tableName = `__dbt_unit_test_${randomUUID().replaceAll("-", "")}`;
       const parsedSchema = fixtureSchema(data, resource.resource, options.unitTest.originalFilePath);
       let fixtureColumns = parsedSchema?.columns ?? resource.columns;
       let fixtureTypes = parsedSchema?.types ?? resourceColumnTypes(resource.resource);
       if (data.format === "sql") {
-        const query = String(data.content ?? "").trim().replace(/;+\s*$/, "");
+        const query = String(data.content ?? "")
+          .trim()
+          .replace(/;+\s*$/, "");
         if (!query) throw new DbtError(`SQL fixture for ${input} is empty`, { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
         const analyzed = analyzeUnitTestSql({
           sql: query,
@@ -490,7 +599,7 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
           resourceId: `${options.unitTest.uniqueId} fixture ${input}`,
           filePath: options.unitTest.originalFilePath,
           snowflakeIgnoreCase: unitTestSnowflakeIgnoreCase(options),
-          declaredColumns: resource.resource.columns
+          declaredColumns: resource.resource.columns,
         });
         if (analyzed.columns.length > 0) {
           fixtureColumns = analyzed.columns.map((column) => column.name);
@@ -503,7 +612,9 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
     }
     expectedData = await fixtureData(options.unitTest.expect, options);
     if (expectedData.format === "sql") {
-      const query = String(expectedData.content ?? "").trim().replace(/;+\s*$/, "");
+      const query = String(expectedData.content ?? "")
+        .trim()
+        .replace(/;+\s*$/, "");
       if (!query) throw new DbtError("Expected SQL fixture is empty", { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
       analyzeUnitTestSql({
         sql: query,
@@ -512,7 +623,7 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
         adapterType: options.adapter.type,
         resourceId: `${options.unitTest.uniqueId} expected fixture`,
         filePath: options.unitTest.originalFilePath,
-        snowflakeIgnoreCase: unitTestSnowflakeIgnoreCase(options)
+        snowflakeIgnoreCase: unitTestSnowflakeIgnoreCase(options),
       });
     }
 
@@ -530,11 +641,15 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
       macroOverrides: mapping(overrides.macros),
       relationOverrides,
       ...(relationOverrides.has(target.uniqueId) ? { thisOverride: relationOverrides.get(target.uniqueId)! } : {}),
-      execute: false
+      execute: false,
     });
     const rendered = renderer.render(modelNode, target.rawCode);
     const missingInputs = modelNode.dependsOn.filter((dependency) => !relationOverrides.has(dependency));
-    if (missingInputs.length > 0) throw new DbtError(`Unit test ${options.unitTest.name} does not provide fixtures for: ${missingInputs.join(", ")}`, { code: "UNIT_TEST_INPUT_MISSING", filePath: options.unitTest.originalFilePath });
+    if (missingInputs.length > 0)
+      throw new DbtError(`Unit test ${options.unitTest.name} does not provide fixtures for: ${missingInputs.join(", ")}`, {
+        code: "UNIT_TEST_INPUT_MISSING",
+        filePath: options.unitTest.originalFilePath,
+      });
     analyzeUnitTestSql({
       sql: rendered.sql,
       mode,
@@ -543,7 +658,7 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
       resourceId: options.unitTest.uniqueId,
       filePath: options.unitTest.originalFilePath,
       snowflakeIgnoreCase: unitTestSnowflakeIgnoreCase(options),
-      declaredColumns: target.columns
+      declaredColumns: target.columns,
     });
     const compileCompletedAt = new Date();
     const executeStartedAt = new Date();
@@ -555,7 +670,10 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
     let renderedSqlHeader: string | undefined;
     if (configuredSqlHeader !== undefined && configuredSqlHeader !== null) {
       if (typeof configuredSqlHeader !== "string") {
-        throw new DbtError(`Unit test ${options.unitTest.name} sql_header must be a SQL string`, { code: "INVALID_DATA_TEST_CONFIG", filePath: options.unitTest.originalFilePath });
+        throw new DbtError(`Unit test ${options.unitTest.name} sql_header must be a SQL string`, {
+          code: "INVALID_DATA_TEST_CONFIG",
+          filePath: options.unitTest.originalFilePath,
+        });
       }
       const headerRenderer = new TemplateRenderer({
         discovered: options.discovered,
@@ -572,12 +690,13 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
         relationOverrides,
         ...(relationOverrides.has(target.uniqueId) ? { thisOverride: relationOverrides.get(target.uniqueId)! } : {}),
         execute: options.localSqlDialect === undefined,
-        which: "test"
+        which: "test",
       });
       const headerNode = unitTestHeaderNode(options.unitTest, modelNode, configuredSqlHeader);
-      const renderedHeader = options.localSqlDialect === undefined
-        ? await headerRenderer.renderExecuting(headerNode, configuredSqlHeader)
-        : headerRenderer.render(headerNode, configuredSqlHeader);
+      const renderedHeader =
+        options.localSqlDialect === undefined
+          ? await headerRenderer.renderExecuting(headerNode, configuredSqlHeader)
+          : headerRenderer.render(headerNode, configuredSqlHeader);
       const headerSql = renderedHeader.sql.trim();
       if (headerSql) renderedSqlHeader = headerSql;
     }
@@ -588,14 +707,15 @@ async function executeUnitTestInSession(options: UnitTestOptions, cleanupTables:
     const expectedRows = canonicalRows(expected.columns, expected.rows);
     const actualColumns = actualResult.columns.map((column) => column.toLowerCase()).sort();
     const expectedColumns = expected.columns.map((column) => column.toLowerCase()).sort();
-    const expectedColumnMatch = expected.rows.length === 0 && expected.columns.length === 0 || JSON.stringify(actualColumns) === JSON.stringify(expectedColumns);
+    const expectedColumnMatch =
+      (expected.rows.length === 0 && expected.columns.length === 0) || JSON.stringify(actualColumns) === JSON.stringify(expectedColumns);
     const passed = expectedColumnMatch && JSON.stringify(actualRows) === JSON.stringify(expectedRows);
     const timing = { compileStartedAt, compileCompletedAt, executeStartedAt, completedAt: new Date() };
     if (passed) return { passed: true, timing };
     return {
       passed: false,
       detail: `expected ${expected.rows.length} rows and received ${actualResult.rows.length}; columns ${JSON.stringify(expected.columns)} vs ${JSON.stringify(actualResult.columns)}`,
-      timing
+      timing,
     };
   } finally {
     if (cleanupTables) {
@@ -613,19 +733,19 @@ export async function executeUnitTest(options: UnitTestOptions): Promise<{ passe
       if (process.env.DBT_ENGINE_EXPERIMENTAL_LOCAL_UNIT_TESTS?.trim().toLowerCase() !== "true") {
         throw new DbtError("Unit test compute: local requires DBT_ENGINE_EXPERIMENTAL_LOCAL_UNIT_TESTS=true", {
           code: "LOCAL_UNIT_TESTS_EXPERIMENTAL",
-          filePath: options.unitTest.originalFilePath
+          filePath: options.unitTest.originalFilePath,
         });
       }
       if (options.unitTest.config.staticAnalysis === "off") {
         throw new DbtError("Unit test compute: local requires static_analysis to be enabled", {
           code: "LOCAL_UNIT_TEST_STATIC_ANALYSIS_OFF",
-          filePath: options.unitTest.originalFilePath
+          filePath: options.unitTest.originalFilePath,
         });
       }
       if (options.adapter.type !== "snowflake" && options.adapter.type !== "bigquery") {
         throw new DbtError(`Unit test compute: local is available for Snowflake and BigQuery, not ${options.adapter.type}`, {
           code: "LOCAL_UNIT_TEST_ADAPTER_UNSUPPORTED",
-          filePath: options.unitTest.originalFilePath
+          filePath: options.unitTest.originalFilePath,
         });
       }
       localAdapter = new DuckDbAdapter();
@@ -639,13 +759,13 @@ export async function executeUnitTest(options: UnitTestOptions): Promise<{ passe
         path: ":memory:",
         threads: 1,
         credentials: {},
-        target: { type: "duckdb", path: ":memory:", schema: "main" }
+        target: { type: "duckdb", path: ":memory:", schema: "main" },
       });
       adapter = localAdapter;
       executionOptions = {
         ...options,
         executionAdapter: localAdapter,
-        localSqlDialect: options.adapter.type
+        localSqlDialect: options.adapter.type,
       };
     }
 

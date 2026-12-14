@@ -17,9 +17,9 @@ try {
     ? await runMetricFlowCommand(commandArguments)
     : metricFlowSubcommand
       ? await runMetricFlowCommand(commandArguments.slice(1))
-    : commandArguments[0] === "snowflake" && commandArguments[1] === "analytics"
-      ? await runSnowflakeAnalyticsCommand(commandArguments.slice(2))
-      : await runCommand(parseArguments(commandArguments));
+      : commandArguments[0] === "snowflake" && commandArguments[1] === "analytics"
+        ? await runSnowflakeAnalyticsCommand(commandArguments.slice(2))
+        : await runCommand(parseArguments(commandArguments));
   process.exitCode = status;
 } catch (error) {
   const dbtError = asDbtError(error);

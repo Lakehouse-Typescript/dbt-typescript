@@ -71,10 +71,7 @@ function templateOutputRanges(source: string): TemplateOutputRange[] {
   let cursor = 0;
   let index = 0;
   while (index < source.length) {
-    const opener = source.startsWith("{{", index) ? "{{"
-      : source.startsWith("{%", index) ? "{%"
-        : source.startsWith("{#", index) ? "{#"
-          : undefined;
+    const opener = source.startsWith("{{", index) ? "{{" : source.startsWith("{%", index) ? "{%" : source.startsWith("{#", index) ? "{#" : undefined;
     if (!opener) {
       index += 1;
       continue;
@@ -105,11 +102,7 @@ function marker(id: string, side: "S" | "E", tracking: TemplateSourceTracking): 
   return `/*__DBT_SOURCE_${tracking.markerPrefix}_${id}_${side}__*/`;
 }
 
-export function instrumentTemplateSource(
-  source: string,
-  segments: readonly TemplateSourceSegment[],
-  tracking: TemplateSourceTracking
-): string {
+export function instrumentTemplateSource(source: string, segments: readonly TemplateSourceSegment[], tracking: TemplateSourceTracking): string {
   const ranges = templateOutputRanges(source);
   const insertions: Array<{ offset: number; text: string }> = [];
   for (const range of ranges) {
@@ -129,7 +122,7 @@ export function instrumentTemplateSource(
       tracking.markers.set(markerId, {
         filePath: segment.filePath,
         start: segment.sourceStart + start - segment.start,
-        end: segment.sourceStart + end - segment.start
+        end: segment.sourceStart + end - segment.start,
       });
       tracking.sources.set(segment.filePath, segment.sourceText);
       insertions.push({ offset: start, text: marker(id, "S", tracking) }, { offset: end, text: marker(id, "E", tracking) });
@@ -168,7 +161,7 @@ export function stripTemplateSourceMarkers(source: string, tracking: TemplateSou
           outputEnd: output.length,
           filePath: location.filePath,
           sourceStart: location.start,
-          sourceEnd: location.end
+          sourceEnd: location.end,
         });
       }
       if (!starts || starts.length === 0) openMarkers.delete(id);
@@ -180,10 +173,12 @@ export function stripTemplateSourceMarkers(source: string, tracking: TemplateSou
   const leadingTrim = output.length - output.trimStart().length;
   return {
     sql: trimmed,
-    spans: spans.map((span) => ({
-      ...span,
-      outputStart: Math.max(0, span.outputStart - leadingTrim),
-      outputEnd: Math.min(trimmed.length, span.outputEnd - leadingTrim)
-    })).filter((span) => span.outputStart < span.outputEnd)
+    spans: spans
+      .map((span) => ({
+        ...span,
+        outputStart: Math.max(0, span.outputStart - leadingTrim),
+        outputEnd: Math.min(trimmed.length, span.outputEnd - leadingTrim),
+      }))
+      .filter((span) => span.outputStart < span.outputEnd),
   };
 }

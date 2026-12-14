@@ -1,7 +1,13 @@
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { DbtError } from "../core/errors.js";
-import { parsePropertyYaml, parseUnrenderedPropertyYaml, type ParsedPropertyYaml, type PropertyYamlFileInput, type SerializedPropertyYamlError } from "./yaml-parse.js";
+import {
+  parsePropertyYaml,
+  parseUnrenderedPropertyYaml,
+  type ParsedPropertyYaml,
+  type PropertyYamlFileInput,
+  type SerializedPropertyYamlError,
+} from "./yaml-parse.js";
 
 interface WorkerResponse {
   id: number;
@@ -41,7 +47,7 @@ export class PropertyYamlParser {
         try {
           parsed.set(file.filePath, {
             value: parsePropertyYaml(file.source, file.filePath),
-            unrenderedValue: file.rawSource === undefined ? undefined : parseUnrenderedPropertyYaml(file.rawSource)
+            unrenderedValue: file.rawSource === undefined ? undefined : parseUnrenderedPropertyYaml(file.rawSource),
           });
         } catch (error) {
           parsed.set(file.filePath, { unrenderedValue: undefined, error: serializeError(error, file.filePath) });
@@ -51,13 +57,16 @@ export class PropertyYamlParser {
     }
 
     await this.ensureWorkers(workerCount);
-    const tasks = files.map((input) => new Promise<WorkerResponse>((resolve, reject) => {
-      if (this.failure) {
-        reject(this.failure);
-        return;
-      }
-      this.queue.push({ id: this.nextTaskId++, input, resolve, reject });
-    }));
+    const tasks = files.map(
+      (input) =>
+        new Promise<WorkerResponse>((resolve, reject) => {
+          if (this.failure) {
+            reject(this.failure);
+            return;
+          }
+          this.queue.push({ id: this.nextTaskId++, input, resolve, reject });
+        }),
+    );
     this.dispatchTasks();
     const taskResults = await Promise.all(tasks);
     const parsed = new Map<string, ParsedPropertyYaml>();
@@ -131,6 +140,6 @@ function serializeError(error: unknown, filePath: string): SerializedPropertyYam
   return {
     message: error instanceof Error ? error.message : String(error),
     code: error instanceof DbtError ? error.code : "INVALID_PROPERTY_YAML",
-    ...(error instanceof DbtError && error.filePath !== undefined ? { filePath: error.filePath } : { filePath })
+    ...(error instanceof DbtError && error.filePath !== undefined ? { filePath: error.filePath } : { filePath }),
   };
 }

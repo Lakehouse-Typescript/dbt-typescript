@@ -4,17 +4,9 @@ import type { DbtProfile, PythonModelOptions } from "../../core/types.js";
 
 type Mapping = Record<string, unknown>;
 export type DatabricksHttpMethod = "GET" | "POST" | "PUT" | "PATCH";
-export type DatabricksRequest = (
-  method: DatabricksHttpMethod,
-  endpoint: string,
-  body?: Mapping
-) => Promise<Mapping>;
+export type DatabricksRequest = (method: DatabricksHttpMethod, endpoint: string, body?: Mapping) => Promise<Mapping>;
 
-export function shouldUseDatabricksJobsApi(
-  submissionMethod: string,
-  createNotebook: boolean,
-  hasNotebookScopedPackages: boolean
-): boolean {
+export function shouldUseDatabricksJobsApi(submissionMethod: string, createNotebook: boolean, hasNotebookScopedPackages: boolean): boolean {
   return submissionMethod !== "all_purpose_cluster" || createNotebook || hasNotebookScopedPackages;
 }
 
@@ -30,11 +22,11 @@ const WORKFLOW_ONLY_KEYS = new Set([
   "additional_task_settings",
   "additionalTaskSettings",
   "existing_cluster_id",
-  "existingClusterId"
+  "existingClusterId",
 ]);
 
 function mapping(value: unknown): Mapping {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Mapping : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Mapping) : {};
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -76,7 +68,7 @@ function permissions(
   grantLevels: Readonly<Record<string, string>>,
   allowed: ReadonlySet<string>,
   label: string,
-  filePath: string
+  filePath: string,
 ): Mapping[] {
   const direct = objectList(directValue, label, filePath);
   const normalized = direct.map((entry) => {
@@ -120,7 +112,9 @@ function jobLibraries(config: Mapping, filePath: string): Mapping[] {
   const packages = stringList(configValue(config, "packages"), "Python model packages", filePath);
   const indexUrl = stringValue(configValue(config, "index_url", "indexUrl"));
   const notebookScoped = configValue(config, "notebook_scoped_libraries", "notebookScopedLibraries") === true;
-  const libraries: Mapping[] = notebookScoped ? [] : packages.map((packageName) => ({ pypi: { package: packageName, ...(indexUrl ? { repo: indexUrl } : {}) } }));
+  const libraries: Mapping[] = notebookScoped
+    ? []
+    : packages.map((packageName) => ({ pypi: { package: packageName, ...(indexUrl ? { repo: indexUrl } : {}) } }));
   libraries.push(...objectList(configValue(config, "additional_libs", "additionalLibs"), "additional_libs", filePath));
   return libraries;
 }
@@ -137,16 +131,17 @@ function environmentSettings(modelConfig: Mapping, pythonJobConfig: Mapping, fil
   if (configuredEnvironments !== undefined) {
     const environments = objectList(configuredEnvironments, "python_job_config.environments", filePath);
     if (!environments.some((environment) => stringValue(environment.environment_key ?? environment.environmentKey) === environmentKey)) {
-      throw new DbtError(`python_job_config.environments must include environment_key ${JSON.stringify(environmentKey)}`, { code: "INVALID_PYTHON_CONFIG", filePath });
+      throw new DbtError(`python_job_config.environments must include environment_key ${JSON.stringify(environmentKey)}`, {
+        code: "INVALID_PYTHON_CONFIG",
+        filePath,
+      });
     }
     return { task: { environment_key: environmentKey }, settings: { environments } };
   }
   const dependencies = stringList(configValue(modelConfig, "environment_dependencies", "environmentDependencies"), "environment_dependencies", filePath);
   return {
     task: { environment_key: environmentKey },
-    settings: dependencies.length > 0
-      ? { environments: [{ environment_key: environmentKey, spec: { environment_version: "4", dependencies } }] }
-      : {}
+    settings: dependencies.length > 0 ? { environments: [{ environment_key: environmentKey, spec: { environment_version: "4", dependencies } }] } : {},
   };
 }
 
@@ -155,11 +150,7 @@ function relationPathPart(value: string): string {
   return part || "default";
 }
 
-async function notebookPath(options: {
-  model: PythonModelOptions;
-  request: DatabricksRequest;
-  workflow: boolean;
-}): Promise<{ path: string; parent: string }> {
+async function notebookPath(options: { model: PythonModelOptions; request: DatabricksRequest; workflow: boolean }): Promise<{ path: string; parent: string }> {
   const { model, request, workflow } = options;
   const filePath = model.relation.identifier;
   const modelConfig = model.config;
@@ -169,7 +160,11 @@ async function notebookPath(options: {
   if (configValue(modelConfig, "user_folder_for_python", "userFolderForPython") === true) {
     const currentUser = await request("GET", "/api/2.0/preview/scim/v2/Me");
     const username = stringValue(currentUser.userName ?? currentUser.user_name);
-    if (!username) throw new DbtError("Databricks did not return the current user name for the Python model folder", { code: "DATABRICKS_PYTHON_SUBMISSION_FAILED", filePath });
+    if (!username)
+      throw new DbtError("Databricks did not return the current user name for the Python model folder", {
+        code: "DATABRICKS_PYTHON_SUBMISSION_FAILED",
+        filePath,
+      });
     parent = `/Users/${username}/dbt_python_models/${catalog}/${schema}`;
   } else {
     parent = `/Shared/dbt_python_models/${schema}`;
@@ -186,7 +181,7 @@ async function uploadNotebook(path: string, parent: string, code: string, reques
     format: "SOURCE",
     language: "PYTHON",
     content: Buffer.from(code, "utf8").toString("base64"),
-    overwrite: true
+    overwrite: true,
   });
 }
 
@@ -230,7 +225,9 @@ async function workflowJobId(name: string, existingJobId: unknown, settings: Map
   } while (pageToken);
 
   if (matchingIds.size > 1) {
-    throw new DbtError(`Multiple Databricks jobs are named ${JSON.stringify(name)}; set python_job_config.existing_job_id to choose one`, { code: "DATABRICKS_PYTHON_JOB_AMBIGUOUS" });
+    throw new DbtError(`Multiple Databricks jobs are named ${JSON.stringify(name)}; set python_job_config.existing_job_id to choose one`, {
+      code: "DATABRICKS_PYTHON_JOB_AMBIGUOUS",
+    });
   }
   const existing = matchingIds.values().next().value as number | undefined;
   if (existing !== undefined) {
@@ -272,12 +269,7 @@ async function runNow(jobId: number, timeoutSeconds: number, request: Databricks
   await waitForRun(runId, timeoutSeconds, request);
 }
 
-async function runOnce(
-  runSettings: Mapping,
-  jobAcl: Mapping[],
-  timeoutSeconds: number,
-  request: DatabricksRequest
-): Promise<void> {
+async function runOnce(runSettings: Mapping, jobAcl: Mapping[], timeoutSeconds: number, request: DatabricksRequest): Promise<void> {
   if (jobAcl.length > 0) runSettings.access_control_list = jobAcl;
   const response = await request("POST", "/api/2.2/jobs/runs/submit", runSettings);
   const runId = jobIdNumber(response.run_id);
@@ -314,7 +306,7 @@ export async function executeDatabricksPythonJob(options: {
     { view: "CAN_VIEW", run: "CAN_MANAGE_RUN", manage: "CAN_MANAGE" },
     JOB_PERMISSIONS,
     "access_control_list",
-    filePath
+    filePath,
   );
   const notebookAcl = permissions(
     configValue(modelConfig, "notebook_access_control_list", "notebookAccessControlList"),
@@ -322,7 +314,7 @@ export async function executeDatabricksPythonJob(options: {
     { view: "CAN_READ", run: "CAN_RUN", manage: "CAN_MANAGE" },
     NOTEBOOK_PERMISSIONS,
     "notebook_access_control_list",
-    filePath
+    filePath,
   );
   const timeout = timeoutSeconds(modelConfig, profile, filePath);
   const notebook = await notebookPath({ model, request, workflow: submissionMethod === "workflow_job" });
@@ -336,29 +328,30 @@ export async function executeDatabricksPythonJob(options: {
     task_key: "inner_notebook",
     notebook_task: { notebook_path: notebook.path, source: "WORKSPACE" },
     ...(libraries.length > 0 ? { libraries } : {}),
-    ...environment.task
+    ...environment.task,
   };
   const extraSettings = extraJobSettings(modelConfig);
 
   if (submissionMethod === "workflow_job") {
     const clusterConfigValue = configValue(modelConfig, "job_cluster_config", "jobClusterConfig");
     const clusterConfig = clusterConfigValue === undefined ? {} : requiredObject(clusterConfigValue, "job_cluster_config", filePath);
-    const explicitCluster = stringValue(configValue(pythonJobConfig, "existing_cluster_id", "existingClusterId"))
-      ?? stringValue(configValue(modelConfig, "cluster_id", "clusterId"));
+    const explicitCluster =
+      stringValue(configValue(pythonJobConfig, "existing_cluster_id", "existingClusterId")) ?? stringValue(configValue(modelConfig, "cluster_id", "clusterId"));
     const taskSettings = {
       ...(Object.keys(clusterConfig).length > 0 ? { new_cluster: clusterConfig } : explicitCluster ? { existing_cluster_id: explicitCluster } : {}),
       ...environment.task,
-      ...mapping(configValue(pythonJobConfig, "additional_task_settings", "additionalTaskSettings"))
+      ...mapping(configValue(pythonJobConfig, "additional_task_settings", "additionalTaskSettings")),
     };
     Object.assign(task, taskSettings);
-    const name = stringValue(configValue(pythonJobConfig, "name"))
-      ?? `dbt__${relationPathPart(model.relation.database ?? "hive_metastore")}-${relationPathPart(model.relation.schema ?? "default")}-${relationPathPart(model.relation.identifier)}`;
+    const name =
+      stringValue(configValue(pythonJobConfig, "name")) ??
+      `dbt__${relationPathPart(model.relation.database ?? "hive_metastore")}-${relationPathPart(model.relation.schema ?? "default")}-${relationPathPart(model.relation.identifier)}`;
     const postHookTasks = objectList(configValue(pythonJobConfig, "post_hook_tasks", "postHookTasks"), "python_job_config.post_hook_tasks", filePath);
     const settings: Mapping = {
       ...extraSettings,
       ...environment.settings,
       name,
-      tasks: [task, ...postHookTasks]
+      tasks: [task, ...postHookTasks],
     };
     const existingJobId = configValue(pythonJobConfig, "existing_job_id", "existingJobId");
     const jobId = await workflowJobId(name, existingJobId, settings, request);
@@ -376,19 +369,33 @@ export async function executeDatabricksPythonJob(options: {
   } else if (submissionMethod === "all_purpose_cluster") {
     const httpPath = stringValue(configValue(modelConfig, "http_path", "httpPath")) ?? stringValue(profile.target.http_path);
     const clusterFromHttpPath = httpPath?.match(/\/sql\/protocolv1\/o\/[^/]+\/([^/?]+)/)?.[1];
-    const clusterId = stringValue(configValue(modelConfig, "cluster_id", "clusterId"))
-      ?? stringValue(profile.target.cluster_id ?? profile.target.cluster)
-      ?? clusterFromHttpPath;
-    if (!clusterId) throw new DbtError("Databricks Python models using notebook submission require cluster_id or an all-purpose cluster http_path", { code: "INVALID_PROFILE", filePath });
+    const clusterId =
+      stringValue(configValue(modelConfig, "cluster_id", "clusterId")) ??
+      stringValue(profile.target.cluster_id ?? profile.target.cluster) ??
+      clusterFromHttpPath;
+    if (!clusterId)
+      throw new DbtError("Databricks Python models using notebook submission require cluster_id or an all-purpose cluster http_path", {
+        code: "INVALID_PROFILE",
+        filePath,
+      });
     task.existing_cluster_id = clusterId;
   }
 
-  const runName = `${relationPathPart(model.relation.database ?? "hive_metastore")}-${relationPathPart(model.relation.schema ?? "default")}-${relationPathPart(model.relation.identifier)}-${randomUUID()}`.slice(0, 100);
-  await runOnce({
-    ...extraSettings,
-    ...environment.settings,
-    run_name: runName,
-    tasks: [task],
-    queue: { enabled: true }
-  }, jobAcl, timeout, request);
+  const runName =
+    `${relationPathPart(model.relation.database ?? "hive_metastore")}-${relationPathPart(model.relation.schema ?? "default")}-${relationPathPart(model.relation.identifier)}-${randomUUID()}`.slice(
+      0,
+      100,
+    );
+  await runOnce(
+    {
+      ...extraSettings,
+      ...environment.settings,
+      run_name: runName,
+      tasks: [task],
+      queue: { enabled: true },
+    },
+    jobAcl,
+    timeout,
+    request,
+  );
 }

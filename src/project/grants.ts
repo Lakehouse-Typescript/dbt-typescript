@@ -16,7 +16,7 @@ function doubleQuotedString(value: string): string {
 function unsupported(node: DbtNode, adapter: DbtAdapter): DbtError {
   return new DbtError(`grants are not supported by the ${adapter.type} adapter for ${node.resourceType} ${node.name}`, {
     code: "UNSUPPORTED_GRANTS",
-    filePath: node.originalFilePath
+    filePath: node.originalFilePath,
   });
 }
 
@@ -61,7 +61,9 @@ function showGrantsSql(options: {
       throw new DbtError(`BigQuery grants require a project and dataset for ${adapter.renderRelation(relation)}`, { code: "INVALID_GRANTS_RELATION" });
     }
     if (!location) {
-      throw new DbtError(`BigQuery grants require the target location to query object privileges for ${adapter.renderRelation(relation)}`, { code: "BIGQUERY_GRANTS_LOCATION_REQUIRED" });
+      throw new DbtError(`BigQuery grants require the target location to query object privileges for ${adapter.renderRelation(relation)}`, {
+        code: "BIGQUERY_GRANTS_LOCATION_REQUIRED",
+      });
     }
     const region = location.toLowerCase().startsWith("region-") ? location.toLowerCase() : `region-${location.toLowerCase()}`;
     return `SELECT privilege_type, grantee FROM ${adapter.quote(project)}.${adapter.quote(region)}.INFORMATION_SCHEMA.OBJECT_PRIVILEGES WHERE object_schema = ${sqlString(dataset)} AND object_name = ${sqlString(relation.identifier)}`;
@@ -98,15 +100,11 @@ function databricksObjectMatches(value: string | undefined, relation: RelationPa
   return [
     literalRelation(relation),
     [relation.schema, relation.identifier].filter((part): part is string => typeof part === "string" && part.length > 0).join("."),
-    relation.identifier
+    relation.identifier,
   ].some((expected) => expected.length > 0 && candidate === expected.toLowerCase());
 }
 
-function standardizeGrants(options: {
-  adapter: DbtAdapter;
-  relation: RelationParts;
-  result: QueryResult;
-}): GrantsConfig {
+function standardizeGrants(options: { adapter: DbtAdapter; relation: RelationParts; result: QueryResult }): GrantsConfig {
   const { adapter, relation, result } = options;
   const grants: GrantsConfig = {};
   for (const row of result.rows) {
@@ -173,10 +171,14 @@ function canonicalizeGrants(adapter: DbtAdapter, grants: GrantsConfig): Map<stri
       canonical.set(key, entry);
     }
     for (const grantee of grantees) {
-      const canonicalGrantee = adapter.type === "redshift"
-        ? normalizedRedshiftGrantee(grantee)
-        : adapter.type === "exasol" ? grantee.toUpperCase()
-        : adapter.type === "postgres" && grantee.toUpperCase() === "PUBLIC" ? "PUBLIC" : grantee;
+      const canonicalGrantee =
+        adapter.type === "redshift"
+          ? normalizedRedshiftGrantee(grantee)
+          : adapter.type === "exasol"
+            ? grantee.toUpperCase()
+            : adapter.type === "postgres" && grantee.toUpperCase() === "PUBLIC"
+              ? "PUBLIC"
+              : grantee;
       entry.grantees.add(canonicalGrantee);
     }
   }
@@ -198,7 +200,7 @@ function formatGrantee(adapter: DbtAdapter, grantee: string): string {
     const identifier = prefix ? grantee.slice(grantee.indexOf(":") + 1) : grantee;
     return `${prefix && prefix !== "USER" ? `${prefix} ` : ""}${adapter.quote(identifier)}`;
   }
-  if ((adapter.type === "postgres") && grantee.toUpperCase() === "PUBLIC") return "PUBLIC";
+  if (adapter.type === "postgres" && grantee.toUpperCase() === "PUBLIC") return "PUBLIC";
   return adapter.quote(grantee);
 }
 
@@ -248,18 +250,12 @@ function dclStatements(options: {
   grantees: string[];
   revoke: boolean;
 }): string[] {
-  const groups = options.adapter.type === "spark" || trinoAdapters.has(options.adapter.type)
-    ? options.grantees.map((grantee) => [grantee])
-    : [options.grantees];
+  const groups =
+    options.adapter.type === "spark" || trinoAdapters.has(options.adapter.type) ? options.grantees.map((grantee) => [grantee]) : [options.grantees];
   return groups.map((grantees) => dclSql({ ...options, grantees }));
 }
 
-export async function applyResourceGrants(options: {
-  adapter: DbtAdapter;
-  profile: DbtProfile;
-  node: DbtNode;
-  relation: RelationParts;
-}): Promise<void> {
+export async function applyResourceGrants(options: { adapter: DbtAdapter; profile: DbtProfile; node: DbtNode; relation: RelationParts }): Promise<void> {
   const { adapter, profile, node, relation } = options;
   if (node.config.grants === undefined) return;
   if (!supportedAdapters.has(adapter.type)) throw unsupported(node, adapter);
@@ -270,7 +266,7 @@ export async function applyResourceGrants(options: {
   if (!metadata) {
     throw new DbtError(`Cannot apply grants for ${node.resourceType} ${node.name}: relation ${adapter.renderRelation(relation)} does not exist`, {
       code: "GRANTS_RELATION_NOT_FOUND",
-      filePath: node.originalFilePath
+      filePath: node.originalFilePath,
     });
   }
   const relationType = normalizedRelationType(metadata.type);
@@ -282,9 +278,11 @@ export async function applyResourceGrants(options: {
   for (const key of privileges) {
     const currentEntry = current.get(key);
     const desiredEntry = desired.get(key);
-    const toRevoke = currentEntry ? [...currentEntry.grantees].filter((grantee) => {
-      return !desiredEntry?.grantees.has(grantee);
-    }) : [];
+    const toRevoke = currentEntry
+      ? [...currentEntry.grantees].filter((grantee) => {
+          return !desiredEntry?.grantees.has(grantee);
+        })
+      : [];
     if (toRevoke.length > 0 && currentEntry) {
       for (const sql of dclStatements({ adapter, relation, relationType, privilege: currentEntry.privilege, grantees: toRevoke, revoke: true })) {
         await adapter.execute(sql);

@@ -12,11 +12,7 @@ export function freshnessPeriodSeconds(value: unknown): number | undefined {
   return multiplier === undefined ? undefined : count * multiplier;
 }
 
-export function warnOnIncompleteModelFreshnessThresholds(options: {
-  resourceName: string;
-  freshness: unknown;
-  filePath: string;
-}): void {
+export function warnOnIncompleteModelFreshnessThresholds(options: { resourceName: string; freshness: unknown; filePath: string }): void {
   if (typeof options.freshness !== "object" || options.freshness === null || Array.isArray(options.freshness)) return;
   const freshness = options.freshness as Record<string, unknown>;
   for (const thresholdName of ["warn_after", "error_after"] as const) {
@@ -40,7 +36,7 @@ export function validateFreshnessMeasurementMethod(options: {
   if (hasLoadedAtField && hasLoadedAtQuery) {
     throw new DbtError(`Freshness for ${options.resourceName} cannot set both loaded_at_field and loaded_at_query`, {
       code: "INVALID_FRESHNESS_CONFIG",
-      filePath: options.filePath
+      filePath: options.filePath,
     });
   }
 
@@ -53,13 +49,13 @@ export function validateFreshnessMeasurementMethod(options: {
   if (materialized === "ephemeral") {
     throw new DbtError(`Freshness is not supported for ephemeral model ${options.resourceName}`, {
       code: "INVALID_FRESHNESS_CONFIG",
-      filePath: options.filePath
+      filePath: options.filePath,
     });
   }
   if ((materialized === "view" || materialized === "external") && !hasLoadedAtField && !hasLoadedAtQuery) {
     throw new DbtError(`Freshness for ${options.resourceName} with materialization ${materialized} requires loaded_at_field or loaded_at_query`, {
       code: "INVALID_FRESHNESS_CONFIG",
-      filePath: options.filePath
+      filePath: options.filePath,
     });
   }
 }

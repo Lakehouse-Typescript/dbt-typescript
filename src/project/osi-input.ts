@@ -21,7 +21,7 @@ interface ConvertedResources {
 }
 
 function mapping(value: unknown): Mapping {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Mapping : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Mapping) : {};
 }
 
 function list(value: unknown): unknown[] {
@@ -41,11 +41,12 @@ function requiredText(value: unknown, label: string, filePath: string): string {
 function relationIdentifiers(value: string, filePath: string): RelationIdentifier[] {
   const identifiers: RelationIdentifier[] = [];
   let token = "";
-  let quote: "\"" | "`" | "]" | undefined;
+  let quote: '"' | "`" | "]" | undefined;
   let quoted = false;
   const push = (): void => {
     const trimmed = token.trim();
-    if (!trimmed) throw new DbtError(`Dataset source ${JSON.stringify(value)} contains an empty relation component`, { code: "INVALID_OSSIE_SOURCE", filePath });
+    if (!trimmed)
+      throw new DbtError(`Dataset source ${JSON.stringify(value)} contains an empty relation component`, { code: "INVALID_OSSIE_SOURCE", filePath });
     identifiers.push({ value: trimmed, quoted });
     token = "";
     quoted = false;
@@ -67,11 +68,13 @@ function relationIdentifiers(value: string, filePath: string): RelationIdentifie
       continue;
     }
     if (character === '"' || character === "`") {
-      if (token.trim().length > 0) throw new DbtError(`Dataset source ${JSON.stringify(value)} has malformed quoting`, { code: "INVALID_OSSIE_SOURCE", filePath });
+      if (token.trim().length > 0)
+        throw new DbtError(`Dataset source ${JSON.stringify(value)} has malformed quoting`, { code: "INVALID_OSSIE_SOURCE", filePath });
       quote = character;
       quoted = true;
     } else if (character === "[") {
-      if (token.trim().length > 0) throw new DbtError(`Dataset source ${JSON.stringify(value)} has malformed quoting`, { code: "INVALID_OSSIE_SOURCE", filePath });
+      if (token.trim().length > 0)
+        throw new DbtError(`Dataset source ${JSON.stringify(value)} has malformed quoting`, { code: "INVALID_OSSIE_SOURCE", filePath });
       quote = "]";
       quoted = true;
     } else if (character === ".") {
@@ -80,7 +83,8 @@ function relationIdentifiers(value: string, filePath: string): RelationIdentifie
       token += character;
     }
   }
-  if (quote !== undefined) throw new DbtError(`Dataset source ${JSON.stringify(value)} has an unclosed quoted identifier`, { code: "INVALID_OSSIE_SOURCE", filePath });
+  if (quote !== undefined)
+    throw new DbtError(`Dataset source ${JSON.stringify(value)} has an unclosed quoted identifier`, { code: "INVALID_OSSIE_SOURCE", filePath });
   push();
   if (identifiers.length !== 3) {
     throw new DbtError(`Dataset source ${JSON.stringify(value)} must use database.schema.alias`, { code: "INVALID_OSSIE_SOURCE", filePath });
@@ -98,12 +102,23 @@ function resolveDatasetNode(dataset: Mapping, modelNodes: readonly DbtNode[], fi
   const source = requiredText(dataset.source, `Dataset ${JSON.stringify(name)} source`, filePath);
   const parts = relationIdentifiers(source, filePath);
   const [database, schema, alias] = parts;
-  const matches = modelNodes.filter((node) => node.resourceType === "model"
-    && matchesIdentifier(node.alias, alias!)
-    && matchesIdentifier(node.schema, schema!)
-    && matchesIdentifier(node.database, database!));
-  if (matches.length === 0) throw new DbtError(`Ossie dataset ${JSON.stringify(name)} source ${JSON.stringify(source)} does not resolve to a dbt model`, { code: "OSSIE_MODEL_NOT_FOUND", filePath });
-  if (matches.length > 1) throw new DbtError(`Ossie dataset ${JSON.stringify(name)} source ${JSON.stringify(source)} resolves to more than one dbt model`, { code: "OSSIE_MODEL_AMBIGUOUS", filePath });
+  const matches = modelNodes.filter(
+    (node) =>
+      node.resourceType === "model" &&
+      matchesIdentifier(node.alias, alias!) &&
+      matchesIdentifier(node.schema, schema!) &&
+      matchesIdentifier(node.database, database!),
+  );
+  if (matches.length === 0)
+    throw new DbtError(`Ossie dataset ${JSON.stringify(name)} source ${JSON.stringify(source)} does not resolve to a dbt model`, {
+      code: "OSSIE_MODEL_NOT_FOUND",
+      filePath,
+    });
+  if (matches.length > 1)
+    throw new DbtError(`Ossie dataset ${JSON.stringify(name)} source ${JSON.stringify(source)} resolves to more than one dbt model`, {
+      code: "OSSIE_MODEL_AMBIGUOUS",
+      filePath,
+    });
   return matches[0]!;
 }
 
@@ -119,7 +134,10 @@ function expressionText(value: unknown, label: string, filePath: string): string
 
 function relativeResourcePath(project: DbtProject, filePath: string): { relativePath: string; fqnDirectory: string[] } {
   const relativePath = path.relative(project.root, filePath).split(path.sep).join("/");
-  const fqnDirectory = path.dirname(relativePath).split("/").filter((segment) => segment && segment !== ".");
+  const fqnDirectory = path
+    .dirname(relativePath)
+    .split("/")
+    .filter((segment) => segment && segment !== ".");
   return { relativePath, fqnDirectory };
 }
 
@@ -129,7 +147,7 @@ function semanticModelFromDataset(
   semanticModel: Mapping,
   dataset: Mapping,
   datasets: Mapping[],
-  modelNodes: readonly DbtNode[]
+  modelNodes: readonly DbtNode[],
 ): SemanticModelDefinition {
   const datasetName = requiredText(dataset.name, "Each Ossie dataset name", filePath);
   const node = resolveDatasetNode(dataset, modelNodes, filePath);
@@ -140,11 +158,16 @@ function semanticModelFromDataset(
     return { field, name, expression: expressionText(field.expression, `Field ${JSON.stringify(name)}`, filePath) };
   });
   const fieldNames = new Set(fields.map((field) => field.name));
-  const primaryKeys = new Set(list(dataset.primary_key).map((entry) => requiredText(entry, `Dataset ${JSON.stringify(datasetName)} primary_key entries`, filePath)));
-  const uniqueKeys = new Set(list(dataset.unique_keys).flatMap((entry) => {
-    if (!Array.isArray(entry) || entry.length === 0) throw new DbtError(`Dataset ${JSON.stringify(datasetName)} unique_keys entries must be non-empty lists`, { code: "INVALID_OSSIE_DATASET", filePath });
-    return entry.map((column) => requiredText(column, `Dataset ${JSON.stringify(datasetName)} unique_keys entries`, filePath));
-  }));
+  const primaryKeys = new Set(
+    list(dataset.primary_key).map((entry) => requiredText(entry, `Dataset ${JSON.stringify(datasetName)} primary_key entries`, filePath)),
+  );
+  const uniqueKeys = new Set(
+    list(dataset.unique_keys).flatMap((entry) => {
+      if (!Array.isArray(entry) || entry.length === 0)
+        throw new DbtError(`Dataset ${JSON.stringify(datasetName)} unique_keys entries must be non-empty lists`, { code: "INVALID_OSSIE_DATASET", filePath });
+      return entry.map((column) => requiredText(column, `Dataset ${JSON.stringify(datasetName)} unique_keys entries`, filePath));
+    }),
+  );
   const relationships = list(semanticModel.relationships).map(mapping);
   const foreignKeys = new Set<string>();
   for (const relationship of relationships) {
@@ -152,22 +175,39 @@ function semanticModelFromDataset(
     if (fromDataset !== datasetName) continue;
     const toDataset = text(relationship.to ?? relationship.to_dataset);
     const target = datasets.find((candidate) => text(candidate.name) === toDataset);
-    if (!target) throw new DbtError(`Ossie relationship references unknown dataset ${JSON.stringify(toDataset)}`, { code: "INVALID_OSSIE_RELATIONSHIP", filePath });
-    const targetFields = new Set(list(target.fields).map(mapping).map((field) => text(field.name)).filter((name): name is string => name !== undefined));
+    if (!target)
+      throw new DbtError(`Ossie relationship references unknown dataset ${JSON.stringify(toDataset)}`, { code: "INVALID_OSSIE_RELATIONSHIP", filePath });
+    const targetFields = new Set(
+      list(target.fields)
+        .map(mapping)
+        .map((field) => text(field.name))
+        .filter((name): name is string => name !== undefined),
+    );
     const targetKeys = list(relationship.to_columns);
     const sourceKeys = list(relationship.from_columns);
     if (sourceKeys.length === 0 || targetKeys.length !== sourceKeys.length) {
-      throw new DbtError(`Ossie relationship from ${JSON.stringify(datasetName)} to ${JSON.stringify(toDataset)} requires matching non-empty from_columns and to_columns lists`, { code: "INVALID_OSSIE_RELATIONSHIP", filePath });
+      throw new DbtError(
+        `Ossie relationship from ${JSON.stringify(datasetName)} to ${JSON.stringify(toDataset)} requires matching non-empty from_columns and to_columns lists`,
+        { code: "INVALID_OSSIE_RELATIONSHIP", filePath },
+      );
     }
     for (let index = 0; index < sourceKeys.length; index += 1) {
       const sourceKey = requiredText(sourceKeys[index], "Ossie relationship from_columns entries", filePath);
       const targetKey = requiredText(targetKeys[index], "Ossie relationship to_columns entries", filePath);
-      if (!targetFields.has(targetKey)) throw new DbtError(`Ossie relationship target key ${JSON.stringify(targetKey)} is not a declared field in dataset ${JSON.stringify(toDataset)}`, { code: "INVALID_OSSIE_RELATIONSHIP", filePath });
+      if (!targetFields.has(targetKey))
+        throw new DbtError(`Ossie relationship target key ${JSON.stringify(targetKey)} is not a declared field in dataset ${JSON.stringify(toDataset)}`, {
+          code: "INVALID_OSSIE_RELATIONSHIP",
+          filePath,
+        });
       foreignKeys.add(sourceKey);
     }
   }
   for (const key of [...primaryKeys, ...uniqueKeys, ...foreignKeys]) {
-    if (!fieldNames.has(key)) throw new DbtError(`Ossie dataset ${JSON.stringify(datasetName)} key ${JSON.stringify(key)} does not match a declared field`, { code: "INVALID_OSSIE_DATASET", filePath });
+    if (!fieldNames.has(key))
+      throw new DbtError(`Ossie dataset ${JSON.stringify(datasetName)} key ${JSON.stringify(key)} does not match a declared field`, {
+        code: "INVALID_OSSIE_DATASET",
+        filePath,
+      });
   }
   const entities: Array<Record<string, unknown>> = [];
   const dimensions: Array<Record<string, unknown>> = [];
@@ -181,7 +221,7 @@ function semanticModelFromDataset(
         type,
         ...(expression === name ? {} : { expr: expression }),
         ...(description ? { description } : {}),
-        ...(label ? { label } : {})
+        ...(label ? { label } : {}),
       });
     } else {
       const isTime = mapping(field.dimension).is_time === true || field.is_time === true;
@@ -191,7 +231,7 @@ function semanticModelFromDataset(
         ...(isTime ? { type_params: { time_granularity: "day" } } : {}),
         ...(expression === name ? {} : { expr: expression }),
         ...(description ? { description } : {}),
-        ...(label ? { label } : {})
+        ...(label ? { label } : {}),
       });
     }
   }
@@ -221,7 +261,7 @@ function semanticModelFromDataset(
     tags: [],
     meta: {},
     enabled: true,
-    dependsOn: []
+    dependsOn: [],
   };
 }
 
@@ -281,13 +321,15 @@ interface AggregateExpression {
 
 function aggregateExpression(value: string): AggregateExpression | undefined {
   const expression = unwrapExpression(value);
-  const percentile = /^(PERCENTILE_CONT|PERCENTILE_DISC)\s*\(\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*\)\s+WITHIN\s+GROUP\s*\(\s*ORDER\s+BY\s+([\s\S]+)\s*\)$/i.exec(expression);
+  const percentile = /^(PERCENTILE_CONT|PERCENTILE_DISC)\s*\(\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*\)\s+WITHIN\s+GROUP\s*\(\s*ORDER\s+BY\s+([\s\S]+)\s*\)$/i.exec(
+    expression,
+  );
   if (percentile) {
     return {
       aggregation: "percentile",
       expression: percentile[3]!.trim(),
       percentile: Number(percentile[2]) * 100,
-      percentileType: percentile[1]!.toUpperCase() === "PERCENTILE_DISC" ? "discrete" : "continuous"
+      percentileType: percentile[1]!.toUpperCase() === "PERCENTILE_DISC" ? "discrete" : "continuous",
     };
   }
   const call = /^([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/.exec(expression);
@@ -303,7 +345,7 @@ function aggregateExpression(value: string): AggregateExpression | undefined {
     count: "count",
     avg: "average",
     average: "average",
-    median: "median"
+    median: "median",
   };
   const mapped = aggregation[name];
   if (!mapped) return undefined;
@@ -317,23 +359,30 @@ function metricDefinition(
   metricName: string,
   description: string,
   datasets: Mapping[],
-  aggregate: AggregateExpression
+  aggregate: AggregateExpression,
 ): MetricDefinition {
   const { relativePath, fqnDirectory } = relativeResourcePath(project, filePath);
   const qualifiedDataset = aggregate.expression.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\./)?.[1];
   const unqualifiedExpression = aggregate.expression.split(".").at(-1);
-  const selectedDataset = datasets.find((dataset) => text(dataset.name) === qualifiedDataset)
-    ?? datasets.find((dataset) => list(dataset.fields).map(mapping).some((field) => {
-      if (text(field.name) === unqualifiedExpression) return true;
-      return field.expression !== undefined
-        && expressionText(field.expression, `Field ${JSON.stringify(text(field.name) ?? "")}`, filePath) === aggregate.expression;
-    }))
-    ?? datasets[0];
+  const selectedDataset =
+    datasets.find((dataset) => text(dataset.name) === qualifiedDataset) ??
+    datasets.find((dataset) =>
+      list(dataset.fields)
+        .map(mapping)
+        .some((field) => {
+          if (text(field.name) === unqualifiedExpression) return true;
+          return (
+            field.expression !== undefined &&
+            expressionText(field.expression, `Field ${JSON.stringify(text(field.name) ?? "")}`, filePath) === aggregate.expression
+          );
+        }),
+    ) ??
+    datasets[0];
   const semanticModelName = text(selectedDataset?.name);
   const simpleDefinition: Mapping = {
     agg: aggregate.aggregation,
     expr: aggregate.expression,
-    ...(aggregate.percentile === undefined ? {} : { percentile: aggregate.percentile, percentile_type: aggregate.percentileType })
+    ...(aggregate.percentile === undefined ? {} : { percentile: aggregate.percentile, percentile_type: aggregate.percentileType }),
   };
   return {
     name: metricName,
@@ -354,7 +403,7 @@ function metricDefinition(
     meta: {},
     enabled: true,
     dependencyNames: [],
-    dependsOn: []
+    dependsOn: [],
   };
 }
 
@@ -395,8 +444,11 @@ function convertedMetrics(project: DbtProject, filePath: string, semanticModel: 
         tags: [],
         meta: {},
         enabled: true,
-        dependencyNames: [{ kind: "metric", name: numeratorName }, { kind: "metric", name: denominatorName }],
-        dependsOn: []
+        dependencyNames: [
+          { kind: "metric", name: numeratorName },
+          { kind: "metric", name: denominatorName },
+        ],
+        dependsOn: [],
       });
     } else if (ratio) {
       warnUnsupportedMetric(filePath, name);
@@ -417,18 +469,27 @@ function parseDocument(source: string, filePath: string): Mapping {
   try {
     parsed = JSON.parse(source);
   } catch (error) {
-    throw new DbtError(`Ossie document is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, { code: "INVALID_OSSIE_DOCUMENT", filePath, cause: error });
+    throw new DbtError(`Ossie document is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, {
+      code: "INVALID_OSSIE_DOCUMENT",
+      filePath,
+      cause: error,
+    });
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new DbtError("Ossie document must contain a JSON object", { code: "INVALID_OSSIE_DOCUMENT", filePath });
   }
   const document = parsed as Mapping;
   if (document.version !== "0.1.0" && document.version !== "0.1.1") {
-    throw new DbtError(`Ossie document version must be 0.1.0 or 0.1.1; received ${JSON.stringify(document.version)}`, { code: "UNSUPPORTED_OSSIE_VERSION", filePath });
+    throw new DbtError(`Ossie document version must be 0.1.0 or 0.1.1; received ${JSON.stringify(document.version)}`, {
+      code: "UNSUPPORTED_OSSIE_VERSION",
+      filePath,
+    });
   }
   const semanticModels = Array.isArray(document.semantic_model)
     ? document.semantic_model
-    : document.semantic_model === undefined ? undefined : [document.semantic_model];
+    : document.semantic_model === undefined
+      ? undefined
+      : [document.semantic_model];
   if (!semanticModels || semanticModels.length === 0 || semanticModels.some((entry) => Object.keys(mapping(entry)).length === 0)) {
     throw new DbtError("Ossie document requires a non-empty semantic_model list", { code: "INVALID_OSSIE_DOCUMENT", filePath });
   }
@@ -450,7 +511,7 @@ async function jsonFiles(directory: string, projectRoot: string, matcher: DbtIgn
     if (entry.name.startsWith(".") || ["node_modules", "target", "dbt_packages"].includes(entry.name)) continue;
     const filePath = path.join(directory, entry.name);
     if (isDbtPathIgnored(projectRoot, filePath, matcher, entry.isDirectory())) continue;
-    if (entry.isDirectory()) files.push(...await jsonFiles(filePath, projectRoot, matcher));
+    if (entry.isDirectory()) files.push(...(await jsonFiles(filePath, projectRoot, matcher)));
     else if (entry.isFile() && entry.name.toLowerCase().endsWith(".json")) files.push(filePath);
   }
   return files;
@@ -458,9 +519,11 @@ async function jsonFiles(directory: string, projectRoot: string, matcher: DbtIgn
 
 export async function discoverOsiResources(project: DbtProject, modelNodes: readonly DbtNode[]): Promise<ConvertedResources> {
   const matcher = await loadDbtIgnore(project.root);
-  const files = [...new Set((await Promise.all(project.config.osiPaths.map((resourcePath) =>
-    jsonFiles(path.resolve(project.root, resourcePath), project.root, matcher)
-  ))).flat())].sort();
+  const files = [
+    ...new Set(
+      (await Promise.all(project.config.osiPaths.map((resourcePath) => jsonFiles(path.resolve(project.root, resourcePath), project.root, matcher)))).flat(),
+    ),
+  ].sort();
   const semanticModels: SemanticModelDefinition[] = [];
   const metrics: MetricDefinition[] = [];
   for (const filePath of files) {
@@ -476,7 +539,11 @@ export async function discoverOsiResources(project: DbtProject, modelNodes: read
         requiredText(entry.source, `Datasets in Ossie semantic_model ${JSON.stringify(modelName)} require a source`, filePath);
         return entry;
       });
-      if (datasets.length === 0) throw new DbtError(`Ossie semantic_model ${JSON.stringify(modelName)} requires at least one dataset`, { code: "INVALID_OSSIE_SEMANTIC_MODEL", filePath });
+      if (datasets.length === 0)
+        throw new DbtError(`Ossie semantic_model ${JSON.stringify(modelName)} requires at least one dataset`, {
+          code: "INVALID_OSSIE_SEMANTIC_MODEL",
+          filePath,
+        });
       semanticModels.push(...datasets.map((dataset) => semanticModelFromDataset(project, filePath, semanticModel, dataset, datasets, modelNodes)));
       metrics.push(...convertedMetrics(project, filePath, semanticModel, datasets));
     }

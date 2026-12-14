@@ -27,7 +27,7 @@ const DEFAULT_PATHS = {
   docsPaths: ["models"],
   osiPaths: ["osi"],
   assetPaths: [],
-  skillPaths: ["skills"]
+  skillPaths: ["skills"],
 } as const;
 
 export const PROJECT_CONFIG_KEYS = new Set([
@@ -81,7 +81,7 @@ export const PROJECT_CONFIG_KEYS = new Set([
   "functions",
   // These project settings are supported by this engine for existing projects.
   "macros",
-  "target-path"
+  "target-path",
 ]);
 
 const PROJECT_FLAG_TYPES = new Map<string, DbtProjectFlagType>([
@@ -128,7 +128,7 @@ const PROJECT_FLAG_TYPES = new Map<string, DbtProjectFlagType>([
     "bigquery_use_batch_source_freshness",
     "bigquery_reject_wildcard_metadata_source_freshness",
     "bigquery_use_standard_sql_for_partitions",
-    "snowflake_default_transient_dynamic_tables"
+    "snowflake_default_transient_dynamic_tables",
   ].map((name) => [name, "boolean"] as const),
   ["ai_provider", "string-list"],
   ["log_format_file", "string"],
@@ -138,12 +138,10 @@ const PROJECT_FLAG_TYPES = new Map<string, DbtProjectFlagType>([
   ["log_path", "string"],
   ["printer_width", "integer"],
   ["warn_error_options", "mapping"],
-  ["indirect_selection", "indirect-selection"]
+  ["indirect_selection", "indirect-selection"],
 ]);
 
-const USER_SETTINGS_ONLY_FLAG_TYPES = new Map<string, DbtProjectFlagType>([
-  ["introspect", "boolean"]
-]);
+const USER_SETTINGS_ONLY_FLAG_TYPES = new Map<string, DbtProjectFlagType>([["introspect", "boolean"]]);
 
 const PROJECT_ONLY_FLAGS = new Set(["use_v2_empty_sql_rewrite"]);
 const warnedTargetPathDeprecationProjects = new WeakSet<DbtProject>();
@@ -154,7 +152,7 @@ export function validateDbtFlags(
   configPath: string,
   adapterFlagTypes: Readonly<Record<string, DbtProjectFlagType>> = {},
   deferUnknownProjectFlags = false,
-  validation: { sourceName?: string; errorCode?: "INVALID_PROJECT_CONFIG" | "INVALID_USER_SETTINGS" } = {}
+  validation: { sourceName?: string; errorCode?: "INVALID_PROJECT_CONFIG" | "INVALID_USER_SETTINGS" } = {},
 ): void {
   if (value === undefined) return;
   const sourceName = validation.sourceName ?? "dbt_project.yml";
@@ -165,9 +163,8 @@ export function validateDbtFlags(
     if (sourceName === "user_settings.yml" && PROJECT_ONLY_FLAGS.has(name)) {
       throw new DbtError(`flags.${name} must be configured in dbt_project.yml`, { code: errorCode, filePath: configPath });
     }
-    const type = PROJECT_FLAG_TYPES.get(name)
-      ?? (sourceName === "user_settings.yml" ? USER_SETTINGS_ONLY_FLAG_TYPES.get(name) : undefined)
-      ?? adapterFlagTypes[name];
+    const type =
+      PROJECT_FLAG_TYPES.get(name) ?? (sourceName === "user_settings.yml" ? USER_SETTINGS_ONLY_FLAG_TYPES.get(name) : undefined) ?? adapterFlagTypes[name];
     if (!type) {
       if (deferUnknownProjectFlags) continue;
       const description = sourceName === "dbt_project.yml" ? "project flag" : "user settings flag";
@@ -182,14 +179,24 @@ export function validateDbtFlags(
     if (type === "string" && typeof flagValue !== "string") {
       throw new DbtError(`${flagsPrefix}.${name} must be a string`, { code: errorCode, filePath: configPath });
     }
-    if (type === "string" && (name === "log_format" || name === "log_format_file") && !(name === "log_format" ? ["default", "text", "json", "otel"] : ["default", "text", "json"]).includes(String(flagValue))) {
-      throw new DbtError(`${flagsPrefix}.${name} must be ${name === "log_format" ? "default, text, json, or otel" : "default, text, or json"}`, { code: errorCode, filePath: configPath });
+    if (
+      type === "string" &&
+      (name === "log_format" || name === "log_format_file") &&
+      !(name === "log_format" ? ["default", "text", "json", "otel"] : ["default", "text", "json"]).includes(String(flagValue))
+    ) {
+      throw new DbtError(`${flagsPrefix}.${name} must be ${name === "log_format" ? "default, text, json, or otel" : "default, text, or json"}`, {
+        code: errorCode,
+        filePath: configPath,
+      });
     }
     if (type === "string" && (name === "log_level" || name === "log_level_file") && !["debug", "info", "warn", "error", "none"].includes(String(flagValue))) {
       throw new DbtError(`${flagsPrefix}.${name} must be debug, info, warn, error, or none`, { code: errorCode, filePath: configPath });
     }
-    if (type === "string-list" && !(name === "ai_provider" && typeof flagValue === "string" && flagValue.trim().length > 0)
-      && (!Array.isArray(flagValue) || flagValue.some((entry) => typeof entry !== "string"))) {
+    if (
+      type === "string-list" &&
+      !(name === "ai_provider" && typeof flagValue === "string" && flagValue.trim().length > 0) &&
+      (!Array.isArray(flagValue) || flagValue.some((entry) => typeof entry !== "string"))
+    ) {
       throw new DbtError(`${flagsPrefix}.${name} must be a list of strings`, { code: errorCode, filePath: configPath });
     }
     if (type === "integer" && (typeof flagValue !== "number" || !Number.isInteger(flagValue))) {
@@ -264,12 +271,13 @@ function projectTemplateEnvironment(
   cliVariables: Record<string, unknown>,
   target?: Record<string, unknown>,
   deferTarget = false,
-  usedEnvVars?: string[]
+  usedEnvVars?: string[],
 ): nunjucks.Environment {
   const environment = new nunjucks.Environment(null, { autoescape: false, throwOnUndefined: false, noCache: true });
   installJinjaExtensions(environment);
   installNativeJinjaCaptureFilter(environment);
-  const missingVariable = (name: string): DbtError => new DbtError(`Required var ${JSON.stringify(name)} was not provided`, { code: "VAR_NOT_FOUND", filePath });
+  const missingVariable = (name: string): DbtError =>
+    new DbtError(`Required var ${JSON.stringify(name)} was not provided`, { code: "VAR_NOT_FOUND", filePath });
   const booleanValue = (value: unknown): boolean => {
     const converted = pythonBooleanValue(value);
     if (converted !== undefined) return converted;
@@ -286,13 +294,18 @@ function projectTemplateEnvironment(
     const parsed = parsePythonLiteral(value);
     return parsed.parsed ? parsed.value : value;
   });
-  environment.addFilter("tojson", (value: unknown, ...arguments_: unknown[]) => jinjaTojsonFilter(value, arguments_, { code: "INVALID_PROJECT_CONFIG", filePath }));
+  environment.addFilter("tojson", (value: unknown, ...arguments_: unknown[]) =>
+    jinjaTojsonFilter(value, arguments_, { code: "INVALID_PROJECT_CONFIG", filePath }),
+  );
   environment.addGlobal("env_var", (...args: unknown[]) => {
     const name = args[0];
     const fallback = contextArgument(args, 1, "default");
     if (typeof name !== "string") throw new DbtError("env_var() in dbt_project.yml requires a string name", { code: "INVALID_ENV_VAR", filePath });
     if (isDbtSecretEnvironmentVariable(name)) {
-      throw new DbtError("Secret environment variables are only available in profiles.yml and package configuration", { code: "SECRET_ENV_VAR_NOT_ALLOWED", filePath });
+      throw new DbtError("Secret environment variables are only available in profiles.yml and package configuration", {
+        code: "SECRET_ENV_VAR_NOT_ALLOWED",
+        filePath,
+      });
     }
     if (usedEnvVars && !usedEnvVars.includes(name)) usedEnvVars.push(name);
     const value = process.env[name];
@@ -317,22 +330,37 @@ function projectTemplateEnvironment(
       if (typeof name !== "string") throw new DbtError("var.has_var() in dbt_project.yml requires a string name", { code: "INVALID_VAR", filePath });
       const scoped = packageVariables(fileVariables, projectName);
       return Object.hasOwn(cliVariables, name) || Object.hasOwn(scoped, name) || Object.hasOwn(fileVariables, name);
-    }
+    },
   });
   environment.addGlobal("var", varFunction);
   if (target) {
     environment.addGlobal("target", target);
   } else if (deferTarget) {
-    environment.addGlobal("target", new Proxy({}, {
-      get: (_value, property) => typeof property === "symbol" ? undefined : `__DBT_TARGET_${String(property)}__`
-    }));
+    environment.addGlobal(
+      "target",
+      new Proxy(
+        {},
+        {
+          get: (_value, property) => (typeof property === "symbol" ? undefined : `__DBT_TARGET_${String(property)}__`),
+        },
+      ),
+    );
   } else {
-    environment.addGlobal("target", new Proxy({}, {
-      get: (_value, property) => {
-        if (property === "toJSON") return () => { throw new DbtError("The target Jinja context requires a selected profile target", { code: "TARGET_CONTEXT_NOT_AVAILABLE", filePath }); };
-        throw new DbtError("The target Jinja context requires a selected profile target", { code: "TARGET_CONTEXT_NOT_AVAILABLE", filePath });
-      }
-    }));
+    environment.addGlobal(
+      "target",
+      new Proxy(
+        {},
+        {
+          get: (_value, property) => {
+            if (property === "toJSON")
+              return () => {
+                throw new DbtError("The target Jinja context requires a selected profile target", { code: "TARGET_CONTEXT_NOT_AVAILABLE", filePath });
+              };
+            throw new DbtError("The target Jinja context requires a selected profile target", { code: "TARGET_CONTEXT_NOT_AVAILABLE", filePath });
+          },
+        },
+      ),
+    );
   }
   environment.addGlobal("dbt_version", DBT_VERSION);
   return environment;
@@ -348,7 +376,11 @@ function renderProjectValue(value: unknown, environment: nunjucks.Environment, f
       return environment.renderString(value, {});
     } catch (error) {
       if (error instanceof DbtError) throw error;
-      throw new DbtError(`Could not render dbt_project.yml: ${error instanceof Error ? error.message : String(error)}`, { code: "INVALID_PROJECT_CONFIG", filePath, cause: error });
+      throw new DbtError(`Could not render dbt_project.yml: ${error instanceof Error ? error.message : String(error)}`, {
+        code: "INVALID_PROJECT_CONFIG",
+        filePath,
+        cause: error,
+      });
     }
   }
   if (Array.isArray(value)) return value.map((entry) => renderProjectValue(entry, environment, filePath));
@@ -397,7 +429,10 @@ function dispatchConfigs(value: unknown, configPath: string): Array<{ macroNames
     }
     const searchOrder = config.search_order;
     if (!Array.isArray(searchOrder) || searchOrder.length === 0 || searchOrder.some((name) => typeof name !== "string" || name.trim().length === 0)) {
-      throw new DbtError("dispatch[" + index + "].search_order must be a non-empty list of package names", { code: "INVALID_PROJECT_CONFIG", filePath: configPath });
+      throw new DbtError("dispatch[" + index + "].search_order must be a non-empty list of package names", {
+        code: "INVALID_PROJECT_CONFIG",
+        filePath: configPath,
+      });
     }
     return { macroNamespace: macroNamespace.trim(), searchOrder: searchOrder.map((name) => (name as string).trim()) };
   });
@@ -427,7 +462,7 @@ function validateQueryComment(value: unknown, configPath: string): void {
 function validateProject(
   raw: unknown,
   configPath: string,
-  options: { projectFlagTypes?: Readonly<Record<string, DbtProjectFlagType>>; deferUnknownProjectFlags?: boolean } = {}
+  options: { projectFlagTypes?: Readonly<Record<string, DbtProjectFlagType>>; deferUnknownProjectFlags?: boolean } = {},
 ): DbtProjectConfig {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new DbtError("dbt_project.yml must contain a YAML mapping", { code: "INVALID_PROJECT_CONFIG", filePath: configPath });
@@ -456,21 +491,29 @@ function validateProject(
   const requireDbtVersionValue = values["require-dbt-version"];
   let requireDbtVersion: string[] | undefined;
   if (requireDbtVersionValue !== undefined) {
-    const requirements = typeof requireDbtVersionValue === "string"
-      ? [requireDbtVersionValue]
-      : Array.isArray(requireDbtVersionValue) ? requireDbtVersionValue : undefined;
+    const requirements =
+      typeof requireDbtVersionValue === "string" ? [requireDbtVersionValue] : Array.isArray(requireDbtVersionValue) ? requireDbtVersionValue : undefined;
     if (!requirements || requirements.length === 0 || requirements.some((requirement) => typeof requirement !== "string" || requirement.trim().length === 0)) {
-      throw new DbtError("require-dbt-version must be a version range or a non-empty list of version ranges", { code: "INVALID_PROJECT_CONFIG", filePath: configPath });
+      throw new DbtError("require-dbt-version must be a version range or a non-empty list of version ranges", {
+        code: "INVALID_PROJECT_CONFIG",
+        filePath: configPath,
+      });
     }
     requireDbtVersion = requirements.map((requirement) => (requirement as string).trim());
     if (semver.validRange(requireDbtVersion.join(" ")) === null) {
-      throw new DbtError(`require-dbt-version contains an invalid semantic version range: ${JSON.stringify(requireDbtVersion)}`, { code: "INVALID_PROJECT_CONFIG", filePath: configPath });
+      throw new DbtError(`require-dbt-version contains an invalid semantic version range: ${JSON.stringify(requireDbtVersion)}`, {
+        code: "INVALID_PROJECT_CONFIG",
+        filePath: configPath,
+      });
     }
   }
 
   const name = stringValue(values.name, "", "name");
   if (!/^[a-z_][a-z0-9_]*$/.test(name)) {
-    throw new DbtError(`Project name ${JSON.stringify(name)} must contain only lowercase letters, digits, and underscores`, { code: "INVALID_PROJECT_NAME", filePath: configPath });
+    throw new DbtError(`Project name ${JSON.stringify(name)} must contain only lowercase letters, digits, and underscores`, {
+      code: "INVALID_PROJECT_NAME",
+      filePath: configPath,
+    });
   }
 
   const configVersion = values["config-version"] ?? 2;
@@ -489,7 +532,10 @@ function validateProject(
   const adaptersValue = objectValue(values.adapters, "adapters");
   for (const [adapterType, rawAdapterConfig] of Object.entries(adaptersValue)) {
     if (!/^[a-z][a-z0-9_]*$/.test(adapterType)) {
-      throw new DbtError(`adapters key ${JSON.stringify(adapterType)} must be a lowercase adapter type`, { code: "INVALID_PROJECT_CONFIG", filePath: configPath });
+      throw new DbtError(`adapters key ${JSON.stringify(adapterType)} must be a lowercase adapter type`, {
+        code: "INVALID_PROJECT_CONFIG",
+        filePath: configPath,
+      });
     }
     const adapterConfig = objectValue(rawAdapterConfig, `adapters.${adapterType}`);
     const adapterQuotingValue = objectValue(adapterConfig.quoting, `adapters.${adapterType}.quoting`);
@@ -502,7 +548,8 @@ function validateProject(
   }
 
   const profile = values.profile;
-  if (profile !== undefined && typeof profile !== "string") throw new DbtError("profile must be a string", { code: "INVALID_PROJECT_CONFIG", filePath: configPath });
+  if (profile !== undefined && typeof profile !== "string")
+    throw new DbtError("profile must be a string", { code: "INVALID_PROJECT_CONFIG", filePath: configPath });
 
   const vars = objectValue(values.vars, "vars");
   return {
@@ -540,14 +587,14 @@ function validateProject(
     adapterQuoting,
     dispatch: dispatchConfigs(values.dispatch, configPath),
     usedEnvVars: [],
-    raw: values
+    raw: values,
   };
 }
 
 export function projectQuotingPolicyForAdapter(
   config: Pick<DbtProjectConfig, "quoting" | "adapterQuoting">,
   adapterType: string,
-  defaultAdapterType: string
+  defaultAdapterType: string,
 ): Record<string, boolean | null> {
   const adapterPolicy = config.adapterQuoting[adapterType] ?? {};
   const defaultAdapter = adapterType === defaultAdapterType;
@@ -555,11 +602,12 @@ export function projectQuotingPolicyForAdapter(
   for (const part of ["database", "schema", "identifier", "snowflake_ignore_case"]) {
     const adapterValue = adapterPolicy[part];
     const projectValue = config.quoting[part];
-    policy[part] = adapterValue !== undefined && adapterValue !== null
-      ? adapterValue
-      : defaultAdapter && projectValue !== undefined && projectValue !== null
-        ? projectValue
-        : null;
+    policy[part] =
+      adapterValue !== undefined && adapterValue !== null
+        ? adapterValue
+        : defaultAdapter && projectValue !== undefined && projectValue !== null
+          ? projectValue
+          : null;
   }
   return policy;
 }
@@ -596,18 +644,19 @@ export async function findProjectFile(startDirectory?: string): Promise<string> 
   }
 }
 
-export async function loadProject(projectDirectory?: string, options: {
-  variables?: Record<string, unknown>;
-  target?: Record<string, unknown>;
-  targetPath?: string;
-  deferTarget?: boolean;
-  projectFlagTypes?: Readonly<Record<string, DbtProjectFlagType>>;
-  deferUnknownProjectFlags?: boolean;
-} = {}): Promise<DbtProject> {
+export async function loadProject(
+  projectDirectory?: string,
+  options: {
+    variables?: Record<string, unknown>;
+    target?: Record<string, unknown>;
+    targetPath?: string;
+    deferTarget?: boolean;
+    projectFlagTypes?: Readonly<Record<string, DbtProjectFlagType>>;
+    deferUnknownProjectFlags?: boolean;
+  } = {},
+): Promise<DbtProject> {
   const configuredDirectory = configuredProjectDirectory(projectDirectory);
-  const configPath = configuredDirectory !== undefined
-    ? path.resolve(configuredDirectory, "dbt_project.yml")
-    : await findProjectFile();
+  const configPath = configuredDirectory !== undefined ? path.resolve(configuredDirectory, "dbt_project.yml") : await findProjectFile();
   let source: string;
   try {
     source = await readFile(configPath, "utf8");
@@ -629,12 +678,19 @@ export async function loadProject(projectDirectory?: string, options: {
   }
   const projectName = typeof projectValues.name === "string" ? projectValues.name : "";
   const usedEnvVars: string[] = [];
-  const environment = projectTemplateEnvironment(configPath, projectName, fileVariables, options.variables ?? {}, options.target, options.deferTarget, usedEnvVars);
+  const environment = projectTemplateEnvironment(
+    configPath,
+    projectName,
+    fileVariables,
+    options.variables ?? {},
+    options.target,
+    options.deferTarget,
+    usedEnvVars,
+  );
   const renderedValues = renderProjectConfig(projectValues, environment, configPath) as Record<string, unknown>;
   renderedValues.vars = hasDefinitions(fileVariables) ? fileVariables : projectVariables;
-  const configuredTargetPath = Object.hasOwn(projectValues, "target-path") && typeof renderedValues["target-path"] === "string"
-    ? renderedValues["target-path"] as string
-    : undefined;
+  const configuredTargetPath =
+    Object.hasOwn(projectValues, "target-path") && typeof renderedValues["target-path"] === "string" ? (renderedValues["target-path"] as string) : undefined;
   const environmentTargetPath = process.env.DBT_ENGINE_TARGET_PATH?.trim();
   const targetPathOverride = options.targetPath ?? (environmentTargetPath || undefined);
   if (targetPathOverride !== undefined) renderedValues["target-path"] = targetPathOverride;
@@ -645,7 +701,7 @@ export async function loadProject(projectDirectory?: string, options: {
     root: path.dirname(configPath),
     configPath,
     config,
-    ...(configuredTargetPath === undefined ? {} : { configuredTargetPath })
+    ...(configuredTargetPath === undefined ? {} : { configuredTargetPath }),
   };
 }
 
@@ -653,7 +709,8 @@ export function warnDeprecatedProjectConfig(project: DbtProject): void {
   const configuredTargetPath = project.configuredTargetPath;
   if (configuredTargetPath !== undefined && configuredTargetPath !== "target" && !warnedTargetPathDeprecationProjects.has(project)) {
     warnedTargetPathDeprecationProjects.add(project);
-    const message = "The `target-path` config in dbt_project.yml has been deprecated and will no longer be supported in a future version of dbt-core. If you wish to write dbt artifacts to a custom directory, please use the --target-path CLI flag or DBT_ENGINE_TARGET_PATH env var instead.";
+    const message =
+      "The `target-path` config in dbt_project.yml has been deprecated and will no longer be supported in a future version of dbt-core. If you wish to write dbt artifacts to a custom directory, please use the --target-path CLI flag or DBT_ENGINE_TARGET_PATH env var instead.";
     emitDbtWarningOnce("ConfigTargetPathDeprecation", message, `[WARNING][ConfigTargetPathDeprecation]: Deprecated functionality\n${message}`);
   }
   const unrendered = project.config.unrendered ?? project.config.raw;
@@ -673,30 +730,35 @@ function environmentVersionCheck(): boolean | undefined {
   throw new DbtError("DBT_ENGINE_VERSION_CHECK must be a boolean", { code: "CLI_USAGE" });
 }
 
-function shouldCheckDbtVersion(projects: readonly DbtProject[], options: {
-  noVersionCheck?: boolean;
-  versionCheck?: boolean;
-  userSettingsFlags?: Readonly<Record<string, unknown>>;
-}): boolean {
+function shouldCheckDbtVersion(
+  projects: readonly DbtProject[],
+  options: {
+    noVersionCheck?: boolean;
+    versionCheck?: boolean;
+    userSettingsFlags?: Readonly<Record<string, unknown>>;
+  },
+): boolean {
   if (options.versionCheck !== undefined) return options.versionCheck;
   if (options.noVersionCheck) return false;
   const environmentValue = environmentVersionCheck();
   if (environmentValue !== undefined) return environmentValue;
   const rootFlags = projects[0]?.config.raw.flags;
-  const projectValue = typeof rootFlags === "object" && rootFlags !== null && !Array.isArray(rootFlags)
-    ? (rootFlags as Record<string, unknown>).version_check
-    : undefined;
+  const projectValue =
+    typeof rootFlags === "object" && rootFlags !== null && !Array.isArray(rootFlags) ? (rootFlags as Record<string, unknown>).version_check : undefined;
   if (typeof projectValue === "boolean") return projectValue;
   const userValue = options.userSettingsFlags?.version_check;
   if (typeof userValue === "boolean") return userValue;
   return true;
 }
 
-export function checkDbtVersionRequirements(projects: readonly DbtProject[], options: {
-  noVersionCheck?: boolean;
-  versionCheck?: boolean;
-  userSettingsFlags?: Readonly<Record<string, unknown>>;
-} = {}): void {
+export function checkDbtVersionRequirements(
+  projects: readonly DbtProject[],
+  options: {
+    noVersionCheck?: boolean;
+    versionCheck?: boolean;
+    userSettingsFlags?: Readonly<Record<string, unknown>>;
+  } = {},
+): void {
   if (!shouldCheckDbtVersion(projects, options)) return;
   const rootDirectory = projects[0]?.root;
   for (const project of projects) {
@@ -704,10 +766,13 @@ export function checkDbtVersionRequirements(projects: readonly DbtProject[], opt
     if (!requirements || semver.satisfies(DBT_VERSION, requirements.join(" "))) continue;
     const range = requirements.map((requirement) => JSON.stringify(requirement)).join(", ");
     if (project.root !== rootDirectory) {
-      throw new DbtError(`Installed package ${JSON.stringify(project.config.name)} requires dbt version ${range}, which excludes v${DBT_VERSION}. Update the package or run again with --no-version-check.`, {
-        code: "DBT_VERSION_INCOMPATIBLE",
-        filePath: project.configPath
-      });
+      throw new DbtError(
+        `Installed package ${JSON.stringify(project.config.name)} requires dbt version ${range}, which excludes v${DBT_VERSION}. Update the package or run again with --no-version-check.`,
+        {
+          code: "DBT_VERSION_INCOMPATIBLE",
+          filePath: project.configPath,
+        },
+      );
     }
     const message = `Project ${JSON.stringify(project.config.name)} declares require-dbt-version ${range}, which excludes dbt v${DBT_VERSION}.`;
     emitDbtWarningOnce("DbtVersionCompatibility", message, `[WARNING][DbtVersionCompatibility]: ${message}`);

@@ -9,12 +9,21 @@ function matchesFor(source: string, expression: RegExp): string[][] {
   return matches;
 }
 
-function resolveModel(name: string, packageName: string | undefined, preferredPackage: string, nodes: DbtNode[], discovered: DiscoveredProject, version?: string | number): DbtNode | undefined {
+function resolveModel(
+  name: string,
+  packageName: string | undefined,
+  preferredPackage: string,
+  nodes: DbtNode[],
+  discovered: DiscoveredProject,
+  version?: string | number,
+): DbtNode | undefined {
   const candidates = nodes.filter((node) => node.resourceType === "model" && node.name === name);
   const selected = selectRefCandidates(candidates, discovered.project, preferredPackage, packageName);
   if (version !== undefined) return selected.find((node) => node.version !== undefined && String(node.version) === String(version));
-  return selected.find((node) => node.version === undefined)
-    ?? selected.find((node) => node.version !== undefined && String(node.version) === String(node.latestVersion));
+  return (
+    selected.find((node) => node.version === undefined) ??
+    selected.find((node) => node.version !== undefined && String(node.version) === String(node.latestVersion))
+  );
 }
 
 export function resolveDependencies(discovered: DiscoveredProject): void {
@@ -34,10 +43,18 @@ export function resolveDependencies(discovered: DiscoveredProject): void {
       const modelName = second || first;
       const requestedVersion = numericVersion ? Number(numericVersion) : stringVersion;
       const resolved = resolveModel(modelName, packageName, node.packageName, nodesByName, discovered, requestedVersion);
-      if (!resolved) throw new DbtError(`Model ${node.name} references unknown${requestedVersion === undefined ? "" : ` version ${JSON.stringify(requestedVersion)} of`} model ${packageName ? `${packageName}.` : ""}${modelName}`, { code: "REF_NOT_FOUND", filePath: node.originalFilePath });
+      if (!resolved)
+        throw new DbtError(
+          `Model ${node.name} references unknown${requestedVersion === undefined ? "" : ` version ${JSON.stringify(requestedVersion)} of`} model ${packageName ? `${packageName}.` : ""}${modelName}`,
+          { code: "REF_NOT_FOUND", filePath: node.originalFilePath },
+        );
       const ref: DbtRef = packageName
-        ? (requestedVersion === undefined ? [modelName, packageName] : [modelName, packageName, requestedVersion])
-        : (requestedVersion === undefined ? [modelName] : [modelName, undefined, requestedVersion]);
+        ? requestedVersion === undefined
+          ? [modelName, packageName]
+          : [modelName, packageName, requestedVersion]
+        : requestedVersion === undefined
+          ? [modelName]
+          : [modelName, undefined, requestedVersion];
       if (!node.refs.some((entry) => JSON.stringify(entry) === JSON.stringify(ref))) node.refs.push(ref);
       if (!node.dependsOn.includes(resolved.uniqueId)) node.dependsOn.push(resolved.uniqueId);
     }
@@ -47,7 +64,11 @@ export function resolveDependencies(discovered: DiscoveredProject): void {
       const tableName = tableNameValue ?? "";
       if (!sourceName || !tableName) continue;
       const definition = sourcesByName.get(`${node.packageName}.${sourceName}.${tableName}`);
-      if (!definition) throw new DbtError(`Model ${node.name} references unknown source ${sourceName}.${tableName}`, { code: "SOURCE_NOT_FOUND", filePath: node.originalFilePath });
+      if (!definition)
+        throw new DbtError(`Model ${node.name} references unknown source ${sourceName}.${tableName}`, {
+          code: "SOURCE_NOT_FOUND",
+          filePath: node.originalFilePath,
+        });
       const sourceNodeId = `source.${node.packageName}.${sourceName}.${tableName}`;
       node.sources.push([sourceName, tableName]);
       if (!node.dependsOn.includes(sourceNodeId)) node.dependsOn.push(sourceNodeId);

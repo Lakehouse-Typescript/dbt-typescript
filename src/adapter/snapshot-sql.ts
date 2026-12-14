@@ -35,7 +35,7 @@ export interface SnapshotSqlPlan {
 }
 
 function mapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function stringList(value: unknown): string[] {
@@ -51,11 +51,7 @@ function quoteIdentifier(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
 }
 
-export function normalizeSnapshotConfig(
-  configValue: unknown,
-  sourceColumns: string[],
-  relationIdentifier: string
-): NormalizedSnapshotConfig {
+export function normalizeSnapshotConfig(configValue: unknown, sourceColumns: string[], relationIdentifier: string): NormalizedSnapshotConfig {
   const config = mapping(configValue);
   const strategy = stringValue(config.strategy);
   const uniqueKey = stringList(config.uniqueKey ?? config.unique_key);
@@ -69,9 +65,7 @@ export function normalizeSnapshotConfig(
   }
 
   const checkValue = config.check_cols ?? config.checkCols;
-  const checkColumns = checkValue === "all" || checkValue === undefined
-    ? sourceColumns
-    : stringList(checkValue);
+  const checkColumns = checkValue === "all" || checkValue === undefined ? sourceColumns : stringList(checkValue);
   if (strategy === "check" && checkColumns.length === 0) {
     throw new DbtError(`Check snapshot ${relationIdentifier} requires non-empty check_cols`, { code: "INVALID_SNAPSHOT_CONFIG" });
   }
@@ -98,8 +92,7 @@ export function normalizeSnapshotConfig(
   if (new Set(metadataNames).size !== metadataNames.length) {
     throw new DbtError("Snapshot metadata column names must be unique", { code: "INVALID_SNAPSHOT_CONFIG" });
   }
-  if (new Set(sourceColumns).size !== sourceColumns.length
-    || [...metadataNames, "__dbt_change_type"].some((name) => sourceColumns.includes(name))) {
+  if (new Set(sourceColumns).size !== sourceColumns.length || [...metadataNames, "__dbt_change_type"].some((name) => sourceColumns.includes(name))) {
     throw new DbtError("Snapshot query returns duplicate or reserved column names", { code: "INVALID_SNAPSHOT_CONFIG" });
   }
 
@@ -121,7 +114,7 @@ export function normalizeSnapshotConfig(
     scdId,
     updatedAtColumn,
     isDeleted,
-    ...(validToCurrent ? { validToCurrent } : {})
+    ...(validToCurrent ? { validToCurrent } : {}),
   };
 }
 
@@ -129,9 +122,8 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
   const q = quoteIdentifier;
   const source = "snapshot_source";
   const target = "snapshot_target";
-  const timestamp = (alias: string): string => options.updatedAt
-    ? `COALESCE(CAST(${alias}.${q(options.updatedAt)} AS TIMESTAMP), CURRENT_TIMESTAMP)`
-    : "CURRENT_TIMESTAMP";
+  const timestamp = (alias: string): string =>
+    options.updatedAt ? `COALESCE(CAST(${alias}.${q(options.updatedAt)} AS TIMESTAMP), CURRENT_TIMESTAMP)` : "CURRENT_TIMESTAMP";
   const hash = (alias: string, timestampExpression: string): string => {
     const values = [...options.uniqueKey.map((key) => `${alias}.${q(key)}`), timestampExpression];
     const parts = values.flatMap((value, index) => {
@@ -140,26 +132,26 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
     });
     return `MD5(CONCAT(${parts.join(", ")}))`;
   };
-  const active = options.validToCurrent === undefined
-    ? `${target}.${q(options.validTo)} IS NULL`
-    : `(${target}.${q(options.validTo)} = ${options.validToCurrent} OR ${target}.${q(options.validTo)} IS NULL)`;
+  const active =
+    options.validToCurrent === undefined
+      ? `${target}.${q(options.validTo)} IS NULL`
+      : `(${target}.${q(options.validTo)} = ${options.validToCurrent} OR ${target}.${q(options.validTo)} IS NULL)`;
   const keyMatch = options.uniqueKey
-    .map((key) => options.nullSafeKeyEquality === true
-      ? `${target}.${q(key)} IS NOT DISTINCT FROM ${source}.${q(key)}`
-      : `${target}.${q(key)} = ${source}.${q(key)}`)
+    .map((key) =>
+      options.nullSafeKeyEquality === true ? `${target}.${q(key)} IS NOT DISTINCT FROM ${source}.${q(key)}` : `${target}.${q(key)} = ${source}.${q(key)}`,
+    )
     .join(" AND ");
-  const changed = options.strategy === "timestamp"
-    ? `${timestamp(source)} > ${target}.${q(options.updatedAtColumn)}`
-    : options.checkColumns
-      .map((column) => `${target}.${q(column)} IS DISTINCT FROM ${source}.${q(column)}`)
-      .join(" OR ");
+  const changed =
+    options.strategy === "timestamp"
+      ? `${timestamp(source)} > ${target}.${q(options.updatedAtColumn)}`
+      : options.checkColumns.map((column) => `${target}.${q(column)} IS DISTINCT FROM ${source}.${q(column)}`).join(" OR ");
   const sourceTimestamp = timestamp(source);
   const metadata = [
     `${hash(source, sourceTimestamp)} AS ${q(options.scdId)}`,
     `${sourceTimestamp} AS ${q(options.updatedAtColumn)}`,
     `${sourceTimestamp} AS ${q(options.validFrom)}`,
     `${options.validToCurrent ?? options.nullTimestamp} AS ${q(options.validTo)}`,
-    ...(options.hardDeletes === "new_record" ? [`FALSE AS ${q(options.isDeleted)}`] : [])
+    ...(options.hardDeletes === "new_record" ? [`FALSE AS ${q(options.isDeleted)}`] : []),
   ];
   const insertColumns = [
     ...options.sourceColumns,
@@ -167,22 +159,26 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
     options.updatedAtColumn,
     options.validFrom,
     options.validTo,
-    ...(options.hardDeletes === "new_record" ? [options.isDeleted] : [])
+    ...(options.hardDeletes === "new_record" ? [options.isDeleted] : []),
   ];
   const closeChangedRows = `UPDATE ${options.relation} AS ${target} SET ${q(options.validTo)} = ${sourceTimestamp} FROM ${options.stage} AS ${source} WHERE ${active} AND ${keyMatch} AND (${changed}${options.hardDeletes === "new_record" ? ` OR COALESCE(${target}.${q(options.isDeleted)}, FALSE) = TRUE` : ""})`;
   const insertSourceRows = `INSERT INTO ${options.relation} (${insertColumns.map(q).join(", ")}) SELECT ${[
     ...options.sourceColumns.map((column) => `${source}.${q(column)}`),
-    ...metadata
-  ].join(", ")} FROM ${options.stage} AS ${source} LEFT JOIN ${options.relation} AS ${target} ON ${active} AND ${keyMatch} WHERE ${target}.${q(options.scdId)} IS NULL OR (${changed})${options.hardDeletes === "new_record" ? ` OR COALESCE(${target}.${q(options.isDeleted)}, FALSE) = TRUE` : ""}`;
+    ...metadata,
+  ].join(
+    ", ",
+  )} FROM ${options.stage} AS ${source} LEFT JOIN ${options.relation} AS ${target} ON ${active} AND ${keyMatch} WHERE ${target}.${q(options.scdId)} IS NULL OR (${changed})${options.hardDeletes === "new_record" ? ` OR COALESCE(${target}.${q(options.isDeleted)}, FALSE) = TRUE` : ""}`;
   const plan: SnapshotSqlPlan = {
     createTable: `CREATE TABLE ${options.relation} AS SELECT ${source}.*, ${metadata.join(", ")} FROM ${options.stage} AS ${source}`,
     closeChangedRows,
-    insertSourceRows
+    insertSourceRows,
   };
   if (options.hardDeletes !== "ignore") {
-    const missingFromSource = `NOT EXISTS (SELECT 1 FROM ${options.stage} AS ${source} WHERE ${options.uniqueKey.map((key) => options.nullSafeKeyEquality === true
-      ? `${target}.${q(key)} IS NOT DISTINCT FROM ${source}.${q(key)}`
-      : `${target}.${q(key)} = ${source}.${q(key)}`).join(" AND ")})`;
+    const missingFromSource = `NOT EXISTS (SELECT 1 FROM ${options.stage} AS ${source} WHERE ${options.uniqueKey
+      .map((key) =>
+        options.nullSafeKeyEquality === true ? `${target}.${q(key)} IS NOT DISTINCT FROM ${source}.${q(key)}` : `${target}.${q(key)} = ${source}.${q(key)}`,
+      )
+      .join(" AND ")})`;
     const notDeleted = options.hardDeletes === "new_record" ? ` AND COALESCE(${target}.${q(options.isDeleted)}, FALSE) = FALSE` : "";
     plan.closeDeletedRows = `UPDATE ${options.relation} AS ${target} SET ${q(options.validTo)} = CURRENT_TIMESTAMP WHERE ${active} AND ${missingFromSource}${notDeleted}`;
     if (options.hardDeletes === "new_record") {
@@ -192,12 +188,14 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
         `${deleteTimestamp} AS ${q(options.updatedAtColumn)}`,
         `${deleteTimestamp} AS ${q(options.validFrom)}`,
         `${options.validToCurrent ?? options.nullTimestamp} AS ${q(options.validTo)}`,
-        `TRUE AS ${q(options.isDeleted)}`
+        `TRUE AS ${q(options.isDeleted)}`,
       ];
       plan.insertDeletedRows = `INSERT INTO ${options.relation} (${insertColumns.map(q).join(", ")}) SELECT ${[
         ...options.sourceColumns.map((column) => `${target}.${q(column)}`),
-        ...deletedMetadata
-      ].join(", ")} FROM ${options.relation} AS ${target} WHERE ${active} AND ${missingFromSource} AND COALESCE(${target}.${q(options.isDeleted)}, FALSE) = FALSE`;
+        ...deletedMetadata,
+      ].join(
+        ", ",
+      )} FROM ${options.relation} AS ${target} WHERE ${active} AND ${missingFromSource} AND COALESCE(${target}.${q(options.isDeleted)}, FALSE) = FALSE`;
     }
   }
   return plan;

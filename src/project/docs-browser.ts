@@ -35,19 +35,37 @@ const resourceTables: ResourceTable[] = [
   { view: "metrics", label: "metric" },
   { view: "semantic_models", label: "semantic model" },
   { view: "saved_queries", label: "saved query" },
-  { view: "macros", label: "macro" }
+  { view: "macros", label: "macro" },
 ];
 
 const searchableColumns = [
-  "unique_id", "name", "model", "package_name", "original_file_path", "fqn", "description",
-  "database_name", "schema_name", "relation_name", "identifier", "alias", "materialized",
-  "metric_type", "exposure_type", "type", "label", "owner_name", "owner_email", "url",
-  "maturity", "group", "tags", "input_metric_names"
+  "unique_id",
+  "name",
+  "model",
+  "package_name",
+  "original_file_path",
+  "fqn",
+  "description",
+  "database_name",
+  "schema_name",
+  "relation_name",
+  "identifier",
+  "alias",
+  "materialized",
+  "metric_type",
+  "exposure_type",
+  "type",
+  "label",
+  "owner_name",
+  "owner_email",
+  "url",
+  "maturity",
+  "group",
+  "tags",
+  "input_metric_names",
 ];
 
-const scriptUrl = document.currentScript instanceof HTMLScriptElement
-  ? document.currentScript.src
-  : new URL("assets/app.js", window.location.href).toString();
+const scriptUrl = document.currentScript instanceof HTMLScriptElement ? document.currentScript.src : new URL("assets/app.js", window.location.href).toString();
 const assetsUrl = new URL(".", scriptUrl);
 const siteUrl = new URL("../", assetsUrl);
 const resourcesList = document.getElementById("resources");
@@ -115,7 +133,7 @@ async function tableColumns(fileName: string): Promise<string[]> {
 
 async function loadResourceTable(table: ResourceTable): Promise<void> {
   const fileName = `dbt.${table.view}.parquet`;
-  if (!await registerIndexFile(fileName)) return;
+  if (!(await registerIndexFile(fileName))) return;
   const available = new Set(await tableColumns(fileName));
   if (!available.has("unique_id")) return;
   const columns = searchableColumns.filter((column) => available.has(column));
@@ -129,7 +147,7 @@ async function loadResourceTable(table: ResourceTable): Promise<void> {
       name: text(row.name ?? row.model) || id,
       type: table.label,
       view: table.view,
-      row
+      row,
     });
   }
 }
@@ -149,7 +167,10 @@ function setStatus(message: string): void {
 }
 
 function appendMarkdown(parent: HTMLElement, value: string): void {
-  const blocks = value.trim().split(/\n\s*\n/).filter(Boolean);
+  const blocks = value
+    .trim()
+    .split(/\n\s*\n/)
+    .filter(Boolean);
   for (const block of blocks) {
     const lines = block.split("\n");
     const heading = /^(#{1,4})\s+(.+)$/.exec(lines[0]?.trim() ?? "");
@@ -172,17 +193,21 @@ function appendMarkdown(parent: HTMLElement, value: string): void {
 
 function resourceRelation(resource: Resource): string {
   const row = resource.row;
-  return text(row.relation_name) || [row.database_name, row.schema_name, row.identifier ?? row.alias]
-    .map(text).filter(Boolean).join(".");
+  return text(row.relation_name) || [row.database_name, row.schema_name, row.identifier ?? row.alias].map(text).filter(Boolean).join(".");
 }
 
 function visibleResources(): Resource[] {
-  const searchTerm = text(search instanceof HTMLInputElement ? search.value : "").trim().toLowerCase();
+  const searchTerm = text(search instanceof HTMLInputElement ? search.value : "")
+    .trim()
+    .toLowerCase();
   return resources.filter((resource) => {
     if (activeType !== "all" && resource.type !== activeType) return false;
     if (!searchTerm) return true;
     return [resource.name, resource.id, resource.type, resourceRelation(resource), ...Object.values(resource.row)]
-      .map(text).join(" ").toLowerCase().includes(searchTerm);
+      .map(text)
+      .join(" ")
+      .toLowerCase()
+      .includes(searchTerm);
   });
 }
 
@@ -296,10 +321,12 @@ async function loadGraphEdges(): Promise<DependencyEdge[]> {
   if (graphEdges) return graphEdges;
   await registerIndexFile("dbt.edges.parquet");
   const rows = await query("SELECT parent_unique_id, child_unique_id FROM read_parquet('dbt.edges.parquet')");
-  graphEdges = rows.map((row) => ({
-    parentId: text(row.parent_unique_id),
-    childId: text(row.child_unique_id)
-  })).filter((edge) => edge.parentId.length > 0 && edge.childId.length > 0);
+  graphEdges = rows
+    .map((row) => ({
+      parentId: text(row.parent_unique_id),
+      childId: text(row.child_unique_id),
+    }))
+    .filter((edge) => edge.parentId.length > 0 && edge.childId.length > 0);
   return graphEdges;
 }
 
@@ -323,7 +350,7 @@ function graphColor(type: string): { fill: string; stroke: string } {
     exposure: { fill: "#fce8f0", stroke: "#bf6688" },
     metric: { fill: "#e0f4f3", stroke: "#469795" },
     "semantic model": { fill: "#e4f3f8", stroke: "#5797ad" },
-    "saved query": { fill: "#eeeaf8", stroke: "#8071aa" }
+    "saved query": { fill: "#eeeaf8", stroke: "#8071aa" },
   };
   return colors[type] ?? { fill: "#edf1f6", stroke: "#7d8da0" };
 }
@@ -398,7 +425,7 @@ function renderGraph(edges: DependencyEdge[]): void {
       positions.set(node.id, {
         x: margin + layer * (nodeWidth + layerGap),
         y: margin + layerOffset + index * layerStride,
-        rank: layer
+        rank: layer,
       });
     });
   }
@@ -548,10 +575,7 @@ async function showGraph(): Promise<void> {
   try {
     renderGraph(await loadGraphEdges());
   } catch (error) {
-    graph.replaceChildren(
-      make("h2", "Lineage graph unavailable"),
-      make("p", error instanceof Error ? error.message : String(error))
-    );
+    graph.replaceChildren(make("h2", "Lineage graph unavailable"), make("p", error instanceof Error ? error.message : String(error)));
     setStatus("Project lineage could not be loaded.");
   }
 }
@@ -581,19 +605,27 @@ async function renderDetails(resource: Resource): Promise<void> {
     details.append(metadata);
 
     if (await registerIndexFile("dbt.node_columns.parquet")) {
-      const columns = await query(`SELECT * FROM read_parquet('dbt.node_columns.parquet') WHERE node_unique_id = ${sqlString(resource.id)} ORDER BY column_index`);
+      const columns = await query(
+        `SELECT * FROM read_parquet('dbt.node_columns.parquet') WHERE node_unique_id = ${sqlString(resource.id)} ORDER BY column_index`,
+      );
       if (columns.length > 0) {
         const section = appendSection(details, "Columns");
-        appendTable(section, ["column_name", "data_type", "description"], columns.map((column) => ({
-          column_name: column.column_name,
-          data_type: column.data_type ?? column.data_type_actual ?? column.data_type_inferred ?? column.data_type_declared,
-          description: column.description ?? column.comment
-        })));
+        appendTable(
+          section,
+          ["column_name", "data_type", "description"],
+          columns.map((column) => ({
+            column_name: column.column_name,
+            data_type: column.data_type ?? column.data_type_actual ?? column.data_type_inferred ?? column.data_type_declared,
+            description: column.description ?? column.comment,
+          })),
+        );
       }
     }
 
     if (await registerIndexFile("dbt.edges.parquet")) {
-      const edgeRows = await query(`SELECT parent_unique_id, child_unique_id FROM read_parquet('dbt.edges.parquet') WHERE parent_unique_id = ${sqlString(resource.id)} OR child_unique_id = ${sqlString(resource.id)}`);
+      const edgeRows = await query(
+        `SELECT parent_unique_id, child_unique_id FROM read_parquet('dbt.edges.parquet') WHERE parent_unique_id = ${sqlString(resource.id)} OR child_unique_id = ${sqlString(resource.id)}`,
+      );
       const parents = edgeRows.filter((edge) => text(edge.child_unique_id) === resource.id).map((edge) => text(edge.parent_unique_id));
       const children = edgeRows.filter((edge) => text(edge.parent_unique_id) === resource.id).map((edge) => text(edge.child_unique_id));
       if (parents.length > 0 || children.length > 0) {
@@ -610,7 +642,9 @@ async function renderDetails(resource: Resource): Promise<void> {
     }
 
     if (await registerIndexFile("dbt.column_lineage.parquet")) {
-      const lineage = await query(`SELECT parent_node_unique_id, parent_column_name, child_node_unique_id, child_column_name FROM read_parquet('dbt.column_lineage.parquet') WHERE child_node_unique_id = ${sqlString(resource.id)} OR parent_node_unique_id = ${sqlString(resource.id)} LIMIT 200`);
+      const lineage = await query(
+        `SELECT parent_node_unique_id, parent_column_name, child_node_unique_id, child_column_name FROM read_parquet('dbt.column_lineage.parquet') WHERE child_node_unique_id = ${sqlString(resource.id)} OR parent_node_unique_id = ${sqlString(resource.id)} LIMIT 200`,
+      );
       if (lineage.length > 0) {
         const section = appendSection(details, "Column lineage");
         appendTable(section, ["parent_node_unique_id", "parent_column_name", "child_node_unique_id", "child_column_name"], lineage);
@@ -647,7 +681,7 @@ async function renderOverview(): Promise<void> {
 }
 
 async function loadOverview(): Promise<void> {
-  if (!await registerIndexFile("dbt.docs_blocks.parquet")) return;
+  if (!(await registerIndexFile("dbt.docs_blocks.parquet"))) return;
   const columns = new Set(await tableColumns("dbt.docs_blocks.parquet"));
   if (!columns.has("content") || !columns.has("name")) return;
   const rows = await query(`SELECT content FROM read_parquet('dbt.docs_blocks.parquet') WHERE name = '__overview__' LIMIT 1`);
@@ -684,5 +718,6 @@ detailsTab?.addEventListener("click", () => setView("details"));
 graphTab?.addEventListener("click", () => void showGraph());
 void start().catch((error: unknown) => {
   setStatus(error instanceof Error ? error.message : String(error));
-  if (details) details.replaceChildren(make("h2", "Project index unavailable"), make("p", "Generate the documentation site again to create the Parquet project index."));
+  if (details)
+    details.replaceChildren(make("h2", "Project index unavailable"), make("p", "Generate the documentation site again to create the Parquet project index."));
 });

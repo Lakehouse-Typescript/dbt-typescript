@@ -14,12 +14,7 @@ export async function loadDbtIgnore(projectRoot: string): Promise<DbtIgnoreMatch
   return matcher;
 }
 
-export function isDbtPathIgnored(
-  projectRoot: string,
-  absolutePath: string,
-  matcher: DbtIgnoreMatcher,
-  directory = false
-): boolean {
+export function isDbtPathIgnored(projectRoot: string, absolutePath: string, matcher: DbtIgnoreMatcher, directory = false): boolean {
   const relativePath = path.relative(path.resolve(projectRoot), path.resolve(absolutePath));
   if (!relativePath || relativePath === ".." || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) return false;
   const normalized = relativePath.split(path.sep).join("/");

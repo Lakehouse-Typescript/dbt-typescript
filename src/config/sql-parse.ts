@@ -9,7 +9,7 @@ export interface SqlParseSettings {
 
 export const DEFAULT_SQL_PARSE_SETTINGS: SqlParseSettings = {
   MAX_GROUPING_DEPTH: null,
-  MAX_GROUPING_TOKENS: null
+  MAX_GROUPING_TOKENS: null,
 };
 
 export function normalizeSqlParseSettings(value: unknown, source = "SQLPARSE"): SqlParseSettings {
@@ -18,11 +18,13 @@ export function normalizeSqlParseSettings(value: unknown, source = "SQLPARSE"): 
   }
   const settings = value as Record<string, unknown>;
   const supportedKeys = ["MAX_GROUPING_DEPTH", "MAX_GROUPING_TOKENS"] as const;
-  const unknownKeys = Object.keys(settings).filter((key) => !supportedKeys.includes(key as typeof supportedKeys[number]));
+  const unknownKeys = Object.keys(settings).filter((key) => !supportedKeys.includes(key as (typeof supportedKeys)[number]));
   if (unknownKeys.length > 0) {
-    throw new DbtError(`${source} contains unsupported key${unknownKeys.length === 1 ? "" : "s"} ${unknownKeys.map((key) => JSON.stringify(key)).join(", ")}`, { code: "CLI_USAGE" });
+    throw new DbtError(`${source} contains unsupported key${unknownKeys.length === 1 ? "" : "s"} ${unknownKeys.map((key) => JSON.stringify(key)).join(", ")}`, {
+      code: "CLI_USAGE",
+    });
   }
-  const setting = (key: typeof supportedKeys[number]): number | null => {
+  const setting = (key: (typeof supportedKeys)[number]): number | null => {
     const entry = settings[key];
     if (entry === undefined || entry === null) return null;
     if (typeof entry !== "number" || !Number.isSafeInteger(entry) || entry < 0) {
@@ -32,7 +34,7 @@ export function normalizeSqlParseSettings(value: unknown, source = "SQLPARSE"): 
   };
   return {
     MAX_GROUPING_DEPTH: setting("MAX_GROUPING_DEPTH"),
-    MAX_GROUPING_TOKENS: setting("MAX_GROUPING_TOKENS")
+    MAX_GROUPING_TOKENS: setting("MAX_GROUPING_TOKENS"),
   };
 }
 
@@ -41,5 +43,8 @@ export function parseSqlParseSettings(value: string, source: string): SqlParseSe
   if (document.errors.length > 0) {
     throw new DbtError(`${source} contains invalid YAML: ${document.errors.map((error) => error.message).join("; ")}`, { code: "CLI_USAGE" });
   }
-  return normalizeSqlParseSettings(yamlToJS(() => document.toJS(), { code: "CLI_USAGE" }), source);
+  return normalizeSqlParseSettings(
+    yamlToJS(() => document.toJS(), { code: "CLI_USAGE" }),
+    source,
+  );
 }

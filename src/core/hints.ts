@@ -5,7 +5,8 @@ import path from "node:path";
 export type DbtHintType = "reuse_relations_on_too_many_models";
 
 export const DBT_HINT_MESSAGES: Readonly<Record<DbtHintType, string>> = {
-  reuse_relations_on_too_many_models: "You're rebuilding a lot from scratch. You can use state to skip models that haven't changed: https://docs.getdbt.com/docs/optimize-builds?utm_source=dbt-cli"
+  reuse_relations_on_too_many_models:
+    "You're rebuilding a lot from scratch. You can use state to skip models that haven't changed: https://docs.getdbt.com/docs/optimize-builds?utm_source=dbt-cli",
 };
 
 const HINT_COOLDOWN_SECONDS = 7 * 24 * 60 * 60;
@@ -17,18 +18,13 @@ async function readHintTimestamps(filePath: string): Promise<HintTimestampMap> {
   try {
     const value: unknown = JSON.parse(await readFile(filePath, "utf8"));
     if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] =>
-      typeof entry[1] === "number" && Number.isFinite(entry[1])
-    ));
+    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1])));
   } catch {
     return {};
   }
 }
 
-export async function showDbtHint(
-  hintType: DbtHintType,
-  options: { enabled?: boolean; homeDirectory?: string; now?: number } = {}
-): Promise<boolean> {
+export async function showDbtHint(hintType: DbtHintType, options: { enabled?: boolean; homeDirectory?: string; now?: number } = {}): Promise<boolean> {
   if (options.enabled === false) return false;
   const homeDirectory = options.homeDirectory ?? os.homedir();
   const filePath = path.join(homeDirectory, ".dbt", HINT_TIMESTAMP_FILE);

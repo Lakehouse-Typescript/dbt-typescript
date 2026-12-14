@@ -9,7 +9,7 @@ export interface OsiConversionIssue {
 }
 
 function mapping(value: unknown): Mapping {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Mapping : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Mapping) : {};
 }
 
 function list(value: unknown): unknown[] {
@@ -68,9 +68,7 @@ function renderFilterTemplate(template: string): string {
     const call = callArguments(rawExpression.trim());
     if (!call?.arguments[0]) return whole;
     const entityPathMatch = /entity_path\s*=\s*\[([^\]]*)\]/.exec(rawExpression);
-    const entityPath = entityPathMatch
-      ? [...entityPathMatch[1]!.matchAll(/(['"])(.*?)\1/g)].map((match) => match[2] ?? "")
-      : [];
+    const entityPath = entityPathMatch ? [...entityPathMatch[1]!.matchAll(/(['"])(.*?)\1/g)].map((match) => match[2] ?? "") : [];
     const name = call.arguments[0];
     const path = [...entityPath, name].join("__");
     if (call.name === "Metric") return name;
@@ -84,7 +82,9 @@ function renderFilterTemplate(template: string): string {
 
 function filterSql(value: unknown): string | undefined {
   if (typeof value === "string") return value.trim() || undefined;
-  const filters = list(mapping(value).where_filters).map((entry) => string(mapping(entry).where_sql_template).trim()).filter(Boolean);
+  const filters = list(mapping(value).where_filters)
+    .map((entry) => string(mapping(entry).where_sql_template).trim())
+    .filter(Boolean);
   return joinedFilters(...filters.map(renderFilterTemplate));
 }
 
@@ -96,19 +96,28 @@ function qualifyColumn(expression: string, semanticModel: string): string {
 function aggregateExpression(aggregation: string, column: string, params: Mapping, filter?: string): string {
   const filteredColumn = filter ? `CASE WHEN ${filter} THEN ${column === "*" ? "1" : column} END` : column;
   switch (aggregation.toLowerCase()) {
-    case "sum": return `SUM(${filteredColumn})`;
-    case "min": return `MIN(${filteredColumn})`;
-    case "max": return `MAX(${filteredColumn})`;
-    case "count": return `COUNT(${filteredColumn})`;
-    case "count_distinct": return `COUNT(DISTINCT ${filteredColumn})`;
+    case "sum":
+      return `SUM(${filteredColumn})`;
+    case "min":
+      return `MIN(${filteredColumn})`;
+    case "max":
+      return `MAX(${filteredColumn})`;
+    case "count":
+      return `COUNT(${filteredColumn})`;
+    case "count_distinct":
+      return `COUNT(DISTINCT ${filteredColumn})`;
     case "avg":
-    case "average": return `AVG(${filteredColumn})`;
-    case "sum_boolean": return `SUM(CASE WHEN ${filter ? `(${filter}) AND ` : ""}${column} THEN 1 ELSE 0 END)`;
-    case "median": return `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ${filteredColumn})`;
+    case "average":
+      return `AVG(${filteredColumn})`;
+    case "sum_boolean":
+      return `SUM(CASE WHEN ${filter ? `(${filter}) AND ` : ""}${column} THEN 1 ELSE 0 END)`;
+    case "median":
+      return `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ${filteredColumn})`;
     case "percentile": {
       const aggParams = mapping(params.agg_params);
       const percentile = toPercentileFraction(aggParams.percentile, true);
-      if (percentile === undefined) throw new DbtError("Percentile aggregation requires a percentile greater than 0 and at most 100", { code: "INVALID_OSSIE_METRIC" });
+      if (percentile === undefined)
+        throw new DbtError("Percentile aggregation requires a percentile greater than 0 and at most 100", { code: "INVALID_OSSIE_METRIC" });
       const functionName = aggParams.use_discrete_percentile === true ? "PERCENTILE_DISC" : "PERCENTILE_CONT";
       return `${functionName}(${percentile}) WITHIN GROUP (ORDER BY ${filteredColumn})`;
     }
@@ -123,7 +132,7 @@ function metricExpression(
   semanticModels: Mapping[],
   inheritedFilter?: string,
   cache = new Map<string, string>(),
-  visiting = new Set<string>()
+  visiting = new Set<string>(),
 ): string {
   const name = string(metric.name);
   const metricKey = string(metric.unique_id, name);
@@ -141,7 +150,8 @@ function metricExpression(
     const candidates = metrics.filter((candidate) => candidate.name === inputName);
     const samePackage = candidates.filter((candidate) => candidate.package_name === inputPackage);
     const selected = samePackage.length === 1 ? samePackage[0] : candidates.length === 1 ? candidates[0] : undefined;
-    if (!selected) throw new DbtError(`Metric ${name} references unresolved or ambiguous metric ${JSON.stringify(inputName)}`, { code: "METRIC_REFERENCE_NOT_FOUND" });
+    if (!selected)
+      throw new DbtError(`Metric ${name} references unresolved or ambiguous metric ${JSON.stringify(inputName)}`, { code: "METRIC_REFERENCE_NOT_FOUND" });
     return selected;
   };
   const resolveInput = (reference: unknown): string => {
@@ -156,21 +166,29 @@ function metricExpression(
     const semanticModel = string(aggregation.semantic_model);
     const semanticModelDefinition = semanticModels.find((candidate) => candidate.name === semanticModel);
     const measureName = string(measureInput.name);
-    const measureDefinition = list(semanticModelDefinition?.measures).map(mapping).find((measure) => measure.name === measureName);
+    const measureDefinition = list(semanticModelDefinition?.measures)
+      .map(mapping)
+      .find((measure) => measure.name === measureName);
     const expressionFallback = aggregate.toLowerCase() === "count" && !measureName ? "*" : name;
     const column = string(aggregation.expr, string(params.expr, string(measureDefinition?.expr, string(measureInput.expr, measureName || expressionFallback))));
     const resolvedAggregation = {
       ...aggregation,
-      agg_params: { ...mapping(measureDefinition?.agg_params), ...mapping(aggregation.agg_params) }
+      agg_params: { ...mapping(measureDefinition?.agg_params), ...mapping(aggregation.agg_params) },
     };
-    expression = aggregateExpression(aggregate, qualifyColumn(column, semanticModel), resolvedAggregation, joinedFilters(filter, filterSql(aggregation.filter)));
+    expression = aggregateExpression(
+      aggregate,
+      qualifyColumn(column, semanticModel),
+      resolvedAggregation,
+      joinedFilters(filter, filterSql(aggregation.filter)),
+    );
   } else if (type === "cumulative") {
     const cumulative = mapping(params.cumulative_type_params);
     const input = cumulative.metric ?? params.metric;
     if (input === undefined) throw new DbtError(`Cumulative metric ${name} has no input metric`, { code: "INVALID_OSSIE_METRIC" });
     expression = resolveInput(input);
   } else if (type === "ratio") {
-    if (params.numerator === undefined || params.denominator === undefined) throw new DbtError(`Ratio metric ${name} requires numerator and denominator`, { code: "INVALID_OSSIE_METRIC" });
+    if (params.numerator === undefined || params.denominator === undefined)
+      throw new DbtError(`Ratio metric ${name} requires numerator and denominator`, { code: "INVALID_OSSIE_METRIC" });
     expression = `(${resolveInput(params.numerator)}) / (${resolveInput(params.denominator)})`;
   } else if (type === "derived") {
     expression = string(params.expr);
@@ -205,7 +223,7 @@ function semanticDataset(semanticModel: Mapping, issues: OsiConversionIssue[]): 
       name: entity.name,
       expression: { dialects: [{ dialect: "ANSI_SQL", expression: entityColumn(entity) }] },
       ...(entity.label ? { label: entity.label } : {}),
-      ...(entity.description ? { description: entity.description } : {})
+      ...(entity.description ? { description: entity.description } : {}),
     });
     if (entity.type === "natural") issues.push({ code: "NATURAL_ENTITY_DROPPED", elementName: string(entity.name) });
   }
@@ -218,7 +236,7 @@ function semanticDataset(semanticModel: Mapping, issues: OsiConversionIssue[]): 
       dimension: { is_time: dimension.type === "time" },
       ...(dataType ? { datatype: dataType } : {}),
       ...(dimension.label ? { label: dimension.label } : {}),
-      ...(dimension.description ? { description: dimension.description } : {})
+      ...(dimension.description ? { description: dimension.description } : {}),
     });
   }
   for (const measure of list(semanticModel.measures).map(mapping)) {
@@ -227,7 +245,7 @@ function semanticDataset(semanticModel: Mapping, issues: OsiConversionIssue[]): 
       name: measure.name,
       expression: { dialects: [{ dialect: "ANSI_SQL", expression }] },
       ...(measure.label ? { label: measure.label } : {}),
-      ...(measure.description ? { description: measure.description } : {})
+      ...(measure.description ? { description: measure.description } : {}),
     });
   }
   const primary = entities.find((entity) => entity.type === "primary");
@@ -238,7 +256,7 @@ function semanticDataset(semanticModel: Mapping, issues: OsiConversionIssue[]): 
     ...(primary ? { primary_key: [entityColumn(primary)] } : {}),
     ...(uniqueKeys.length > 0 ? { unique_keys: uniqueKeys } : {}),
     ...(semanticModel.description ? { description: semanticModel.description } : {}),
-    ...(fields.length > 0 ? { fields } : {})
+    ...(fields.length > 0 ? { fields } : {}),
   };
 }
 
@@ -265,7 +283,7 @@ function relationships(semanticModels: Mapping[]): Mapping[] {
         const rightIsOne = right.type === "primary" || right.type === "unique";
         let from = left;
         let to = right;
-        if (leftIsOne && !rightIsOne || leftIsOne === rightIsOne && left.dataset > right.dataset) {
+        if ((leftIsOne && !rightIsOne) || (leftIsOne === rightIsOne && left.dataset > right.dataset)) {
           from = right;
           to = left;
         }
@@ -274,7 +292,7 @@ function relationships(semanticModels: Mapping[]): Mapping[] {
           from: from.dataset,
           to: to.dataset,
           from_columns: [from.column],
-          to_columns: [to.column]
+          to_columns: [to.column],
         });
       }
     }
@@ -307,7 +325,7 @@ export function buildOsiDocument(semanticManifest: Mapping): { document: Mapping
       name,
       expression: { dialects: [{ dialect: "ANSI_SQL", expression }] },
       ...(typeof metric.datatype === "string" ? { datatype: metric.datatype } : {}),
-      ...(metric.description ? { description: metric.description } : {})
+      ...(metric.description ? { description: metric.description } : {}),
     });
   }
   const modelRelationships = relationships(semanticModels);
@@ -315,10 +333,10 @@ export function buildOsiDocument(semanticManifest: Mapping): { document: Mapping
     name: "semantic_model",
     datasets,
     ...(modelRelationships.length > 0 ? { relationships: modelRelationships } : {}),
-    ...(convertedMetrics.length > 0 ? { metrics: convertedMetrics } : {})
+    ...(convertedMetrics.length > 0 ? { metrics: convertedMetrics } : {}),
   };
   return {
     document: { version: "0.1.1", dialects: ["ANSI_SQL"], semantic_model: [semanticModel] },
-    issues
+    issues,
   };
 }

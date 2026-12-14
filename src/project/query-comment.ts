@@ -42,9 +42,7 @@ function definition(value: unknown, adapterType: string | undefined): QueryComme
   if (value === null) return { enabled: false, append: false, jobLabel: false };
   if (value === undefined) return { enabled: true, append: adapterType === "snowflake", jobLabel: false };
   if (typeof value === "string") {
-    return value.trim().length === 0
-      ? { enabled: false, append: false, jobLabel: false }
-      : { enabled: true, template: value, append: false, jobLabel: false };
+    return value.trim().length === 0 ? { enabled: false, append: false, jobLabel: false } : { enabled: true, template: value, append: false, jobLabel: false };
   }
   if (!isMapping(value)) throw new DbtError("query-comment must be a string, null, or a mapping", { code: "INVALID_PROJECT_CONFIG" });
   const comment = value.comment;
@@ -55,7 +53,7 @@ function definition(value: unknown, adapterType: string | undefined): QueryComme
     enabled: true,
     ...(typeof comment === "string" ? { template: comment } : {}),
     append: value.append === true,
-    jobLabel: value["job-label"] === true
+    jobLabel: value["job-label"] === true,
   };
 }
 
@@ -81,7 +79,7 @@ function internalNode(project: DbtProject, profile?: DbtProfile): DbtNode {
     columns: [],
     tags: [],
     checksum: { name: "sha256", checksum: "" },
-    language: "sql"
+    language: "sql",
   };
 }
 
@@ -94,7 +92,7 @@ function renderableNode(node: QueryCommentNode | null, project: DbtProject, prof
     refs: [],
     sources: [],
     checksum: { name: "sha256", checksum: "" },
-    language: "sql"
+    language: "sql",
   } as unknown as DbtNode;
 }
 
@@ -152,7 +150,7 @@ export class QueryCommentRuntime implements DbtQueryCommentRuntime {
           dbt_version: DBT_VERSION,
           profile_name: options.profile?.profileName ?? "",
           target_name: options.profile?.targetName ?? "",
-          node_id: node?.uniqueId ?? "internal"
+          node_id: node?.uniqueId ?? "internal",
         });
       }
       const contextNode = renderableNode(node, options.project, options.profile);
@@ -166,13 +164,11 @@ export class QueryCommentRuntime implements DbtQueryCommentRuntime {
         ...(threadId === undefined ? {} : { threadId }),
         execute: false,
         which: "run",
-        queryCommentMode: true
+        queryCommentMode: true,
       });
       const rendered = renderer.render(contextNode, configured.template, node ? undefined : { node: null, model: null }, false, true, true);
       const value = rendered.nativeReturnValue;
-      const text = value === undefined ? rendered.sql.trim()
-        : typeof value === "string" ? value
-          : JSON.stringify(value) ?? String(value);
+      const text = value === undefined ? rendered.sql.trim() : typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
       return text.trim().length > 0 ? text.trim() : null;
     };
     this.fallbackComment = this.renderComment(null);
@@ -183,12 +179,15 @@ export class QueryCommentRuntime implements DbtQueryCommentRuntime {
     const comment = this.renderComment(node, threadId);
     const labels = this.jobLabelEnabled ? commentLabels(comment, node) : undefined;
     const reservation = node?.config.reservation;
-    return this.context.run({
-      comment,
-      uniqueId: node?.uniqueId ?? null,
-      ...(labels ? { labels } : {}),
-      ...(typeof reservation === "string" && reservation.trim().length > 0 ? { reservation: reservation.trim() } : {})
-    }, action);
+    return this.context.run(
+      {
+        comment,
+        uniqueId: node?.uniqueId ?? null,
+        ...(labels ? { labels } : {}),
+        ...(typeof reservation === "string" && reservation.trim().length > 0 ? { reservation: reservation.trim() } : {}),
+      },
+      action,
+    );
   }
 
   async trackAdapterQuery<T>(sql: string, execute: () => Promise<T>): Promise<T> {
@@ -217,16 +216,14 @@ export class QueryCommentRuntime implements DbtQueryCommentRuntime {
       queryIndex,
       querySql: sql,
       startedAt: new Date(),
-      completedAt: new Date()
+      completedAt: new Date(),
     };
     this.queryRecords.push(record);
     return record;
   }
 
   private finishQueryRecord(record: DbtAdapterQuery, result?: unknown, error?: unknown): void {
-    const resultFields = typeof result === "object" && result !== null
-      ? result as Record<string, unknown>
-      : undefined;
+    const resultFields = typeof result === "object" && result !== null ? (result as Record<string, unknown>) : undefined;
     const queryId = resultFields?.queryId;
     if (typeof queryId === "string" || queryId === null) record.queryId = queryId;
     const rowsAffected = resultFields?.rowsAffected ?? resultFields?.rowCount;
@@ -294,7 +291,7 @@ export function withQueryCommentContext<T>(
   adapter: DbtAdapter,
   node: DbtNode | DbtSourceNode | null,
   threadId: string | undefined,
-  action: () => Promise<T>
+  action: () => Promise<T>,
 ): Promise<T> {
   return runtimes.get(adapter)?.run(node, threadId, action) ?? action();
 }

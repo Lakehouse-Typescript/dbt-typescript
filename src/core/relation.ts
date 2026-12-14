@@ -24,7 +24,7 @@ export interface DbtRelationOptions {
 }
 
 function quotedFallback(value: string): string {
-  return "\"" + value.replaceAll("\"", "\"\"") + "\"";
+  return '"' + value.replaceAll('"', '""') + '"';
 }
 
 export class DbtRelation {
@@ -92,9 +92,10 @@ export class DbtRelation {
 
   include(options: Partial<RelationIncludePolicy> = {}): string {
     const include = { ...this.include_policy, ...options };
-    const samePolicy = include.database === this.include_policy.database
-      && include.schema === this.include_policy.schema
-      && include.identifier === this.include_policy.identifier;
+    const samePolicy =
+      include.database === this.include_policy.database &&
+      include.schema === this.include_policy.schema &&
+      include.identifier === this.include_policy.identifier;
     const relation = samePolicy && this.renderedName !== undefined ? this.renderedName : this.renderIncluded(include);
     return this.limit === undefined ? relation : this.render_limited(this.limit, relation);
   }
@@ -102,22 +103,27 @@ export class DbtRelation {
   render_limited(limit = this.limit ?? 0, relation = this.renderedName ?? this.renderIncluded(this.include_policy)): string {
     if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError("Relation limit must be a non-negative integer");
     const where = limit === 0 ? " WHERE FALSE" : "";
-    const alias = this.emptyAliasMarker !== undefined
-      ? ` AS ${this.emptyAliasMarker}`
-      : this.adapter?.type === "postgres" || this.adapter?.type === "redshift" ? " AS __dbt_limit_subq" : "";
+    const alias =
+      this.emptyAliasMarker !== undefined
+        ? ` AS ${this.emptyAliasMarker}`
+        : this.adapter?.type === "postgres" || this.adapter?.type === "redshift"
+          ? " AS __dbt_limit_subq"
+          : "";
     return `(SELECT * FROM ${relation}${where} LIMIT ${limit})${alias}`;
   }
 
-  incorporate(options: {
-    path?: Partial<RelationParts>;
-    type?: string | null;
-    quote_policy?: Partial<RelationQuotePolicy>;
-    include_policy?: Partial<RelationIncludePolicy>;
-  } = {}): DbtRelation {
+  incorporate(
+    options: {
+      path?: Partial<RelationParts>;
+      type?: string | null;
+      quote_policy?: Partial<RelationQuotePolicy>;
+      include_policy?: Partial<RelationIncludePolicy>;
+    } = {},
+  ): DbtRelation {
     const path = options.path ?? {};
     const parts: RelationParts = {
       database: path.database === undefined ? this.database : path.database,
-      identifier: path.identifier ?? this.identifier
+      identifier: path.identifier ?? this.identifier,
     };
     const schema = path.schema === undefined ? this.schema : path.schema;
     if (schema !== null) parts.schema = schema;
@@ -128,7 +134,7 @@ export class DbtRelation {
       includePolicy: { ...this.include_policy, ...options.include_policy },
       ...(this.limit !== undefined ? { limit: this.limit } : {}),
       ...(this.emptyAliasMarker !== undefined ? { emptyAliasMarker: this.emptyAliasMarker } : {}),
-      ...(this.emptyRelationMarker !== undefined ? { emptyRelationMarker: this.emptyRelationMarker } : {})
+      ...(this.emptyRelationMarker !== undefined ? { emptyRelationMarker: this.emptyRelationMarker } : {}),
     });
   }
 
@@ -153,18 +159,16 @@ export class DbtRelation {
     const parts: RelationParts = { identifier: identifier ?? "" };
     if (database !== null) parts.database = database;
     if (schema !== null) parts.schema = schema;
-    const allQuoted = (!database || this.quote_policy.database)
-      && (!schema || this.quote_policy.schema)
-      && (!identifier || this.quote_policy.identifier);
+    const allQuoted = (!database || this.quote_policy.database) && (!schema || this.quote_policy.schema) && (!identifier || this.quote_policy.identifier);
     if (this.adapter && identifier && allQuoted) return this.adapter.renderRelation(parts);
     const values: Array<[string | null, boolean]> = [
       [database, this.quote_policy.database],
       [schema, this.quote_policy.schema],
-      [identifier, this.quote_policy.identifier]
+      [identifier, this.quote_policy.identifier],
     ];
     return values
       .filter((entry): entry is [string, boolean] => typeof entry[0] === "string" && entry[0].length > 0)
-      .map(([value, shouldQuote]) => shouldQuote ? (this.adapter?.quote(value) ?? quotedFallback(value)) : value)
+      .map(([value, shouldQuote]) => (shouldQuote ? (this.adapter?.quote(value) ?? quotedFallback(value)) : value))
       .join(".");
   }
 
@@ -183,7 +187,7 @@ export class DbtEventTimeRelation extends DbtRelation {
     options: DbtRelationOptions,
     eventTime: string,
     windows: readonly { eventTimeStart: string; eventTimeEnd: string }[],
-    quoteIdentifier: (identifier: string) => string
+    quoteIdentifier: (identifier: string) => string,
   ) {
     super(parts, options);
     this.eventTime = eventTime;
@@ -219,7 +223,10 @@ export class DbtColumn {
     this.name = name;
     this.column = name;
     this.data_type = type;
-    this.dtype = type.replace(/\([^)]*\)/g, "").trim().toLowerCase();
+    this.dtype = type
+      .replace(/\([^)]*\)/g, "")
+      .trim()
+      .toLowerCase();
     this.quoted = quote(name);
     const characterSize = /(?:char(?:acter)? varying|varchar|nvarchar|nchar|character)\s*\((\d+)\)/i.exec(type);
     if (characterSize?.[1]) this.char_size = Number(characterSize[1]);

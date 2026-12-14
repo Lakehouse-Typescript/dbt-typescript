@@ -58,7 +58,7 @@ const sqlSemanticExtraKeys = new Set([
   "hours_to_expiration",
   "dist",
   "sort",
-  "sort_type"
+  "sort_type",
 ]);
 
 const seedSemanticExtraKeys = new Set(["column_types", "quote_columns", "delimiter"]);
@@ -73,10 +73,12 @@ function canonicalValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalValue);
   if (typeof value !== "object" || value === null) return value;
   if (value instanceof Date) return value.toISOString();
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
-    .filter(([, entry]) => entry !== undefined)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, entry]) => [key, canonicalValue(entry)]));
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => [key, canonicalValue(entry)]),
+  );
 }
 
 function semanticExtras(node: DbtNode, keys = sqlSemanticExtraKeys): Record<string, string> {
@@ -90,9 +92,7 @@ function semanticExtras(node: DbtNode, keys = sqlSemanticExtraKeys): Record<stri
 }
 
 function withNodeStateSemanticExtras(extras: Record<string, string>, nodeHash: StateSelectorNodeData): Record<string, string> {
-  return nodeHash.node_persisted_descriptions_hash
-    ? { ...extras, [persistedDocsHashSemanticExtraKey]: nodeHash.node_persisted_descriptions_hash }
-    : extras;
+  return nodeHash.node_persisted_descriptions_hash ? { ...extras, [persistedDocsHashSemanticExtraKey]: nodeHash.node_persisted_descriptions_hash } : extras;
 }
 
 function dependsOnSemanticExtra(node: DbtNode, resolveNode: (uniqueId: string) => DbtNode | undefined): string | undefined {
@@ -103,9 +103,11 @@ function dependsOnSemanticExtra(node: DbtNode, resolveNode: (uniqueId: string) =
     if (!uniqueId || dependencies.has(uniqueId)) continue;
     dependencies.add(uniqueId);
     const dependency = resolveNode(uniqueId);
-    if (dependency?.resourceType === "model"
-      && typeof dependency.config.materialized === "string"
-      && dependency.config.materialized.toLowerCase() === "ephemeral") {
+    if (
+      dependency?.resourceType === "model" &&
+      typeof dependency.config.materialized === "string" &&
+      dependency.config.materialized.toLowerCase() === "ephemeral"
+    ) {
       pending.push(...dependency.dependsOn);
     }
   }
@@ -128,7 +130,7 @@ function stateCompareUnrenderedCode(node: DbtNode, defaultValue: boolean): boole
   if (typeof configured !== "boolean") {
     throw new DbtError("state.compare_unrendered_code must be a boolean", {
       code: "INVALID_STATE_CONFIG",
-      filePath: node.originalFilePath
+      filePath: node.originalFilePath,
     });
   }
   return configured;
@@ -141,7 +143,7 @@ function stateIgnoreExternalModifications(node: DbtNode): boolean {
   if (typeof configured !== "boolean") {
     throw new DbtError("state.ignore_external_modifications must be a boolean", {
       code: "INVALID_STATE_CONFIG",
-      filePath: node.originalFilePath
+      filePath: node.originalFilePath,
     });
   }
   return configured;
@@ -150,9 +152,7 @@ function stateIgnoreExternalModifications(node: DbtNode): boolean {
 export function stateSqlDialect(profile: DbtProfile): Dialect | undefined {
   const configuredDialect = typeof profile.target.dialect === "string" ? profile.target.dialect.trim() : "";
   const adapterType = profile.adapterType.trim().toLowerCase();
-  const defaultDialect = adapterType === "starburst" ? "trino"
-    : adapterType === "lakecompute" ? "duckdb"
-      : adapterType;
+  const defaultDialect = adapterType === "starburst" ? "trino" : adapterType === "lakecompute" ? "duckdb" : adapterType;
   return resolveDialect(configuredDialect || defaultDialect);
 }
 
@@ -168,8 +168,7 @@ export function stateExecutionType(options: {
   const knownMaterializations = new Set(["table", "view", "materialized_view", "incremental", "ephemeral", "semantic_view", "snapshot"]);
   const strategy = options.incrementalStrategy ? normalizedStrategy(options.incrementalStrategy) : undefined;
   const knownStrategies = new Set(["append", "delete_insert", "merge", "insert_overwrite", "microbatch"]);
-  const custom = !knownMaterializations.has(materialized)
-    || (materialized === "incremental" && strategy !== undefined && !knownStrategies.has(strategy));
+  const custom = !knownMaterializations.has(materialized) || (materialized === "incremental" && strategy !== undefined && !knownStrategies.has(strategy));
   if (custom) return "DBT_CUSTOM";
 
   if (materialized === "incremental" && !options.fullRefresh) {
@@ -198,7 +197,7 @@ export function stateSqlTableReferences(sql: string, profile: DbtProfile): State
           key: relation.key.join("."),
           name: relation.name,
           ...(relation.catalog ? { catalog: relation.catalog } : {}),
-          ...(relation.schema ? { schema: relation.schema } : {})
+          ...(relation.schema ? { schema: relation.schema } : {}),
         });
       }
       for (const child of scope.children) visit(child);
@@ -230,8 +229,7 @@ export function buildStateSqlRequest(options: {
   deferEnabled: boolean;
 }): SubmitEnrichedSQLRequest {
   const uniqueKey = options.node.config.uniqueKey;
-  const hasUniqueKey = typeof uniqueKey === "string" && uniqueKey.length > 0
-    || Array.isArray(uniqueKey) && uniqueKey.length > 0;
+  const hasUniqueKey = (typeof uniqueKey === "string" && uniqueKey.length > 0) || (Array.isArray(uniqueKey) && uniqueKey.length > 0);
   const requestSemanticExtras = withNodeStateSemanticExtras(semanticExtras(options.node), options.nodeHash);
   const dependsOn = dependsOnSemanticExtra(options.node, options.resolveNode);
   if (dependsOn !== undefined) requestSemanticExtras[dependsOnSemanticExtraKey] = dependsOn;
@@ -245,7 +243,7 @@ export function buildStateSqlRequest(options: {
       materialized: options.materialized,
       fullRefresh: options.fullRefresh,
       ...(options.incrementalStrategy ? { incrementalStrategy: options.incrementalStrategy } : {}),
-      hasUniqueKey
+      hasUniqueKey,
     }),
     sql: options.sql,
     tables: options.tables,
@@ -258,7 +256,7 @@ export function buildStateSqlRequest(options: {
     labels: {
       dbt_node_name: options.node.name,
       dbt_node_fqn: options.node.fqn.join("."),
-      dbt_node_unique_id: options.node.uniqueId
+      dbt_node_unique_id: options.node.uniqueId,
     },
     stale_upstream_policy: "ANY",
     dbt_node_state: {
@@ -274,7 +272,7 @@ export function buildStateSqlRequest(options: {
       ...(options.nodeHash.node_contract_hash ? { node_contract_hash: options.nodeHash.node_contract_hash } : {}),
       profile_name: options.profile.profileName,
       ...(options.projectId ? { project_id: options.projectId } : {}),
-      ...(options.nodeHash.node_database_representation ? { node_database_representation: options.nodeHash.node_database_representation } : {})
+      ...(options.nodeHash.node_database_representation ? { node_database_representation: options.nodeHash.node_database_representation } : {}),
     },
     compare_unrendered_code: stateCompareUnrenderedCode(options.node, options.defaultCompareUnrenderedCode),
     ignore_external_modifications: stateIgnoreExternalModifications(options.node),
@@ -284,7 +282,7 @@ export function buildStateSqlRequest(options: {
     defer_enabled: options.deferEnabled,
     table_schemas: [],
     compare_selected_columns: false,
-    target_table_missing: false
+    target_table_missing: false,
   };
   return request;
 }
@@ -313,7 +311,7 @@ export function buildStateValuesRequest(options: {
     labels: {
       dbt_node_name: options.node.name,
       dbt_node_fqn: options.node.fqn.join("."),
-      dbt_node_unique_id: options.node.uniqueId
+      dbt_node_unique_id: options.node.uniqueId,
     },
     allow_clones: allowClones,
     ...(!allowClones ? { clone_chain_depth_limit: "0" } : {}),
@@ -332,16 +330,19 @@ export function buildStateValuesRequest(options: {
       ...(options.nodeHash.node_contract_hash ? { node_contract_hash: options.nodeHash.node_contract_hash } : {}),
       profile_name: options.profile.profileName,
       ...(options.projectId ? { project_id: options.projectId } : {}),
-      ...(options.nodeHash.node_database_representation ? { node_database_representation: options.nodeHash.node_database_representation } : {})
-    }
+      ...(options.nodeHash.node_database_representation ? { node_database_representation: options.nodeHash.node_database_representation } : {}),
+    },
   };
 }
 
-export function stateSqlExecutionRecord(request: SubmitEnrichedSQLRequest, outcome: {
-  lastModifiedEpoch?: string;
-  tableType?: string;
-  executionRuntimeMs: string;
-}): Record<string, unknown> {
+export function stateSqlExecutionRecord(
+  request: SubmitEnrichedSQLRequest,
+  outcome: {
+    lastModifiedEpoch?: string;
+    tableType?: string;
+    executionRuntimeMs: string;
+  },
+): Record<string, unknown> {
   const enrichedSql: Record<string, unknown> = {
     dialect: request.dialect,
     default_catalog: request.default_catalog,
@@ -355,28 +356,31 @@ export function stateSqlExecutionRecord(request: SubmitEnrichedSQLRequest, outco
     ...(request.target_table === undefined ? {} : { target_table: request.target_table }),
     ...(request.dbt_node_state === undefined ? {} : { dbt_node_state: request.dbt_node_state }),
     ...(request.default_schema === undefined ? {} : { default_schema: request.default_schema }),
-    ...(request.table_namespace === undefined ? {} : { table_namespace: request.table_namespace })
+    ...(request.table_namespace === undefined ? {} : { table_namespace: request.table_namespace }),
   };
   return {
     outcome: {
       ...(outcome.lastModifiedEpoch ? { last_modified_epoch: outcome.lastModifiedEpoch } : {}),
       ...(outcome.tableType ? { table_type: outcome.tableType } : {}),
-      execution_runtime_ms: outcome.executionRuntimeMs
+      execution_runtime_ms: outcome.executionRuntimeMs,
     },
-    enriched_sql: enrichedSql
+    enriched_sql: enrichedSql,
   };
 }
 
-export function stateValuesExecutionRecord(request: SubmitValuesRequest, outcome: {
-  lastModifiedEpoch?: string;
-  tableType?: string;
-  executionRuntimeMs: string;
-}): Record<string, unknown> {
+export function stateValuesExecutionRecord(
+  request: SubmitValuesRequest,
+  outcome: {
+    lastModifiedEpoch?: string;
+    tableType?: string;
+    executionRuntimeMs: string;
+  },
+): Record<string, unknown> {
   return {
     outcome: {
       ...(outcome.lastModifiedEpoch ? { last_modified_epoch: outcome.lastModifiedEpoch } : {}),
       ...(outcome.tableType ? { table_type: outcome.tableType } : {}),
-      execution_runtime_ms: outcome.executionRuntimeMs
+      execution_runtime_ms: outcome.executionRuntimeMs,
     },
     values: {
       target_table: request.target_table,
@@ -386,7 +390,7 @@ export function stateValuesExecutionRecord(request: SubmitValuesRequest, outcome
       semantic_extras: request.semantic_extras ?? {},
       labels: request.labels ?? {},
       ...(request.dbt_node_state === undefined ? {} : { dbt_node_state: request.dbt_node_state }),
-      ...(request.table_namespace === undefined ? {} : { table_namespace: request.table_namespace })
-    }
+      ...(request.table_namespace === undefined ? {} : { table_namespace: request.table_namespace }),
+    },
   };
 }

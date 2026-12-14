@@ -74,7 +74,7 @@ function jinjaLoopIterable(value: unknown, tupleEntry: boolean): unknown {
   if (value instanceof Set) return [...value];
   if (typeof value === "object" && value !== null) {
     const iterator = (value as { [Symbol.iterator]?: unknown })[Symbol.iterator];
-    if (typeof iterator === "function") return [...value as Iterable<unknown>];
+    if (typeof iterator === "function") return [...(value as Iterable<unknown>)];
     return tupleEntry ? Object.entries(value) : Object.keys(value);
   }
   return value;
@@ -124,22 +124,20 @@ class RecursiveLoopExtension implements nunjucks.Extension {
     filterItemValue: unknown,
     renderElseValue: unknown,
     targetCountValue: unknown,
-    tupleEntryValue: unknown
+    tupleEntryValue: unknown,
   ): nunjucks.runtime.SafeString {
     if (typeof renderItemValue !== "function") throw new TypeError("Recursive loop body is not callable");
 
     const renderItem = renderItemValue as (...args: unknown[]) => unknown;
-    const filterItem = typeof filterItemValue === "function" ? filterItemValue as (...args: unknown[]) => unknown : undefined;
-    const renderElse = typeof renderElseValue === "function" ? renderElseValue as (...args: unknown[]) => unknown : undefined;
+    const filterItem = typeof filterItemValue === "function" ? (filterItemValue as (...args: unknown[]) => unknown) : undefined;
+    const renderElse = typeof renderElseValue === "function" ? (renderElseValue as (...args: unknown[]) => unknown) : undefined;
     const targetCount = typeof targetCountValue === "number" ? Math.max(1, Math.trunc(targetCountValue)) : 1;
     const tupleEntry = tupleEntryValue === true;
 
     const renderLevel = (iterableValue: unknown, depth0: number): string => {
       const iterable = jinjaLoopIterable(iterableValue, tupleEntry);
       const sourceItems = Array.isArray(iterable) ? iterable : [];
-      const items = filterItem
-        ? sourceItems.filter((item) => String(filterItem(...jinjaLoopTargetValues(item, targetCount))) === "1")
-        : sourceItems;
+      const items = filterItem ? sourceItems.filter((item) => String(filterItem(...jinjaLoopTargetValues(item, targetCount))) === "1") : sourceItems;
 
       if (items.length === 0) return renderElse ? String(renderElse()) : "";
 
@@ -148,8 +146,10 @@ class RecursiveLoopExtension implements nunjucks.Extension {
       let output = "";
 
       for (let index = 0; index < items.length; index += 1) {
-        const loop = ((children: unknown) => new nunjucks.runtime.SafeString(renderLevel(children, depth0 + 1))) as
-          ((children: unknown) => nunjucks.runtime.SafeString) & Record<string, unknown>;
+        const loop = ((children: unknown) => new nunjucks.runtime.SafeString(renderLevel(children, depth0 + 1))) as ((
+          children: unknown,
+        ) => nunjucks.runtime.SafeString) &
+          Record<string, unknown>;
         Object.assign(loop, {
           index: index + 1,
           index0: index,
@@ -173,7 +173,7 @@ class RecursiveLoopExtension implements nunjucks.Extension {
               previousChangedValues = values;
             }
             return changed;
-          }
+          },
         });
 
         const renderedItem = renderItem(...jinjaLoopTargetValues(items[index], targetCount), loop);
@@ -206,7 +206,7 @@ function installJinjaCompilerCompatibility(): void {
 
   for (const [methodName, names] of [
     ["compileFunCall", new Set(["randrange", "lipsum"])],
-    ["compileFilter", new Set(["random"])]
+    ["compileFilter", new Set(["random"])],
   ] as const) {
     const originalCompileCall = compilerPrototype[methodName];
     if (typeof originalCompileCall !== "function") continue;
@@ -221,7 +221,7 @@ function installJinjaCompilerCompatibility(): void {
         aggregate: unknown,
         aggregateFrame: unknown,
         startChar?: string,
-        endChar?: string
+        endChar?: string,
       ): void {
         if (aggregate !== callNode.args) {
           originalCompileAggregate.call(this, aggregate, aggregateFrame, startChar, endChar);
@@ -279,9 +279,7 @@ function installJinjaCompilerCompatibility(): void {
       this.advanceAfterBlockEnd();
       if (!recursive) return node;
 
-      const targetSymbols = node.name instanceof nunjucks.nodes.Array
-        ? node.name.children as nunjucks.nodes.Symbol[]
-        : [node.name as nunjucks.nodes.Symbol];
+      const targetSymbols = node.name instanceof nunjucks.nodes.Array ? (node.name.children as nunjucks.nodes.Symbol[]) : [node.name as nunjucks.nodes.Symbol];
       const targetCount = targetSymbols.length;
       const tupleEntry = targetCount > 1;
       const createCaller = (body: nunjucks.nodes.NodeList, includeLoop: boolean): nunjucks.nodes.Caller => {
@@ -295,26 +293,27 @@ function installJinjaCompilerCompatibility(): void {
           forToken.colno,
           new nunjucks.nodes.Symbol(forToken.lineno, forToken.colno, "caller"),
           arguments_,
-          body
+          body,
         ) as nunjucks.nodes.Caller & { __dbtRecursiveLoopCaller?: boolean };
         if (includeLoop) caller.__dbtRecursiveLoopCaller = true;
         return caller;
       };
-      const filterCaller = loopNode.filterExpr === undefined
-        ? new nunjucks.nodes.Literal(forToken.lineno, forToken.colno, null)
-        : createCaller(
-            new nunjucks.nodes.NodeList(forToken.lineno, forToken.colno, [
-              Object.assign(
-                new nunjucks.nodes.CallExtension(
-                  "dbtRecursiveLoop",
-                  "truthy",
-                  new nunjucks.nodes.NodeList(forToken.lineno, forToken.colno, [loopNode.filterExpr as nunjucks.NodeType])
+      const filterCaller =
+        loopNode.filterExpr === undefined
+          ? new nunjucks.nodes.Literal(forToken.lineno, forToken.colno, null)
+          : createCaller(
+              new nunjucks.nodes.NodeList(forToken.lineno, forToken.colno, [
+                Object.assign(
+                  new nunjucks.nodes.CallExtension(
+                    "dbtRecursiveLoop",
+                    "truthy",
+                    new nunjucks.nodes.NodeList(forToken.lineno, forToken.colno, [loopNode.filterExpr as nunjucks.NodeType]),
+                  ),
+                  { autoescape: false },
                 ),
-                { autoescape: false }
-              )
-            ]),
-            false
-          );
+              ]),
+              false,
+            );
       const elseCaller = node.else_
         ? createCaller(node.else_ as nunjucks.nodes.NodeList, false)
         : new nunjucks.nodes.Literal(forToken.lineno, forToken.colno, null);
@@ -324,7 +323,7 @@ function installJinjaCompilerCompatibility(): void {
         filterCaller,
         elseCaller,
         new nunjucks.nodes.Literal(forToken.lineno, forToken.colno, targetCount),
-        new nunjucks.nodes.Literal(forToken.lineno, forToken.colno, tupleEntry)
+        new nunjucks.nodes.Literal(forToken.lineno, forToken.colno, tupleEntry),
       ]);
       return Object.assign(new nunjucks.nodes.CallExtension("dbtRecursiveLoop", "run", extensionArguments), { autoescape: false });
     };
@@ -332,13 +331,7 @@ function installJinjaCompilerCompatibility(): void {
 
   const originalEmitLoopBindings = compilerPrototype._emitLoopBindings;
   if (typeof originalEmitLoopBindings === "function") {
-    compilerPrototype._emitLoopBindings = function (
-      this: NunjucksCompilerInstance,
-      node: unknown,
-      arr: string,
-      index: string,
-      length: string
-    ): unknown {
+    compilerPrototype._emitLoopBindings = function (this: NunjucksCompilerInstance, node: unknown, arr: string, index: string, length: string): unknown {
       const emitLoopBindings = originalEmitLoopBindings as (...args: unknown[]) => unknown;
       const result = emitLoopBindings.call(this, node, arr, index, length);
       const loopNode = node as { name?: { children?: unknown[] } };
@@ -348,7 +341,9 @@ function installJinjaCompilerCompatibility(): void {
       this._emitLine(`frame.set("loop.depth0", 0);`);
       this._emitLine(`frame.set("loop.previtem", env.__dbtJinjaLoopItemAt(${arr}, ${index} - 1, ${tupleEntry}));`);
       this._emitLine(`frame.set("loop.nextitem", env.__dbtJinjaLoopItemAt(${arr}, ${index} + 1, ${tupleEntry}));`);
-      this._emitLine(`frame.set("loop.cycle", function() { var values = Array.prototype.slice.call(arguments); return values.length ? values[${index} % values.length] : undefined; });`);
+      this._emitLine(
+        `frame.set("loop.cycle", function() { var values = Array.prototype.slice.call(arguments); return values.length ? values[${index} % values.length] : undefined; });`,
+      );
       this._emitLine(`var ${loopVariable} = frame.get("loop");`);
       this._emitLine(`if (typeof ${loopVariable}.changed !== "function") {`);
       this._emitLine(`${loopVariable}.changed = (function() {`);
@@ -366,12 +361,7 @@ function installJinjaCompilerCompatibility(): void {
     };
   }
 
-  compilerPrototype.compileCallExtension = function (
-    this: NunjucksCompilerInstance,
-    node: unknown,
-    frame: unknown,
-    async: unknown
-  ): unknown {
+  compilerPrototype.compileCallExtension = function (this: NunjucksCompilerInstance, node: unknown, frame: unknown, async: unknown): unknown {
     const extensionNode = node as { extName?: unknown; prop?: unknown; lineno?: number; colno?: number };
     if (extensionNode.extName === "dbtLoopControl") {
       if (!this.__dbtLoopControlDepth) {
@@ -379,7 +369,8 @@ function installJinjaCompilerCompatibility(): void {
       }
       if (this.__dbtRecursiveLoopControlDepth === this.__dbtLoopControlDepth) {
         const action = String(extensionNode.prop);
-        if (action !== "break" && action !== "continue") return this.fail(`Unknown loop control ${JSON.stringify(action)}`, extensionNode.lineno, extensionNode.colno);
+        if (action !== "break" && action !== "continue")
+          return this.fail(`Unknown loop control ${JSON.stringify(action)}`, extensionNode.lineno, extensionNode.colno);
         if (typeof this.buffer !== "string" || this.buffer.length === 0) {
           return this.fail("Recursive loop control is outside a rendered template body", extensionNode.lineno, extensionNode.colno);
         }
@@ -459,8 +450,8 @@ function installJinjaCompilerCompatibility(): void {
     compilerPrototype[methodName] = function (this: NunjucksCompilerInstance, ...args: unknown[]): unknown {
       const previousDepth = this.__dbtLoopControlDepth;
       const previousRecursiveDepth = this.__dbtRecursiveLoopControlDepth;
-      const recursiveCaller = methodName === "compileCaller" &&
-        (args[0] as { __dbtRecursiveLoopCaller?: boolean } | undefined)?.__dbtRecursiveLoopCaller === true;
+      const recursiveCaller =
+        methodName === "compileCaller" && (args[0] as { __dbtRecursiveLoopCaller?: boolean } | undefined)?.__dbtRecursiveLoopCaller === true;
       if (recursiveCaller) {
         const recursiveDepth = (previousDepth ?? 0) + 1;
         this.__dbtLoopControlDepth = recursiveDepth;

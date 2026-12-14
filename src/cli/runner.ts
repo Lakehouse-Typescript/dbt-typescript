@@ -19,10 +19,7 @@ function isCliArguments(value: readonly string[] | CliArguments): value is CliAr
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export async function runDbtCommand(
-  argumentsOrCli: readonly string[] | CliArguments,
-  overrides: Partial<CliArguments> = {}
-): Promise<number> {
+export async function runDbtCommand(argumentsOrCli: readonly string[] | CliArguments, overrides: Partial<CliArguments> = {}): Promise<number> {
   await loadLocalEnvironmentFile();
   if (!isCliArguments(argumentsOrCli)) {
     const commandLine = [...argumentsOrCli];
@@ -46,14 +43,14 @@ export class DbtRunner {
       return {
         success: false,
         exitCode: 2,
-        exception
+        exception,
       };
     }
     return {
       success: invocation.value === 0,
       exitCode: invocation.value,
       ...(invocation.results === undefined ? {} : { result: invocation.results }),
-      ...(invocation.catalog === undefined ? {} : { catalog: invocation.catalog })
+      ...(invocation.catalog === undefined ? {} : { catalog: invocation.catalog }),
     };
   }
 }

@@ -17,7 +17,15 @@ export { TemplateRenderer } from "./compiler/renderer.js";
 export { loadProfile } from "./config/profile.js";
 export { findProjectFile, loadProject, resolveProjectPath } from "./config/project.js";
 export { DbtError, asDbtError } from "./core/errors.js";
-export { emitDbtWarning, emitDbtWarningOnce, parseWarnErrorOptions, resolveDbtWarningPolicy, setDbtWarningPolicy, shouldPromoteDbtWarning, validateWarnErrorOptions } from "./core/warnings.js";
+export {
+  emitDbtWarning,
+  emitDbtWarningOnce,
+  parseWarnErrorOptions,
+  resolveDbtWarningPolicy,
+  setDbtWarningPolicy,
+  shouldPromoteDbtWarning,
+  validateWarnErrorOptions,
+} from "./core/warnings.js";
 export type { DbtWarnErrorOptions, DbtWarnErrorRule, DbtWarningPolicy } from "./core/warnings.js";
 export { DbtColumn, DbtRelation } from "./core/relation.js";
 export { DependencyGraph } from "./graph/dependency-graph.js";
@@ -31,13 +39,13 @@ export {
   planSnowflakeQueryPerformanceQuery,
   planSnowflakeWarehouseUsageQuery,
   querySnowflakeQueryPerformance,
-  querySnowflakeWarehouseUsage
+  querySnowflakeWarehouseUsage,
 } from "./snowflake/analytics.js";
 export type {
   SnowflakeAnalyticsGrain,
   SnowflakeAnalyticsTimeRange,
   SnowflakeQueryPerformanceRequest,
-  SnowflakeWarehouseUsageRequest
+  SnowflakeWarehouseUsageRequest,
 } from "./snowflake/analytics.js";
 export { resolveDependencies } from "./project/dependencies.js";
 export type * from "./core/types.js";

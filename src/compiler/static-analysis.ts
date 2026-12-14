@@ -54,7 +54,7 @@ function maskedSqlViews(sql: string): { identifiers: string; structure: string }
     }
   };
 
-  for (let index = 0; index < sql.length;) {
+  for (let index = 0; index < sql.length; ) {
     const character = sql[index] ?? "";
     const next = sql[index + 1] ?? "";
     if (character === "'" || character === '"' || character === "`") {
@@ -271,7 +271,10 @@ function identifierKey(value: string, dialect: Dialect): string {
 function sameSuffix(left: string[], right: string[], dialect: Dialect): boolean {
   const shorter = left.length <= right.length ? left : right;
   const longer = left.length <= right.length ? right : left;
-  return shorter.length > 0 && shorter.every((part, index) => identifierKey(part, dialect) === identifierKey(longer[longer.length - shorter.length + index] ?? "", dialect));
+  return (
+    shorter.length > 0 &&
+    shorter.every((part, index) => identifierKey(part, dialect) === identifierKey(longer[longer.length - shorter.length + index] ?? "", dialect))
+  );
 }
 
 function columnMapping(columns: ColumnProperty[], inferred?: Array<{ name: string; dataType: string }>): Record<string, string> {
@@ -347,7 +350,10 @@ function seedCsvRows(source: string, node: DbtNode): { columns: string[]; rows: 
   }
   for (const [index, values] of rows.entries()) {
     if (values.length !== columns.length) {
-      throw new DbtError(`Seed CSV row ${index + (hasHeader ? 2 : 1)} has ${values.length} fields; expected ${columns.length}`, { code: "INVALID_SEED_CSV", filePath: node.originalFilePath });
+      throw new DbtError(`Seed CSV row ${index + (hasHeader ? 2 : 1)} has ${values.length} fields; expected ${columns.length}`, {
+        code: "INVALID_SEED_CSV",
+        filePath: node.originalFilePath,
+      });
     }
   }
   return { columns, rows };
@@ -401,7 +407,7 @@ function addResourceSchema(
   defaultDatabase?: string | null,
   defaultSchema?: string,
   remoteColumns?: ReadonlyMap<string, readonly DbtAdapterColumn[]>,
-  useRemoteSchema = false
+  useRemoteSchema = false,
 ): void {
   const origin = schemaOriginForResource(node);
   const remote = remoteColumns?.get(node.uniqueId);
@@ -412,8 +418,10 @@ function addResourceSchema(
     if (remote !== undefined) Object.assign(columns, adapterColumnMapping(remote));
     else if (!useRemoteSchema) Object.assign(columns, columnMapping(node.columns));
   } else {
-    const mergeRemote = remote !== undefined && (node.resourceType === "snapshot"
-      || node.resourceType === "model" && (node.config.materialized === "incremental" || node.config.materialized === "distributed_incremental"));
+    const mergeRemote =
+      remote !== undefined &&
+      (node.resourceType === "snapshot" ||
+        (node.resourceType === "model" && (node.config.materialized === "incremental" || node.config.materialized === "distributed_incremental")));
     if (mergeRemote) Object.assign(columns, adapterColumnMapping(remote));
     Object.assign(columns, columnMapping(node.columns, node.inferredColumns));
   }
@@ -458,7 +466,7 @@ function outputColumns(
   result: ReturnType<typeof analyze>,
   schema: Schema,
   dialect: Dialect,
-  lineageResult: ReturnType<typeof analyze> = result
+  lineageResult: ReturnType<typeof analyze> = result,
 ): { columns: OutputColumn[]; failures: string[] } {
   const scope = result.scopes.root;
   const names = result.qualification.columnsOf(scope);
@@ -493,7 +501,7 @@ function outputColumns(
     return {
       name,
       ...(inferredType ? { inferredType } : {}),
-      ...(schemaType ? { schemaType } : {})
+      ...(schemaType ? { schemaType } : {}),
     };
   });
   return { columns, failures };
@@ -512,7 +520,11 @@ export function analyzeStaticQuery(options: {
   if (!dialect) {
     const message = `SQL dialect ${JSON.stringify(options.adapterType)} is not supported by static analysis`;
     if (options.mode === "strict") return { columns: [], failures: [message] };
-    emitDbtWarning("StaticAnalysis", `${message}; baseline analysis is skipped for this adapter`, `WARN ${message}; baseline analysis is skipped for this adapter`);
+    emitDbtWarning(
+      "StaticAnalysis",
+      `${message}; baseline analysis is skipped for this adapter`,
+      `WARN ${message}; baseline analysis is skipped for this adapter`,
+    );
     return { columns: [], failures: [] };
   }
   const schema = new Schema(options.schemaMapping);
@@ -570,14 +582,16 @@ export function analyzeRenderedModels(options: {
   udfSqlSources?: readonly string[];
 }): void {
   const dialect = dialectFor(options.adapterType);
-  const udfSignatures = dialect ? udfSignaturesForAdapter({
-    adapterType: options.adapterType,
-    nodes: options.allNodes,
-    ...(options.udfSqlSources ? { sqlSources: options.udfSqlSources } : {})
-  }) : [];
+  const udfSignatures = dialect
+    ? udfSignaturesForAdapter({
+        adapterType: options.adapterType,
+        nodes: options.allNodes,
+        ...(options.udfSqlSources ? { sqlSources: options.udfSqlSources } : {}),
+      })
+    : [];
   const relationRecords = [...options.allNodes, ...options.sources].map((node) => ({
     node,
-    path: relationPath(node, options.defaultDatabase, options.defaultSchema)
+    path: relationPath(node, options.defaultDatabase, options.defaultSchema),
   }));
   const modes = new Map<string, StaticAnalysisMode>();
   const resourceById = new Map(options.nodes.map((node) => [node.uniqueId, node]));
@@ -593,8 +607,13 @@ export function analyzeRenderedModels(options: {
       })
       .map((dependency) => modes.get(dependency))
       .filter((mode): mode is StaticAnalysisMode => mode !== undefined);
-    const parentLimit = parentModes.length === 0 ? "strict" : parentModes.reduce<StaticAnalysisMode>((leastStrict, parentMode) =>
-      MODE_RANK[parentMode] > MODE_RANK[leastStrict] ? parentMode : leastStrict, "strict");
+    const parentLimit =
+      parentModes.length === 0
+        ? "strict"
+        : parentModes.reduce<StaticAnalysisMode>(
+            (leastStrict, parentMode) => (MODE_RANK[parentMode] > MODE_RANK[leastStrict] ? parentMode : leastStrict),
+            "strict",
+          );
     const mode = MODE_RANK[configuredMode] < MODE_RANK[parentLimit] ? parentLimit : configuredMode;
     modes.set(resource.uniqueId, mode);
     if (configuredMode !== mode) {
@@ -648,15 +667,22 @@ export function analyzeRenderedModels(options: {
       if (mode === "strict") failures.push(`${resource.uniqueId}: ${message}`);
       else if (!warnedUnsupported.has(options.adapterType)) {
         warnedUnsupported.add(options.adapterType);
-        emitDbtWarning("StaticAnalysis", `${message}; baseline analysis is skipped for this adapter`, `WARN ${message}; baseline analysis is skipped for this adapter`);
+        emitDbtWarning(
+          "StaticAnalysis",
+          `${message}; baseline analysis is skipped for this adapter`,
+          `WARN ${message}; baseline analysis is skipped for this adapter`,
+        );
       }
       continue;
     }
 
     const sql = resource.compiledCode;
     if (!sql) continue;
-    if (mode === "strict" && (resource.resourceType === "snapshot"
-      || resource.resourceType === "model" && (resource.config.materialized === "incremental" || resource.config.materialized === "distributed_incremental"))) {
+    if (
+      mode === "strict" &&
+      (resource.resourceType === "snapshot" ||
+        (resource.resourceType === "model" && (resource.config.materialized === "incremental" || resource.config.materialized === "distributed_incremental")))
+    ) {
       addResourceSchema(schemaMapping, resource, options.defaultDatabase, options.defaultSchema, options.remoteColumns, true);
     }
     const schema = new Schema(schemaMapping);
@@ -665,7 +691,14 @@ export function analyzeRenderedModels(options: {
     let typeResult = result;
     const udfFailures: string[] = [];
     if (mode === "strict" && udfSignatures.length > 0) {
-      const rewritten = rewriteSqlForUdfTypes({ analyzed: analysisSql, signatures: udfSignatures, dialect, adapterType: options.adapterType, analysis: result, schema });
+      const rewritten = rewriteSqlForUdfTypes({
+        analyzed: analysisSql,
+        signatures: udfSignatures,
+        dialect,
+        adapterType: options.adapterType,
+        analysis: result,
+        schema,
+      });
       for (const failure of rewritten.failures) {
         const location = lineColumnAtOffset(sql, analysisSql.mapOffset(failure.offset));
         udfFailures.push(lineAndColumn(failure.message, location.line, location.column));
@@ -683,7 +716,11 @@ export function analyzeRenderedModels(options: {
     if (result.errors > 0 && syntaxMessages.length === 0) syntaxMessages.push("SQL could not be parsed");
     if (mode === "baseline") {
       for (const message of syntaxMessages) {
-        emitDbtWarning("StaticAnalysis", `${resource.uniqueId}: ${message} [${resource.originalFilePath}]`, `WARN ${resource.uniqueId}: ${message} [${resource.originalFilePath}]`);
+        emitDbtWarning(
+          "StaticAnalysis",
+          `${resource.uniqueId}: ${message} [${resource.originalFilePath}]`,
+          `WARN ${resource.uniqueId}: ${message} [${resource.originalFilePath}]`,
+        );
       }
       continue;
     }
@@ -705,19 +742,21 @@ export function analyzeRenderedModels(options: {
       failures.push(`${resource.uniqueId}: ${inferred.failures.join("; ")}`);
       continue;
     }
-    resource.inferredColumns = inferred.columns.flatMap((column) => column.inferredType
-      ? [{ name: column.name, dataType: column.inferredType }]
-      : []);
+    resource.inferredColumns = inferred.columns.flatMap((column) => (column.inferredType ? [{ name: column.name, dataType: column.inferredType }] : []));
     resource.columnLineage = result.lineage.all.flatMap((entry) => {
       const childColumnName = entry.output;
       return entry.origins.flatMap((origin) => {
         const parent = resourceForOrigin(origin.table, relationRecords, dialect);
-        return parent ? [{
-          parentNodeUniqueId: parent.uniqueId,
-          parentColumnName: origin.column,
-          childNodeUniqueId: resource.uniqueId,
-          childColumnName
-        }] : [];
+        return parent
+          ? [
+              {
+                parentNodeUniqueId: parent.uniqueId,
+                parentColumnName: origin.column,
+                childNodeUniqueId: resource.uniqueId,
+                childColumnName,
+              },
+            ]
+          : [];
       });
     });
     addResourceSchema(schemaMapping, resource, options.defaultDatabase, options.defaultSchema, options.remoteColumns, true);
@@ -727,7 +766,7 @@ export function analyzeRenderedModels(options: {
     const firstModel = options.nodes.find((node) => node.resourceType === "model");
     throw new DbtError(`Static analysis failed:\n${failures.map((failure) => `- ${failure}`).join("\n")}`, {
       code: "STATIC_ANALYSIS_FAILED",
-      ...(firstModel ? { filePath: firstModel.originalFilePath } : {})
+      ...(firstModel ? { filePath: firstModel.originalFilePath } : {}),
     });
   }
 }

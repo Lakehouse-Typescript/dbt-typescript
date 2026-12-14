@@ -23,7 +23,7 @@ npm run lint
 npm run format:check
 ```
 
-`npm run coverage` prints line, branch, and function coverage for the Node.js test suite. `npm run typecheck` checks TypeScript without emitting files. `npm run lint` checks source and tests, while `npm run format:check` verifies selected CLI, compiler, planner, adapter modules, and the test directory.
+`npm run coverage` prints line, branch, and function coverage for the Node.js test suite. `npm run typecheck` checks TypeScript without emitting files. `npm run lint` and `npm run format:check` cover the full `src/` and `test/` trees.
 
 ## Test layout
 

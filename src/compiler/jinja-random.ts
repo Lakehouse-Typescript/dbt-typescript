@@ -127,8 +127,13 @@ export function dbtRandomChoice(value: unknown, seed: unknown): unknown {
   if (Array.isArray(value)) values = value;
   else if (typeof value === "string") values = [...value];
   else if (value instanceof Set) values = [...value];
-  else if (typeof value === "object" && value !== null && !(value instanceof Map)
-    && typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function") values = [...value as Iterable<unknown>];
+  else if (
+    typeof value === "object" &&
+    value !== null &&
+    !(value instanceof Map) &&
+    typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function"
+  )
+    values = [...(value as Iterable<unknown>)];
   else throw new DbtError("can only select random elements from sequences", { code: "INVALID_JINJA_ARGUMENT" });
   const index = createRandom(seed)(0n, BigInt(values.length));
   return values[Number(index)];
@@ -136,17 +141,15 @@ export function dbtRandomChoice(value: unknown, seed: unknown): unknown {
 
 export function dbtRandomRange(arguments_: unknown[], seed: unknown): number | bigint {
   const last = arguments_.at(-1);
-  const keywordObject = typeof last === "object" && last !== null && !Array.isArray(last)
-    && Object.hasOwn(last, "__keywords")
-    ? last as Record<string, unknown>
-    : undefined;
+  const keywordObject =
+    typeof last === "object" && last !== null && !Array.isArray(last) && Object.hasOwn(last, "__keywords") ? (last as Record<string, unknown>) : undefined;
   const positional = keywordObject ? arguments_.slice(0, -1) : arguments_;
   const keywords = keywordObject ? { ...keywordObject } : {};
   delete keywords.__keywords;
   const unexpected = Object.keys(keywords).find((key) => key !== "n" && key !== "m");
   if (unexpected) throw new DbtError(`randrange() received an unexpected keyword argument ${JSON.stringify(unexpected)}`, { code: "INVALID_JINJA_ARGUMENT" });
   if (positional.length > 2) throw new DbtError("randrange() accepts one or two integer arguments", { code: "INVALID_JINJA_ARGUMENT" });
-  if (positional.length > 0 && Object.hasOwn(keywords, "n") || positional.length > 1 && Object.hasOwn(keywords, "m")) {
+  if ((positional.length > 0 && Object.hasOwn(keywords, "n")) || (positional.length > 1 && Object.hasOwn(keywords, "m"))) {
     throw new DbtError("randrange() received an argument more than once", { code: "INVALID_JINJA_ARGUMENT" });
   }
   const startValue = positional.length > 0 ? positional[0] : keywords.n;
@@ -158,34 +161,204 @@ export function dbtRandomRange(arguments_: unknown[], seed: unknown): number | b
 }
 
 const LIPSUM_WORDS = [
-  "a", "ac", "accumsan", "ad", "adipiscing", "aenean", "aliquam", "aliquet", "amet", "ante", "aptent", "arcu", "at", "auctor", "augue",
-  "bibendum", "blandit", "class", "commodo", "condimentum", "congue", "consectetuer", "consequat", "conubia", "convallis", "cras", "cubilia",
-  "cum", "curabitur", "curae", "cursus", "dapibus", "diam", "dictum", "dictumst", "dignissim", "dis", "dolor", "donec", "dui", "duis",
-  "egestas", "eget", "eleifend", "elementum", "elit", "enim", "erat", "eros", "est", "et", "etiam", "eu", "euismod", "facilisi", "facilisis",
-  "fames", "faucibus", "felis", "fermentum", "feugiat", "fringilla", "fusce", "gravida", "habitant", "habitasse", "hac", "hendrerit",
-  "hymenaeos", "iaculis", "id", "imperdiet", "in", "inceptos", "integer", "interdum", "ipsum", "justo", "lacinia", "lacus", "laoreet", "lectus",
-  "leo", "libero", "ligula", "litora", "lobortis", "lorem", "luctus", "maecenas", "magna", "magnis", "malesuada", "massa", "mattis", "mauris",
-  "metus", "mi", "molestie", "mollis", "montes", "morbi", "mus", "nam", "nascetur", "natoque", "nec", "neque", "netus", "nibh", "nisi", "nisl",
-  "non", "nonummy", "nostra", "nulla", "nullam", "nunc", "odio", "orci", "ornare", "parturient", "pede", "pellentesque", "penatibus", "per",
-  "pharetra", "phasellus", "placerat", "platea", "porta", "porttitor", "posuere", "potenti", "praesent", "pretium", "primis", "proin", "pulvinar",
-  "purus", "quam", "quis", "quisque", "rhoncus", "ridiculus", "risus", "rutrum", "sagittis", "sapien", "scelerisque", "sed", "sem", "semper",
-  "senectus", "sit", "sociis", "sociosqu", "ssociis", "sociosqu", "ssociis", "sociosqu", "ssociis", "sociosqu", "ssociis", "sociosqu",
-  "ssoincidusociis", "sociosqu", "ssociis", "sociosqu", "ssociis", "sociosqu", "ssociis", "sociosqu", "ssociis", "vsociis", "sociosqu",
-  "ssociis", "sociosqu", "ssociis", "sociosqu", "ssociis", "s", "vulputate"
+  "a",
+  "ac",
+  "accumsan",
+  "ad",
+  "adipiscing",
+  "aenean",
+  "aliquam",
+  "aliquet",
+  "amet",
+  "ante",
+  "aptent",
+  "arcu",
+  "at",
+  "auctor",
+  "augue",
+  "bibendum",
+  "blandit",
+  "class",
+  "commodo",
+  "condimentum",
+  "congue",
+  "consectetuer",
+  "consequat",
+  "conubia",
+  "convallis",
+  "cras",
+  "cubilia",
+  "cum",
+  "curabitur",
+  "curae",
+  "cursus",
+  "dapibus",
+  "diam",
+  "dictum",
+  "dictumst",
+  "dignissim",
+  "dis",
+  "dolor",
+  "donec",
+  "dui",
+  "duis",
+  "egestas",
+  "eget",
+  "eleifend",
+  "elementum",
+  "elit",
+  "enim",
+  "erat",
+  "eros",
+  "est",
+  "et",
+  "etiam",
+  "eu",
+  "euismod",
+  "facilisi",
+  "facilisis",
+  "fames",
+  "faucibus",
+  "felis",
+  "fermentum",
+  "feugiat",
+  "fringilla",
+  "fusce",
+  "gravida",
+  "habitant",
+  "habitasse",
+  "hac",
+  "hendrerit",
+  "hymenaeos",
+  "iaculis",
+  "id",
+  "imperdiet",
+  "in",
+  "inceptos",
+  "integer",
+  "interdum",
+  "ipsum",
+  "justo",
+  "lacinia",
+  "lacus",
+  "laoreet",
+  "lectus",
+  "leo",
+  "libero",
+  "ligula",
+  "litora",
+  "lobortis",
+  "lorem",
+  "luctus",
+  "maecenas",
+  "magna",
+  "magnis",
+  "malesuada",
+  "massa",
+  "mattis",
+  "mauris",
+  "metus",
+  "mi",
+  "molestie",
+  "mollis",
+  "montes",
+  "morbi",
+  "mus",
+  "nam",
+  "nascetur",
+  "natoque",
+  "nec",
+  "neque",
+  "netus",
+  "nibh",
+  "nisi",
+  "nisl",
+  "non",
+  "nonummy",
+  "nostra",
+  "nulla",
+  "nullam",
+  "nunc",
+  "odio",
+  "orci",
+  "ornare",
+  "parturient",
+  "pede",
+  "pellentesque",
+  "penatibus",
+  "per",
+  "pharetra",
+  "phasellus",
+  "placerat",
+  "platea",
+  "porta",
+  "porttitor",
+  "posuere",
+  "potenti",
+  "praesent",
+  "pretium",
+  "primis",
+  "proin",
+  "pulvinar",
+  "purus",
+  "quam",
+  "quis",
+  "quisque",
+  "rhoncus",
+  "ridiculus",
+  "risus",
+  "rutrum",
+  "sagittis",
+  "sapien",
+  "scelerisque",
+  "sed",
+  "sem",
+  "semper",
+  "senectus",
+  "sit",
+  "sociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssoincidusociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssociis",
+  "vsociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssociis",
+  "sociosqu",
+  "ssociis",
+  "s",
+  "vulputate",
 ];
 
 export function dbtLoremIpsum(arguments_: unknown[], seed: unknown): DbtLoremResult {
   const keywordObject = arguments_.at(-1);
-  const positional = typeof keywordObject === "object" && keywordObject !== null && !Array.isArray(keywordObject)
-    && Object.hasOwn(keywordObject, "__keywords")
-    ? arguments_.slice(0, -1)
-    : arguments_;
+  const positional =
+    typeof keywordObject === "object" && keywordObject !== null && !Array.isArray(keywordObject) && Object.hasOwn(keywordObject, "__keywords")
+      ? arguments_.slice(0, -1)
+      : arguments_;
   const keywords = positional.length === arguments_.length ? {} : { ...(keywordObject as Record<string, unknown>) };
   delete keywords.__keywords;
   const unexpected = Object.keys(keywords).find((key) => !["n", "min", "max", "html"].includes(key));
   if (unexpected) throw new DbtError(`lipsum() received an unexpected keyword argument ${JSON.stringify(unexpected)}`, { code: "INVALID_JINJA_ARGUMENT" });
   if (positional.length > 1) throw new DbtError("lipsum() accepts one positional paragraph count", { code: "INVALID_JINJA_ARGUMENT" });
-  if (positional.length > 0 && Object.hasOwn(keywords, "n")) throw new DbtError("lipsum() received the paragraph count more than once", { code: "INVALID_JINJA_ARGUMENT" });
+  if (positional.length > 0 && Object.hasOwn(keywords, "n"))
+    throw new DbtError("lipsum() received the paragraph count more than once", { code: "INVALID_JINJA_ARGUMENT" });
 
   const paragraphValue = positional[0] ?? keywords.n ?? 5;
   const minimum = integer(keywords.min ?? 20, "lipsum minimum word count");

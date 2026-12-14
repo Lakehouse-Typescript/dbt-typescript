@@ -66,10 +66,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isDiscoveredProject(value: unknown): value is DiscoveredProject {
   if (!isRecord(value) || !isRecord(value.project)) return false;
   const arrayFields = [
-    "resourceProjects", "projectEnvVars", "catalogs", "selectors", "nodes", "disabledNodes", "sources", "macroFiles", "schemaFiles", "analysisFiles",
-    "seedFiles", "testFiles", "genericTests", "docs", "unitTests", "exposures", "disabledExposures", "groups",
-    "semanticModels", "disabledSemanticModels", "metrics", "disabledMetrics", "savedQueries", "disabledSavedQueries",
-    "checks", "disabledChecks", "warnings"
+    "resourceProjects",
+    "projectEnvVars",
+    "catalogs",
+    "selectors",
+    "nodes",
+    "disabledNodes",
+    "sources",
+    "macroFiles",
+    "schemaFiles",
+    "analysisFiles",
+    "seedFiles",
+    "testFiles",
+    "genericTests",
+    "docs",
+    "unitTests",
+    "exposures",
+    "disabledExposures",
+    "groups",
+    "semanticModels",
+    "disabledSemanticModels",
+    "metrics",
+    "disabledMetrics",
+    "savedQueries",
+    "disabledSavedQueries",
+    "checks",
+    "disabledChecks",
+    "warnings",
   ];
   if (arrayFields.some((field) => !Array.isArray(value[field]))) return false;
   if (!(value.projectEnvVars as unknown[]).every((name) => typeof name === "string")) return false;
@@ -78,13 +101,14 @@ function isDiscoveredProject(value: unknown): value is DiscoveredProject {
 
 function isCachedParsedNodes(value: unknown): value is Record<string, CachedParsedNode> {
   if (!isRecord(value)) return false;
-  return Object.values(value).every((entry) =>
-    isRecord(entry)
-    && typeof entry.signature === "string"
-    && isRecord(entry.node)
-    && typeof entry.node.uniqueId === "string"
-    && Array.isArray(entry.node.dependsOn)
-    && entry.node.dependsOn.every((dependency) => typeof dependency === "string")
+  return Object.values(value).every(
+    (entry) =>
+      isRecord(entry) &&
+      typeof entry.signature === "string" &&
+      isRecord(entry.node) &&
+      typeof entry.node.uniqueId === "string" &&
+      Array.isArray(entry.node.dependsOn) &&
+      entry.node.dependsOn.every((dependency) => typeof dependency === "string"),
   );
 }
 
@@ -128,24 +152,25 @@ async function inputFiles(root: string, ignoredPaths: ReadonlySet<string>, proje
     if (entry.name.startsWith(".")) continue;
     const absolutePath = path.resolve(absoluteRoot, entry.name);
     if (entry.isDirectory()) {
-      if (SKIPPED_DIRECTORY_NAMES.has(entry.name)
-        || [...ignoredPaths].some((ignored) => pathIsWithin(ignored, absolutePath))
-        || isDbtPathIgnored(projectRoot, absolutePath, ignoreMatcher, true)) continue;
-      files.push(...await inputFiles(absolutePath, ignoredPaths, projectRoot, ignoreMatcher));
-    } else if (entry.isFile()
-      && ![...ignoredPaths].some((ignored) => pathIsWithin(ignored, absolutePath))
-      && !isDbtPathIgnored(projectRoot, absolutePath, ignoreMatcher)) {
+      if (
+        SKIPPED_DIRECTORY_NAMES.has(entry.name) ||
+        [...ignoredPaths].some((ignored) => pathIsWithin(ignored, absolutePath)) ||
+        isDbtPathIgnored(projectRoot, absolutePath, ignoreMatcher, true)
+      )
+        continue;
+      files.push(...(await inputFiles(absolutePath, ignoredPaths, projectRoot, ignoreMatcher)));
+    } else if (
+      entry.isFile() &&
+      ![...ignoredPaths].some((ignored) => pathIsWithin(ignored, absolutePath)) &&
+      !isDbtPathIgnored(projectRoot, absolutePath, ignoreMatcher)
+    ) {
       files.push(absolutePath);
     }
   }
   return files;
 }
 
-export async function projectInputKey(
-  projects: readonly DbtProject[],
-  context: unknown,
-  targetPaths: readonly string[]
-): Promise<string> {
+export async function projectInputKey(projects: readonly DbtProject[], context: unknown, targetPaths: readonly string[]): Promise<string> {
   const ignoredPaths = new Set(targetPaths.map((targetPath) => path.resolve(targetPath)));
   const hasher = createHash("sha256");
   hasher.update(ENGINE_VERSION);
@@ -163,7 +188,8 @@ export async function projectInputKey(
     directFiles.add(path.join(root, ".dbtignore"));
     if (!ignoreMatchers.has(root)) ignoreMatchers.set(root, await loadDbtIgnore(root));
     if (project === projects[0]) {
-      for (const name of ["selectors.yml", "packages.yml", "dependencies.yml", "package-lock.yml", "vars.yml", "catalogs.yml"]) directFiles.add(path.join(root, name));
+      for (const name of ["selectors.yml", "packages.yml", "dependencies.yml", "package-lock.yml", "vars.yml", "catalogs.yml"])
+        directFiles.add(path.join(root, name));
     }
     for (const resourcePath of [
       ...project.config.modelPaths,
@@ -175,7 +201,7 @@ export async function projectInputKey(
       ...project.config.functionPaths,
       ...project.config.checkPaths,
       ...project.config.docsPaths,
-      ...(project === projects[0] ? project.config.osiPaths : [])
+      ...(project === projects[0] ? project.config.osiPaths : []),
     ]) {
       const directory = path.resolve(root, resourcePath);
       const projectRoots = directories.get(directory) ?? new Set<string>();
@@ -194,15 +220,17 @@ export async function projectInputKey(
   const orderedFiles = [...files].sort();
   for (let offset = 0; offset < orderedFiles.length; offset += 32) {
     const batch = orderedFiles.slice(offset, offset + 32);
-    const fingerprints = await Promise.all(batch.map(async (filePath) => {
-      try {
-        const contents = await readFile(filePath);
-        return [filePath, hashBytes(contents)] as const;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") return [filePath, "missing"] as const;
-        throw error;
-      }
-    }));
+    const fingerprints = await Promise.all(
+      batch.map(async (filePath) => {
+        try {
+          const contents = await readFile(filePath);
+          return [filePath, hashBytes(contents)] as const;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") return [filePath, "missing"] as const;
+          throw error;
+        }
+      }),
+    );
     for (const [filePath, fingerprint] of fingerprints) {
       hasher.update(filePath);
       hasher.update(fingerprint);
@@ -257,7 +285,7 @@ export function partialParseProjectContextKey(projects: readonly DbtProject[], c
     v8Version: process.versions.v8,
     projects,
     context,
-    environment: Object.fromEntries(Object.entries(process.env).sort(([left], [right]) => left.localeCompare(right)))
+    environment: Object.fromEntries(Object.entries(process.env).sort(([left], [right]) => left.localeCompare(right))),
   });
 }
 
@@ -269,22 +297,17 @@ export function partialParseNodeSignature(node: DbtNode | DbtSourceNode, context
   return hashValue([node, volatileContext]);
 }
 
-export function partialParseNodeContextKey(
-  discovered: DiscoveredProject,
-  context: PartialParseRenderContext
-): string {
-  const nodeInventory = [...discovered.nodes, ...discovered.disabledNodes].map((node) => [
-    node.uniqueId,
-    node.name,
-    node.resourceType,
-    node.packageName,
-    node.version,
-    node.latestVersion
-  ]).sort(([left], [right]) => String(left).localeCompare(String(right)));
+export function partialParseNodeContextKey(discovered: DiscoveredProject, context: PartialParseRenderContext): string {
+  const nodeInventory = [...discovered.nodes, ...discovered.disabledNodes]
+    .map((node) => [node.uniqueId, node.name, node.resourceType, node.packageName, node.version, node.latestVersion])
+    .sort(([left], [right]) => String(left).localeCompare(String(right)));
   const sourceInventory = [...discovered.sources].sort((left, right) => left.uniqueId.localeCompare(right.uniqueId));
   const volatileMacro = discovered.macroFiles.some((macro) => VOLATILE_PARSE_CONTEXT.test(macro.source));
-  const graphUsed = [...discovered.macroFiles.map((macro) => macro.source), ...discovered.nodes.map((node) => node.rawCode), ...discovered.disabledNodes.map((node) => node.rawCode)]
-    .some((source) => GRAPH_CONTEXT.test(source));
+  const graphUsed = [
+    ...discovered.macroFiles.map((macro) => macro.source),
+    ...discovered.nodes.map((node) => node.rawCode),
+    ...discovered.disabledNodes.map((node) => node.rawCode),
+  ].some((source) => GRAPH_CONTEXT.test(source));
   return hashValue({
     engineVersion: ENGINE_VERSION,
     nodeVersion: process.versions.node,
@@ -307,9 +330,8 @@ export function partialParseNodeContextKey(
     nodeInventory,
     sourceInventory,
     graphInput: graphUsed ? serialize(discovered) : undefined,
-    volatileContext: volatileMacro || graphUsed
-      ? [context.invocationId ?? process.env.DBT_INVOCATION_ID ?? "", context.invocationStartedAt ?? new Date()]
-      : undefined
+    volatileContext:
+      volatileMacro || graphUsed ? [context.invocationId ?? process.env.DBT_INVOCATION_ID ?? "", context.invocationStartedAt ?? new Date()] : undefined,
   });
 }
 
@@ -322,7 +344,7 @@ export function partialParseReuseIsSafe(node: DbtNode | DbtSourceNode, discovere
 
 export async function preparePartialParseNodeCache(
   discovered: DiscoveredProject,
-  context: PartialParseRenderContext
+  context: PartialParseRenderContext,
 ): Promise<PartialParseNodeCacheSession | undefined> {
   const projectContext = getPartialParseContext(discovered);
   if (!projectContext) return undefined;
@@ -367,7 +389,7 @@ export async function preparePartialParseNodeCache(
 export async function saveParsedNodeCache(
   discovered: DiscoveredProject,
   session: PartialParseNodeCacheSession,
-  nodes: readonly (DbtNode | DbtSourceNode)[]
+  nodes: readonly (DbtNode | DbtSourceNode)[],
 ): Promise<void> {
   const projectContext = getPartialParseContext(discovered);
   if (!projectContext) return;
@@ -382,7 +404,7 @@ export async function saveParsedNodeCache(
     ...cache,
     discovered,
     nodeContextKey: session.contextKey,
-    nodes: nodeCache
+    nodes: nodeCache,
   });
 }
 

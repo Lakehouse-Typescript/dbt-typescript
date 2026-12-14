@@ -75,7 +75,7 @@ function usageStatsEnabled(session: ActiveUsageSession): boolean {
     booleanEnvironment("DBT_ENGINE_SEND_ANONYMOUS_USAGE_STATS"),
     recordValue(session.projectFlags, "send_anonymous_usage_stats"),
     recordValue(session.userSettingsFlags, "send_anonymous_usage_stats"),
-    recordValue(session.profileConfig, "send_anonymous_usage_stats")
+    recordValue(session.profileConfig, "send_anonymous_usage_stats"),
   ];
   return candidates.find((candidate): candidate is boolean => typeof candidate === "boolean") ?? true;
 }
@@ -133,21 +133,18 @@ function vortexEvent(typeName: string, body: Record<string, unknown>, encodedVal
     typeUrl: `/v1.public.events.fusion.${typeName}`,
     body,
     encodedValue,
-    createdAt
+    createdAt,
   };
 }
 
 function encodeVortexMessage(event: VortexEvent, sentAt: Date): Buffer {
-  const anyMessage = Buffer.concat([
-    stringField(1, event.typeUrl, true),
-    bytesField(2, event.encodedValue, true)
-  ]);
+  const anyMessage = Buffer.concat([stringField(1, event.typeUrl, true), bytesField(2, event.encodedValue, true)]);
   return Buffer.concat([
     bytesField(1, anyMessage),
     bytesField(2, timestampMessage(event.createdAt)),
     bytesField(3, timestampMessage(sentAt)),
     stringField(6, randomUUID()),
-    stringField(7, event.typeUrl)
+    stringField(7, event.typeUrl),
   ]);
 }
 
@@ -163,11 +160,7 @@ function projectIdFor(name: string | undefined): string {
 }
 
 function profilesDirectoryFor(options: AnonymousUsageTelemetryOptions): string {
-  return path.resolve(
-    options.profilesDirectory
-      ?? process.env.DBT_ENGINE_PROFILES_DIR?.trim()
-      ?? path.join(os.homedir(), ".dbt")
-  );
+  return path.resolve(options.profilesDirectory ?? process.env.DBT_ENGINE_PROFILES_DIR?.trim() ?? path.join(os.homedir(), ".dbt"));
 }
 
 function userIdFor(options: AnonymousUsageTelemetryOptions): string {
@@ -210,7 +203,7 @@ function invocationEvent(session: ActiveUsageSession, progress: "start" | "end",
     result_type: progress === "start" ? "" : exitCode === 0 ? "ok" : "error",
     git_commit_sha: "",
     distribution: "dbt-typescript",
-    ...(progress === "end" ? { node_count: session.resourceEvents.length } : {})
+    ...(progress === "end" ? { node_count: session.resourceEvents.length } : {}),
   };
   const encodedValue = Buffer.concat([
     stringField(2, eventId),
@@ -223,7 +216,7 @@ function invocationEvent(session: ActiveUsageSession, progress: "start" | "end",
     stringField(9, String(body.result_type)),
     stringField(10, ""),
     stringField(11, "dbt-typescript"),
-    ...(progress === "end" ? [integerField(13, session.resourceEvents.length)] : [])
+    ...(progress === "end" ? [integerField(13, session.resourceEvents.length)] : []),
   ]);
   return vortexEvent("Invocation", body, encodedValue, session.invocationStartedAt);
 }
@@ -234,13 +227,9 @@ function invocationEnvironmentEvent(session: ActiveUsageSession): VortexEvent {
   const body = {
     event_id: eventId,
     invocation_id: session.invocationId,
-    environment
+    environment,
   };
-  const encodedValue = Buffer.concat([
-    stringField(2, eventId),
-    stringField(3, session.invocationId),
-    stringField(4, environment)
-  ]);
+  const encodedValue = Buffer.concat([stringField(2, eventId), stringField(3, session.invocationId), stringField(4, environment)]);
   return vortexEvent("InvocationEnv", body, encodedValue, session.invocationStartedAt);
 }
 
@@ -269,7 +258,7 @@ function resourceEvent(session: ActiveUsageSession, result: AnonymousUsageResour
     table_format: "",
     catalog_name: "",
     catalog_type: "",
-    compute_mode: ""
+    compute_mode: "",
   };
   const encodedValue = Buffer.concat([
     stringField(2, eventId),
@@ -288,7 +277,7 @@ function resourceEvent(session: ActiveUsageSession, result: AnonymousUsageResour
     boolField(17, false),
     stringField(18, result.skipReason ?? ""),
     stringField(19, runModelId),
-    stringField(20, resourceType)
+    stringField(20, resourceType),
   ]);
   return vortexEvent("RunModel", body, encodedValue, new Date());
 }
@@ -322,10 +311,10 @@ async function sendVortexEvents(events: VortexEvent[]): Promise<void> {
     method: "POST",
     headers: {
       "content-type": "application/vnd.google.protobuf",
-      "x-vortex-client-platform": `dbt-typescript/${ENGINE_VERSION} vortex-client-typescript/${ENGINE_VERSION} proto-typescript/1`
+      "x-vortex-client-platform": `dbt-typescript/${ENGINE_VERSION} vortex-client-typescript/${ENGINE_VERSION} proto-typescript/1`,
     },
     body: payload,
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error(`Vortex endpoint returned HTTP ${response.status}`);
 }
@@ -336,7 +325,7 @@ export function beginAnonymousUsageTelemetry(options: AnonymousUsageTelemetryOpt
     ...options,
     enabled: false,
     resourceEvents: [],
-    finished: false
+    finished: false,
   };
   session.enabled = usageStatsEnabled(session);
   activeSession = session;
@@ -370,11 +359,6 @@ export async function finishAnonymousUsageTelemetry(exitCode: number): Promise<v
   if (!session || session.finished) return;
   session.finished = true;
   if (!usageStatsEnabled(session)) return;
-  const events = [
-    invocationEvent(session, "start"),
-    invocationEnvironmentEvent(session),
-    ...session.resourceEvents,
-    invocationEvent(session, "end", exitCode)
-  ];
+  const events = [invocationEvent(session, "start"), invocationEnvironmentEvent(session), ...session.resourceEvents, invocationEvent(session, "end", exitCode)];
   await sendVortexEvents(events);
 }

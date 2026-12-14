@@ -14,7 +14,7 @@ async function gitOutput(args: string[], directory: string): Promise<string | un
     const { stdout } = await execFile("git", args, {
       cwd: directory,
       encoding: "utf8",
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
     });
     return stdout;
   } catch {
@@ -36,7 +36,7 @@ function hasGitChanges(directory: string): Promise<boolean | null> {
       child = spawn("git", ["status", "--porcelain=v1", "--untracked-files=normal"], {
         cwd: directory,
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-        stdio: ["ignore", "pipe", "ignore"]
+        stdio: ["ignore", "pipe", "ignore"],
       });
     } catch {
       finish(null);
@@ -74,12 +74,12 @@ export async function readProjectGitMetadata(projectRoot: string): Promise<Proje
   const [sha, branch, changes] = await Promise.all([
     gitOutput(["rev-parse", "--verify", "HEAD"], repositoryRoot),
     gitOutput(["symbolic-ref", "--quiet", "--short", "HEAD"], repositoryRoot),
-    hasGitChanges(repositoryRoot)
+    hasGitChanges(repositoryRoot),
   ]);
 
   return {
     gitSha: nonEmptyLine(sha),
     gitBranch: nonEmptyLine(branch),
-    gitUncommittedChanges: changes
+    gitUncommittedChanges: changes,
   };
 }

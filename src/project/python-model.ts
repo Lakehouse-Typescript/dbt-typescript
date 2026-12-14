@@ -26,7 +26,7 @@ function skipComment(source: string, start: number): number {
 
 function stripComments(source: string): string {
   let result = "";
-  for (let index = 0; index < source.length;) {
+  for (let index = 0; index < source.length; ) {
     const character = source[index];
     if (character === "#") {
       const end = skipComment(source, index);
@@ -46,7 +46,7 @@ function stripComments(source: string): string {
 
 function callBodies(source: string, callName: string): string[] {
   const bodies: string[] = [];
-  for (let index = 0; index < source.length;) {
+  for (let index = 0; index < source.length; ) {
     const character = source[index];
     if (character === "#") {
       index = skipComment(source, index);
@@ -94,7 +94,7 @@ function splitTopLevel(source: string): string[] {
   const values: string[] = [];
   const stack: string[] = [];
   let start = 0;
-  for (let index = 0; index < source.length;) {
+  for (let index = 0; index < source.length; ) {
     const character = source[index];
     if (character === "#") {
       index = skipComment(source, index);
@@ -122,7 +122,7 @@ function splitTopLevel(source: string): string[] {
 
 function topLevelSeparator(source: string, separator: string): number {
   const stack: string[] = [];
-  for (let index = 0; index < source.length;) {
+  for (let index = 0; index < source.length; ) {
     const character = source[index];
     if (character === "#") {
       index = skipComment(source, index);
@@ -137,7 +137,7 @@ function topLevelSeparator(source: string, separator: string): number {
     else if (character === "{") stack.push("}");
     else if (character === stack.at(-1)) stack.pop();
     else if (source.startsWith(separator, index) && stack.length === 0) {
-      if (separator !== "=" || source[index - 1] !== "=" && source[index + 1] !== "=") return index;
+      if (separator !== "=" || (source[index - 1] !== "=" && source[index + 1] !== "=")) return index;
     }
     index += 1;
   }
@@ -193,27 +193,30 @@ function pythonLiteral(source: string): PythonLiteral | undefined {
   if (value === "True") return true;
   if (value === "False") return false;
   if (value === "None") return null;
-  if (/^[+-]?(?:\d[\d_]*(?:\.\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?$/.test(value)
-    || /^[+-]?0[xX][\da-fA-F_]+$/.test(value)
-    || /^[+-]?0[oO][0-7_]+$/.test(value)
-    || /^[+-]?0[bB][01_]+$/.test(value)) {
+  if (
+    /^[+-]?(?:\d[\d_]*(?:\.\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?$/.test(value) ||
+    /^[+-]?0[xX][\da-fA-F_]+$/.test(value) ||
+    /^[+-]?0[oO][0-7_]+$/.test(value) ||
+    /^[+-]?0[bB][01_]+$/.test(value)
+  ) {
     const normalized = value.replaceAll("_", "");
     const baseMatch = /^([+-]?)(0[xX][\da-fA-F]+|0[oO][0-7]+|0[bB][01]+)$/.exec(normalized);
     const number = baseMatch
-      ? Number.parseInt(baseMatch[2]!.slice(2), baseMatch[2]![1]?.toLowerCase() === "x" ? 16 : baseMatch[2]![1]?.toLowerCase() === "o" ? 8 : 2) * (baseMatch[1] === "-" ? -1 : 1)
+      ? Number.parseInt(baseMatch[2]!.slice(2), baseMatch[2]![1]?.toLowerCase() === "x" ? 16 : baseMatch[2]![1]?.toLowerCase() === "o" ? 8 : 2) *
+        (baseMatch[1] === "-" ? -1 : 1)
       : Number(normalized);
     return Number.isFinite(number) ? number : undefined;
   }
   if (value.startsWith("[") && value.endsWith("]")) {
     const parts = splitTopLevel(value.slice(1, -1));
     const items = parts.map(pythonLiteral);
-    return items.every((item) => item !== undefined) ? items as PythonLiteral[] : undefined;
+    return items.every((item) => item !== undefined) ? (items as PythonLiteral[]) : undefined;
   }
   if (value.startsWith("(") && value.endsWith(")")) {
     const parts = splitTopLevel(value.slice(1, -1));
     if (parts.length === 1) return pythonLiteral(parts[0]!);
     const items = parts.map(pythonLiteral);
-    return items.every((item) => item !== undefined) ? items as PythonLiteral[] : undefined;
+    return items.every((item) => item !== undefined) ? (items as PythonLiteral[]) : undefined;
   }
   if (value.startsWith("{") && value.endsWith("}")) {
     const result: Record<string, PythonLiteral> = {};
@@ -268,11 +271,13 @@ export function pythonModelReferenceTemplate(source: string): string {
       if (separator < 0) positional.push(literalReferenceArgument(argument));
       else {
         const key = argument.slice(0, separator).trim();
-        if (key !== "version" && key !== "v") throw new DbtError(`dbt.ref() does not accept ${JSON.stringify(key)} in Python models`, { code: "INVALID_PYTHON_REFERENCE" });
+        if (key !== "version" && key !== "v")
+          throw new DbtError(`dbt.ref() does not accept ${JSON.stringify(key)} in Python models`, { code: "INVALID_PYTHON_REFERENCE" });
         keywords.push([key, literalReferenceArgument(argument.slice(separator + 1))]);
       }
     }
-    if (positional.length < 1 || positional.length > 2) throw new DbtError("dbt.ref() in Python models requires a model name and optional package name", { code: "INVALID_PYTHON_REFERENCE" });
+    if (positional.length < 1 || positional.length > 2)
+      throw new DbtError("dbt.ref() in Python models requires a model name and optional package name", { code: "INVALID_PYTHON_REFERENCE" });
     expressions.push(`{{ ref(${[...positional.map(jinjaArgument), ...keywords.map(([key, value]) => `${key}=${jinjaArgument(value)}`)].join(", ")}) }}`);
   }
   for (const body of callBodies(source, "dbt.source")) {

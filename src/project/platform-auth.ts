@@ -35,9 +35,7 @@ interface OAuthTokenResponse {
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -139,7 +137,7 @@ function oauthCredential(session: Record<string, unknown>): PlatformCredential |
     source: "OAuth",
     kind: "OAuth",
     userId,
-    expiresAt: expiresAtSeconds * 1000
+    expiresAt: expiresAtSeconds * 1000,
   };
 }
 
@@ -156,7 +154,7 @@ async function refreshOAuthSession(
   cache: { version: number; sessions: unknown[] },
   selected: Record<string, unknown>,
   clientId: string,
-  refreshToken: string
+  refreshToken: string,
 ): Promise<PlatformCredential> {
   const accountHost = stringValue(selected.account_host);
   const accountId = stringValue(selected.account_id);
@@ -170,9 +168,9 @@ async function refreshOAuthSession(
       body: new URLSearchParams({
         grant_type: "refresh_token",
         refresh_token: refreshToken,
-        client_id: clientId
+        client_id: clientId,
       }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
     throw platformAuthError("Could not refresh dbt Platform credentials", "DBT_PLATFORM_AUTH_FAILED", error);
@@ -202,19 +200,16 @@ async function refreshOAuthSession(
     refresh_token: refreshed.refresh_token ?? refreshToken,
     id_token: refreshed.id_token ?? selected.id_token,
     scopes: refreshed.scope?.split(/\s+/).filter(Boolean) ?? selected.scopes,
-    expires_at: Math.floor(Date.now() / 1000 + expiresIn)
+    expires_at: Math.floor(Date.now() / 1000 + expiresIn),
   };
   await writeSessionCache(filePath, {
     version: cache.version,
-    sessions: cache.sessions.map((session) => session === selected ? updated : session)
+    sessions: cache.sessions.map((session) => (session === selected ? updated : session)),
   });
   return oauthCredential(updated)!;
 }
 
-async function writeSessionCache(
-  filePath: string,
-  cache: { version: number; sessions: unknown[] }
-): Promise<void> {
+async function writeSessionCache(filePath: string, cache: { version: number; sessions: unknown[] }): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
   await writeFile(filePath, JSON.stringify(cache, null, 2), { mode: 0o600 });
   await chmod(filePath, 0o600);
@@ -251,10 +246,7 @@ async function platformCredentialFromSession(environment: NodeJS.ProcessEnv): Pr
 }
 
 async function platformCredentialFromCloudYaml(environment: NodeJS.ProcessEnv): Promise<PlatformCredential | undefined> {
-  const candidates = [
-    path.resolve(process.cwd(), "dbt_cloud.yml"),
-    path.join(os.homedir(), ".dbt", "dbt_cloud.yml")
-  ];
+  const candidates = [path.resolve(process.cwd(), "dbt_cloud.yml"), path.join(os.homedir(), ".dbt", "dbt_cloud.yml")];
   let content: string | undefined;
   let sourcePath: string | undefined;
   for (const filePath of candidates) {
@@ -284,21 +276,20 @@ async function platformCredentialFromCloudYaml(environment: NodeJS.ProcessEnv): 
     projectCloud = undefined;
   }
   const context = record(cloud?.context) ?? {};
-  const projectId = nonEmptyEnvironment(environment, "DBT_CLOUD_PROJECT_ID")
-    ?? stringValue(projectCloud?.["project-id"])
-    ?? stringValue(context["active-project"]);
-  const requestedHost = nonEmptyEnvironment(environment, "DBT_CLOUD_ACCOUNT_HOST")
-    ?? stringValue(projectCloud?.["account-host"]);
+  const projectId =
+    nonEmptyEnvironment(environment, "DBT_CLOUD_PROJECT_ID") ?? stringValue(projectCloud?.["project-id"]) ?? stringValue(context["active-project"]);
+  const requestedHost = nonEmptyEnvironment(environment, "DBT_CLOUD_ACCOUNT_HOST") ?? stringValue(projectCloud?.["account-host"]);
   const activeHost = requestedHost ?? stringValue(context["active-host"]);
   const projects = Array.isArray(cloud?.projects)
     ? cloud.projects.flatMap((value) => {
-      const entry = record(value);
-      return entry ? [entry] : [];
-    })
+        const entry = record(value);
+        return entry ? [entry] : [];
+      })
     : [];
   const matching = projects.filter((entry) => stringValue(entry["project-id"]) === projectId);
-  const selected = matching.find((entry) => stringValue(entry["account-host"]) === activeHost)
-    ?? (requestedHost === undefined && matching.length === 1 ? matching[0] : undefined);
+  const selected =
+    matching.find((entry) => stringValue(entry["account-host"]) === activeHost) ??
+    (requestedHost === undefined && matching.length === 1 ? matching[0] : undefined);
   if (!selected) return undefined;
   const token = stringValue(selected["token-value"]);
   const accountId = stringValue(selected["account-id"]);
@@ -316,7 +307,7 @@ async function resolvePlatformCredential(environment: NodeJS.ProcessEnv): Promis
   for (const resolve of [
     () => platformCredentialFromEnvironment(environment),
     () => platformCredentialFromSession(environment),
-    () => platformCredentialFromCloudYaml(environment)
+    () => platformCredentialFromCloudYaml(environment),
   ]) {
     try {
       const credential = await resolve();
@@ -373,9 +364,7 @@ export async function showPlatformLoginStatus(environment: NodeJS.ProcessEnv = p
 }
 
 function openBrowser(url: string): void {
-  const command = process.platform === "darwin" ? "open"
-    : process.platform === "win32" ? "rundll32.exe"
-    : "xdg-open";
+  const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.once("error", () => {
@@ -391,7 +380,7 @@ async function loginScopes(environment: NodeJS.ProcessEnv, clientId: string): Pr
     const cache = await readSessionCache(sessionCachePath());
     const session = cache?.sessions.map(record).find((entry) => entry?.client_id === clientId);
     if (Array.isArray(session?.scopes)) {
-      values.push(session.scopes.flatMap((scope) => typeof scope === "string" ? [scope] : []).join(" "));
+      values.push(session.scopes.flatMap((scope) => (typeof scope === "string" ? [scope] : [])).join(" "));
     }
   } catch {
     // Keep the default scopes when cached session data is unavailable.
@@ -438,7 +427,7 @@ function buildAuthorizeUrl(options: {
   return {
     url: url.toString(),
     ...(loginHost ? { loginHost: loginBaseUrl(loginHost) } : {}),
-    ...(loginHost && accountId ? { accountId } : {})
+    ...(loginHost && accountId ? { accountId } : {}),
   };
 }
 
@@ -473,7 +462,7 @@ async function authorizationCode(options: {
       const state = callback.searchParams.get("state");
       const code = callback.searchParams.get("code");
       const accountUrl = callback.searchParams.get("account_url") ?? undefined;
-      if (state !== options.expectedState || !code || options.requireAccountUrl && !accountUrl) {
+      if (state !== options.expectedState || !code || (options.requireAccountUrl && !accountUrl)) {
         response.writeHead(400, { "content-type": "text/html; charset=utf-8" });
         response.end("<h1>Invalid dbt-typescript login response</h1>");
         clearTimeout(timer);
@@ -517,9 +506,9 @@ async function exchangeAuthorizationCode(options: {
         code: options.code,
         client_id: options.clientId,
         code_verifier: options.verifier,
-        redirect_uri: options.redirectUri
+        redirect_uri: options.redirectUri,
       }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
     throw platformAuthError("dbt Platform token exchange request failed", "DBT_PLATFORM_AUTH_FAILED", error);
@@ -535,7 +524,7 @@ async function exchangeAuthorizationCode(options: {
 
 async function saveOAuthSession(session: Record<string, unknown>): Promise<void> {
   const filePath = sessionCachePath();
-  const cache = await readSessionCache(filePath) ?? { version: 1, sessions: [] };
+  const cache = (await readSessionCache(filePath)) ?? { version: 1, sessions: [] };
   const clientId = stringValue(session.client_id);
   const accountId = stringValue(session.account_id);
   if (!clientId || !accountId) throw platformAuthError("The OAuth session is missing its client or account ID");
@@ -572,14 +561,14 @@ async function runInteractiveLogin(environment: NodeJS.ProcessEnv): Promise<numb
       clientId,
       scope: await loginScopes(environment, clientId),
       state: expectedState,
-      challenge
+      challenge,
     });
     const redirect = await authorizationCode({
       server,
       redirectUri,
       expectedState,
       requireAccountUrl: authorization.loginHost === undefined,
-      authorizationUrl: authorization.url
+      authorizationUrl: authorization.url,
     });
     const accountUrl = authorization.loginHost ?? redirect.accountUrl;
     if (!accountUrl) throw platformAuthError("Login response did not include an account URL");
@@ -589,7 +578,7 @@ async function runInteractiveLogin(environment: NodeJS.ProcessEnv): Promise<numb
       clientId,
       code: redirect.code,
       redirectUri: redirect.redirectUri,
-      verifier
+      verifier,
     });
     if (!token.access_token) throw platformAuthError("dbt Platform did not return an access token");
     const identity = accountIdentity(token.access_token);
@@ -603,7 +592,7 @@ async function runInteractiveLogin(environment: NodeJS.ProcessEnv): Promise<numb
       account_host: identity.accountHost,
       account_id: Number.isSafeInteger(Number(identity.accountId)) ? Number(identity.accountId) : identity.accountId,
       user_id: Number.isSafeInteger(Number(identity.userId)) ? Number(identity.userId) : identity.userId,
-      client_id: clientId
+      client_id: clientId,
     };
     await saveOAuthSession(session);
     console.log("Congratulations! You are now signed in.");
@@ -613,10 +602,7 @@ async function runInteractiveLogin(environment: NodeJS.ProcessEnv): Promise<numb
   }
 }
 
-export async function runDbtLoginCommand(
-  positional: readonly string[],
-  environment: NodeJS.ProcessEnv = process.env
-): Promise<number> {
+export async function runDbtLoginCommand(positional: readonly string[], environment: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (positional.length === 0) return runInteractiveLogin(environment);
   if (positional.length === 1 && positional[0] === "status") return showPlatformLoginStatus(environment);
   if (positional[0] !== "status") {

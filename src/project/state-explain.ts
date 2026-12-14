@@ -42,9 +42,7 @@ export interface StateExplainOptions {
 }
 
 function mapping(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -68,7 +66,7 @@ function explainError(message: string, filePath?: string, cause?: unknown): DbtE
   return new DbtError(message, {
     code: "STATE_EXPLAIN_LOG_INVALID",
     ...(filePath === undefined ? {} : { filePath }),
-    ...(cause === undefined ? {} : { cause })
+    ...(cause === undefined ? {} : { cause }),
   });
 }
 
@@ -79,7 +77,11 @@ function parseJsonLine(line: string, filePath: string, lineNumber: number): Reco
     if (!record) throw new Error("record must be a JSON object");
     return record;
   } catch (error) {
-    throw explainError(`Invalid dbt State explain log record at ${filePath}:${lineNumber}: ${error instanceof Error ? error.message : String(error)}`, filePath, error);
+    throw explainError(
+      `Invalid dbt State explain log record at ${filePath}:${lineNumber}: ${error instanceof Error ? error.message : String(error)}`,
+      filePath,
+      error,
+    );
   }
 }
 
@@ -91,11 +93,12 @@ function directExplainRecord(value: Record<string, unknown>, filePath: string, l
   if (version !== 1 || !uniqueId || (status !== "hit" && status !== "miss" && status !== "skipped" && status !== "unknown") || reason === undefined) {
     throw explainError(`Invalid dbt State explain record at ${filePath}:${lineNumber}: expected version 1, node_unique_id, status, and reason`, filePath);
   }
-  const details = value.details === undefined
-    ? []
-    : Array.isArray(value.details) && value.details.every((detail) => typeof detail === "string")
-      ? value.details as string[]
-      : undefined;
+  const details =
+    value.details === undefined
+      ? []
+      : Array.isArray(value.details) && value.details.every((detail) => typeof detail === "string")
+        ? (value.details as string[])
+        : undefined;
   if (!details) throw explainError(`Invalid dbt State explain record at ${filePath}:${lineNumber}: details must be an array of strings`, filePath);
   const executionDecisionId = nullableStringValue(value.execution_decision_id);
   const executionId = nullableStringValue(value.execution_id);
@@ -106,7 +109,7 @@ function directExplainRecord(value: Record<string, unknown>, filePath: string, l
     ...(executionId === undefined ? {} : { execution_id: executionId }),
     status,
     reason,
-    details
+    details,
   };
 }
 
@@ -121,13 +124,20 @@ function nodeDetails(node: ExplainNode): string[] {
   const isIncremental = booleanValue(info.is_incremental_or_snapshot) ?? false;
   const isView = booleanValue(info.is_view) ?? false;
   const isTable = booleanValue(info.is_table) ?? true;
-  const materialization = resourceType === "snapshot" ? "snapshot"
-    : resourceType === "seed" ? "seed"
-    : isEphemeral ? "ephemeral"
-    : isIncremental ? "incremental"
-    : isView ? "view"
-    : isTable ? "table"
-    : "other";
+  const materialization =
+    resourceType === "snapshot"
+      ? "snapshot"
+      : resourceType === "seed"
+        ? "seed"
+        : isEphemeral
+          ? "ephemeral"
+          : isIncremental
+            ? "incremental"
+            : isView
+              ? "view"
+              : isTable
+                ? "table"
+                : "other";
   details.push(`materialization: ${materialization}`);
   details.push(`full refresh: ${booleanValue(info.is_full_refresh) ?? false}`);
   const devClone = mapping(info.dev_clone);
@@ -164,7 +174,7 @@ function structuredExplainLog(records: Record<string, unknown>[], filePath: stri
         node_unique_id: uniqueId,
         node_name: name,
         node_info: info,
-        ...(executionDecisionId === undefined ? {} : { execution_decision_id: executionDecisionId })
+        ...(executionDecisionId === undefined ? {} : { execution_decision_id: executionDecisionId }),
       });
     } else if (record.entry_type === "execution_confirmed") {
       const uniqueId = stringValue(record.node_unique_id);
@@ -187,14 +197,14 @@ function structuredExplainLog(records: Record<string, unknown>[], filePath: stri
       ...(executionId === undefined ? {} : { execution_id: executionId }),
       status: "unknown",
       reason: "dbt State explain details unavailable",
-      details: nodeDetails(node)
+      details: nodeDetails(node),
     };
   });
   return { records: explainRecords, runStart };
 }
 
 function parseExplainLog(source: string, filePath: string): ExplainLog {
-  const records = source.split(/\r?\n/).flatMap((line, index) => line.trim() ? [parseJsonLine(line, filePath, index + 1)] : []);
+  const records = source.split(/\r?\n/).flatMap((line, index) => (line.trim() ? [parseJsonLine(line, filePath, index + 1)] : []));
   if (records.length === 0) return { records: [] };
   if (Object.hasOwn(records[0] ?? {}, "entry_type")) return structuredExplainLog(records, filePath);
   return { records: records.map((record, index) => directExplainRecord(record, filePath, index + 1)) };
@@ -223,7 +233,10 @@ function matchesSelector(record: ExplainRecord, input: string, kind: string): bo
   const method = methodSeparator >= 0 ? input.slice(0, methodSeparator) : undefined;
   const selector = methodSeparator >= 0 ? input.slice(methodSeparator + 1) : input;
   if (method !== undefined && method !== "fqn") {
-    throw new DbtError(`\`dbt-typescript state explain\` does not support ${kind} selector '${input}'. Use plain node names, unique ids, fqn: selectors, or glob patterns.`, { code: "CLI_USAGE" });
+    throw new DbtError(
+      `\`dbt-typescript state explain\` does not support ${kind} selector '${input}'. Use plain node names, unique ids, fqn: selectors, or glob patterns.`,
+      { code: "CLI_USAGE" },
+    );
   }
   const values = [record.node_unique_id, record.node_unique_id.split(".").slice(1).join("."), record.node_unique_id.split(".").at(-1) ?? ""];
   if (!selector.includes("*") && !selector.includes("?") && !selector.includes("[")) return values.includes(selector);
@@ -239,12 +252,8 @@ function matchesSelector(record: ExplainRecord, input: string, kind: string): bo
 function filterRecords(records: ExplainRecord[], select?: string, exclude?: string): ExplainRecord[] {
   const selectors = select?.trim().split(/\s+/).filter(Boolean) ?? [];
   const exclusions = exclude?.trim().split(/\s+/).filter(Boolean) ?? [];
-  const selected = selectors.length === 0
-    ? records
-    : records.filter((record) => selectors.some((selector) => matchesSelector(record, selector, "select")));
-  return exclusions.length === 0
-    ? selected
-    : selected.filter((record) => !exclusions.some((selector) => matchesSelector(record, selector, "exclude")));
+  const selected = selectors.length === 0 ? records : records.filter((record) => selectors.some((selector) => matchesSelector(record, selector, "select")));
+  return exclusions.length === 0 ? selected : selected.filter((record) => !exclusions.some((selector) => matchesSelector(record, selector, "exclude")));
 }
 
 function renderRunConfiguration(runStart: ExplainRunStart): string[] {
@@ -258,7 +267,7 @@ function renderRunConfiguration(runStart: ExplainRunStart): string[] {
     `  - freshness tolerance: ${typeof config.freshness_tolerance_seconds === "number" ? config.freshness_tolerance_seconds : 0} seconds`,
     `  - tolerate nondeterminism: ${booleanValue(config.tolerate_nondeterminism) ?? false}`,
     `  - clone incremental in dev: ${stringValue(config.clone_incremental_in_dev) ?? ""}`,
-    `  - metadata cache TTL: ${typeof config.metadata_cache_ttl_seconds === "number" ? config.metadata_cache_ttl_seconds : 0} seconds`
+    `  - metadata cache TTL: ${typeof config.metadata_cache_ttl_seconds === "number" ? config.metadata_cache_ttl_seconds : 0} seconds`,
   ];
   const organizationId = stringValue(config.org_id);
   if (organizationId) lines.push(`  - organization: ${organizationId}`);
@@ -273,24 +282,23 @@ function renderRunConfiguration(runStart: ExplainRunStart): string[] {
 
 function renderRecords(records: ExplainRecord[], options: StateExplainOptions): string {
   if (records.length === 0) {
-    return options.select?.trim()
-      ? `No nodes found matching '${options.select.trim()}'`
-      : "No dbt State explain records found.";
+    return options.select?.trim() ? `No nodes found matching '${options.select.trim()}'` : "No dbt State explain records found.";
   }
   const labels: Record<ExplainStatus, string> = { hit: "HIT", miss: "MISS", skipped: "SKIP", unknown: "UNKNOWN" };
-  return records.map((record) => [
-    `${labels[record.status]} ${record.node_unique_id} - ${record.reason}`,
-    ...(options.verbose ? record.details.map((detail) => `  - ${detail}`) : [])
-  ].join("\n")).join("\n");
+  return records
+    .map((record) =>
+      [
+        `${labels[record.status]} ${record.node_unique_id} - ${record.reason}`,
+        ...(options.verbose ? record.details.map((detail) => `  - ${detail}`) : []),
+      ].join("\n"),
+    )
+    .join("\n");
 }
 
 function renderLog(log: ExplainLog, options: StateExplainOptions): string {
-  const records = filterRecords(log.records, options.select, options.exclude)
-    .sort((left, right) => left.node_unique_id.localeCompare(right.node_unique_id));
+  const records = filterRecords(log.records, options.select, options.exclude).sort((left, right) => left.node_unique_id.localeCompare(right.node_unique_id));
   const output = renderRecords(records, options);
-  return options.verbose && log.runStart
-    ? [...renderRunConfiguration(log.runStart), output].join("\n")
-    : output;
+  return options.verbose && log.runStart ? [...renderRunConfiguration(log.runStart), output].join("\n") : output;
 }
 
 function resolveLogDirectory(options: StateExplainOptions): string {
@@ -330,11 +338,14 @@ async function selectedLogFile(options: StateExplainOptions): Promise<string | u
     throw new DbtError(`Could not read dbt State explain log directory: ${error instanceof Error ? error.message : String(error)}`, {
       code: "STATE_EXPLAIN_LOG_READ_FAILED",
       filePath: logDirectory,
-      cause: error
+      cause: error,
     });
   }
   const prefix = process.env.RUN_CACHE_LOG_PREFIX?.trim() || "responses_";
-  const newest = names.filter((name) => name.startsWith(prefix) && name.endsWith(".jsonl")).sort().at(-1);
+  const newest = names
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".jsonl"))
+    .sort()
+    .at(-1);
   return newest ? path.join(logDirectory, newest) : undefined;
 }
 
@@ -348,7 +359,7 @@ export async function explainDbtState(options: StateExplainOptions): Promise<str
     throw new DbtError(`Could not read dbt State explain log: ${error instanceof Error ? error.message : String(error)}`, {
       code: "STATE_EXPLAIN_LOG_READ_FAILED",
       filePath,
-      cause: error
+      cause: error,
     });
   }
   return renderLog(parseExplainLog(source, filePath), options);

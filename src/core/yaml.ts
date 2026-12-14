@@ -2,11 +2,7 @@ import { DbtError } from "./errors.js";
 
 class RecursiveYamlAnchorError extends Error {}
 
-function assertAcyclicYamlValue(
-  value: unknown,
-  active: WeakSet<object>,
-  visited: WeakSet<object>
-): void {
+function assertAcyclicYamlValue(value: unknown, active: WeakSet<object>, visited: WeakSet<object>): void {
   if (typeof value !== "object" || value === null) return;
   if (active.has(value)) throw new RecursiveYamlAnchorError();
   if (visited.has(value)) return;
@@ -33,15 +29,18 @@ export function yamlToJS<T>(convert: () => T, options: { code: string; filePath?
     assertAcyclicYamlValue(value, new WeakSet(), new WeakSet());
     return value;
   } catch (error) {
-    const message = error instanceof RecursiveYamlAnchorError
-      ? "Recursive YAML anchors are not supported"
-      : error instanceof RangeError
-        ? "YAML parsing exceeded the recursion limit; recursive anchors are not supported"
-        : error instanceof Error ? error.message : String(error);
+    const message =
+      error instanceof RecursiveYamlAnchorError
+        ? "Recursive YAML anchors are not supported"
+        : error instanceof RangeError
+          ? "YAML parsing exceeded the recursion limit; recursive anchors are not supported"
+          : error instanceof Error
+            ? error.message
+            : String(error);
     throw new DbtError(message, {
       code: options.code,
       ...(options.filePath === undefined ? {} : { filePath: options.filePath }),
-      cause: error
+      cause: error,
     });
   }
 }

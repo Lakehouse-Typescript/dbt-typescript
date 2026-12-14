@@ -16,66 +16,71 @@ function recursiveSelectorListSchema(options: { minItems?: number } = {}): JsonS
   return {
     type: "array",
     items: selectorDefinitionRef,
-    ...(options.minItems === undefined ? {} : { minItems: options.minItems })
+    ...(options.minItems === undefined ? {} : { minItems: options.minItems }),
   };
 }
 
-const selectorCompositeSchema = objectSchema({
-  union: recursiveSelectorListSchema(),
-  intersection: recursiveSelectorListSchema({ minItems: 1 }),
-  exclude: { anyOf: [recursiveSelectorListSchema(), { type: "null" }] }
-}, { additionalProperties: false });
-const selectorMethodSchema = objectSchema({
-  method: nonEmptyStringSchema,
-  value: selectorValueSchema,
-  children: { anyOf: [{ type: "boolean" }, stringSchema] },
-  parents: { anyOf: [{ type: "boolean" }, stringSchema] },
-  childrens_parents: { anyOf: [{ type: "boolean" }, stringSchema] },
-  children_depth: { anyOf: [{ type: "integer", minimum: 0 }, stringSchema, { type: "null" }] },
-  parents_depth: { anyOf: [{ type: "integer", minimum: 0 }, stringSchema, { type: "null" }] },
-  indirect_selection: { anyOf: [{ enum: ["eager", "cautious", "buildable", "empty"] }, { type: "null" }] },
-  exclude: { anyOf: [recursiveSelectorListSchema(), { type: "null" }] }
-}, { required: ["method", "value"], additionalProperties: false });
-const selectorExcludeSchema = objectSchema({ exclude: recursiveSelectorListSchema() }, {
-  required: ["exclude"],
-  additionalProperties: false
-});
+const selectorCompositeSchema = objectSchema(
+  {
+    union: recursiveSelectorListSchema(),
+    intersection: recursiveSelectorListSchema({ minItems: 1 }),
+    exclude: { anyOf: [recursiveSelectorListSchema(), { type: "null" }] },
+  },
+  { additionalProperties: false },
+);
+const selectorMethodSchema = objectSchema(
+  {
+    method: nonEmptyStringSchema,
+    value: selectorValueSchema,
+    children: { anyOf: [{ type: "boolean" }, stringSchema] },
+    parents: { anyOf: [{ type: "boolean" }, stringSchema] },
+    childrens_parents: { anyOf: [{ type: "boolean" }, stringSchema] },
+    children_depth: { anyOf: [{ type: "integer", minimum: 0 }, stringSchema, { type: "null" }] },
+    parents_depth: { anyOf: [{ type: "integer", minimum: 0 }, stringSchema, { type: "null" }] },
+    indirect_selection: { anyOf: [{ enum: ["eager", "cautious", "buildable", "empty"] }, { type: "null" }] },
+    exclude: { anyOf: [recursiveSelectorListSchema(), { type: "null" }] },
+  },
+  { required: ["method", "value"], additionalProperties: false },
+);
+const selectorExcludeSchema = objectSchema(
+  { exclude: recursiveSelectorListSchema() },
+  {
+    required: ["exclude"],
+    additionalProperties: false,
+  },
+);
 const selectorMethodKeySchema: JsonSchema = {
   type: "object",
   minProperties: 1,
   maxProperties: 1,
-  patternProperties: { "^(?!union$|intersection$|exclude$|method$|value$|children$|parents$|childrens_parents$|children_depth$|parents_depth$|indirect_selection$)[A-Za-z_][A-Za-z0-9_.-]*$": selectorValueSchema },
-  additionalProperties: false
+  patternProperties: {
+    "^(?!union$|intersection$|exclude$|method$|value$|children$|parents$|childrens_parents$|children_depth$|parents_depth$|indirect_selection$)[A-Za-z_][A-Za-z0-9_.-]*$":
+      selectorValueSchema,
+  },
+  additionalProperties: false,
 };
 const selectorDefinitions: Record<string, JsonSchema> = {
   SelectorDefinition: {
-    oneOf: [stringSchema, recursiveSelectorListSchema(), { $ref: "#/definitions/SelectorExpr" }]
+    oneOf: [stringSchema, recursiveSelectorListSchema(), { $ref: "#/definitions/SelectorExpr" }],
   },
   SelectorExpr: {
-    oneOf: [{ $ref: "#/definitions/SelectorComposite" }, { $ref: "#/definitions/SelectorAtom" }]
+    oneOf: [{ $ref: "#/definitions/SelectorComposite" }, { $ref: "#/definitions/SelectorAtom" }],
   },
   SelectorComposite: selectorCompositeSchema,
   SelectorAtom: {
-    oneOf: [
-      { $ref: "#/definitions/SelectorMethod" },
-      { $ref: "#/definitions/SelectorExclude" },
-      { $ref: "#/definitions/SelectorMethodKey" }
-    ]
+    oneOf: [{ $ref: "#/definitions/SelectorMethod" }, { $ref: "#/definitions/SelectorExclude" }, { $ref: "#/definitions/SelectorMethodKey" }],
   },
   SelectorMethod: selectorMethodSchema,
   SelectorExclude: selectorExcludeSchema,
-  SelectorMethodKey: selectorMethodKeySchema
+  SelectorMethodKey: selectorMethodKeySchema,
 };
 
-function objectSchema(
-  properties: Record<string, JsonSchema>,
-  options: { required?: string[]; additionalProperties?: boolean | JsonSchema } = {}
-): JsonSchema {
+function objectSchema(properties: Record<string, JsonSchema>, options: { required?: string[]; additionalProperties?: boolean | JsonSchema } = {}): JsonSchema {
   return {
     type: "object",
     properties,
     ...(options.required?.length ? { required: options.required } : {}),
-    additionalProperties: options.additionalProperties ?? false
+    additionalProperties: options.additionalProperties ?? false,
   };
 }
 
@@ -90,28 +95,68 @@ function arraySchema(items: JsonSchema): JsonSchema {
 const selectorFileSchema: JsonSchema = {
   $schema: "http://json-schema.org/draft-07/schema#",
   title: "SelectorFile",
-  ...objectSchema({
-    version: { anyOf: [{ type: "number" }, stringSchema, { type: "null" }] },
-    selectors: arraySchema(objectSchema({
-    name: nonEmptyStringSchema,
-    definition: selectorDefinitionRef,
-    default: { anyOf: [{ type: "boolean" }, stringSchema, { type: "null" }] },
-    description: { anyOf: [stringSchema, { type: "null" }] }
-    }, { required: ["name", "definition"], additionalProperties: false }))
-  }, { required: ["selectors"] }),
-  definitions: selectorDefinitions
+  ...objectSchema(
+    {
+      version: { anyOf: [{ type: "number" }, stringSchema, { type: "null" }] },
+      selectors: arraySchema(
+        objectSchema(
+          {
+            name: nonEmptyStringSchema,
+            definition: selectorDefinitionRef,
+            default: { anyOf: [{ type: "boolean" }, stringSchema, { type: "null" }] },
+            description: { anyOf: [stringSchema, { type: "null" }] },
+          },
+          { required: ["name", "definition"], additionalProperties: false },
+        ),
+      ),
+    },
+    { required: ["selectors"] },
+  ),
+  definitions: selectorDefinitions,
 };
 
 const projectPathKeys = new Set([
-  "model-paths", "seed-paths", "data-paths", "test-paths", "analysis-paths", "macro-paths",
-  "snapshot-paths", "docs-paths", "asset-paths", "function-paths", "osi-paths", "check-paths",
-  "skill-paths", "clean-targets"
+  "model-paths",
+  "seed-paths",
+  "data-paths",
+  "test-paths",
+  "analysis-paths",
+  "macro-paths",
+  "snapshot-paths",
+  "docs-paths",
+  "asset-paths",
+  "function-paths",
+  "osi-paths",
+  "check-paths",
+  "skill-paths",
+  "clean-targets",
 ]);
 const projectStringKeys = new Set(["name", "version", "profile", "log-path", "packages-install-path", "target-path"]);
 const projectFlexibleKeys = new Set([
-  "models", "seeds", "snapshots", "analyses", "exposures", "metrics", "semantic-models", "saved-queries",
-  "skills", "sources", "checks", "tests", "data_tests", "unit_tests", "macros", "functions", "adapters",
-  "dbt-cloud", "vars", "info_schema", "dispatch", "on-run-start", "on-run-end", "restrict-access"
+  "models",
+  "seeds",
+  "snapshots",
+  "analyses",
+  "exposures",
+  "metrics",
+  "semantic-models",
+  "saved-queries",
+  "skills",
+  "sources",
+  "checks",
+  "tests",
+  "data_tests",
+  "unit_tests",
+  "macros",
+  "functions",
+  "adapters",
+  "dbt-cloud",
+  "vars",
+  "info_schema",
+  "dispatch",
+  "on-run-start",
+  "on-run-end",
+  "restrict-access",
 ]);
 
 const projectProperties: Record<string, JsonSchema> = {};
@@ -130,43 +175,62 @@ for (const key of PROJECT_CONFIG_KEYS) {
 }
 const projectSchema = objectSchema(projectProperties, { required: ["name"] });
 
-const connectionSchema = objectSchema({
-  type: nonEmptyStringSchema,
-  schema: stringSchema,
-  dataset: stringSchema,
-  threads: { type: "integer", minimum: 0 },
-  name: nonEmptyStringSchema,
-  default: { type: "boolean" }
-}, { required: ["type"], additionalProperties: true });
-const profileSchema = mapSchema(objectSchema({
-  target: stringSchema,
-  outputs: mapSchema({ anyOf: [connectionSchema, arraySchema(connectionSchema)] }),
-  config: objectSchema({
-    partial_parse: { type: "boolean" },
-    printer_width: { type: "integer" },
-    send_anonymous_usage_stats: { type: "boolean" },
-    use_colors: { type: "boolean" },
-    log_path: stringSchema,
-    log_format: { enum: ["default", "text", "json", "otel"] },
-    log_format_file: { enum: ["default", "text", "json"] },
-    log_level: { enum: ["debug", "info", "warn", "error", "none"] },
-    log_level_file: { enum: ["debug", "info", "warn", "error", "none"] }
-  }, { additionalProperties: true })
-}, { required: ["outputs"], additionalProperties: true }));
+const connectionSchema = objectSchema(
+  {
+    type: nonEmptyStringSchema,
+    schema: stringSchema,
+    dataset: stringSchema,
+    threads: { type: "integer", minimum: 0 },
+    name: nonEmptyStringSchema,
+    default: { type: "boolean" },
+  },
+  { required: ["type"], additionalProperties: true },
+);
+const profileSchema = mapSchema(
+  objectSchema(
+    {
+      target: stringSchema,
+      outputs: mapSchema({ anyOf: [connectionSchema, arraySchema(connectionSchema)] }),
+      config: objectSchema(
+        {
+          partial_parse: { type: "boolean" },
+          printer_width: { type: "integer" },
+          send_anonymous_usage_stats: { type: "boolean" },
+          use_colors: { type: "boolean" },
+          log_path: stringSchema,
+          log_format: { enum: ["default", "text", "json", "otel"] },
+          log_format_file: { enum: ["default", "text", "json"] },
+          log_level: { enum: ["debug", "info", "warn", "error", "none"] },
+          log_level_file: { enum: ["debug", "info", "warn", "error", "none"] },
+        },
+        { additionalProperties: true },
+      ),
+    },
+    { required: ["outputs"], additionalProperties: true },
+  ),
+);
 
-const propertyEntrySchema = objectSchema({
-  name: nonEmptyStringSchema,
-  description: stringSchema,
-  columns: arraySchema(objectSchema({
+const propertyEntrySchema = objectSchema(
+  {
     name: nonEmptyStringSchema,
     description: stringSchema,
-    data_type: stringSchema,
-    tests: arraySchema({ anyOf: [stringSchema, openObjectSchema] }),
-    meta: openObjectSchema
-  }, { required: ["name"], additionalProperties: true })),
-  config: openObjectSchema,
-  meta: openObjectSchema
-}, { additionalProperties: true });
+    columns: arraySchema(
+      objectSchema(
+        {
+          name: nonEmptyStringSchema,
+          description: stringSchema,
+          data_type: stringSchema,
+          tests: arraySchema({ anyOf: [stringSchema, openObjectSchema] }),
+          meta: openObjectSchema,
+        },
+        { required: ["name"], additionalProperties: true },
+      ),
+    ),
+    config: openObjectSchema,
+    meta: openObjectSchema,
+  },
+  { additionalProperties: true },
+);
 const propertyProperties: Record<string, JsonSchema> = {};
 for (const key of PROPERTY_YAML_TOP_LEVEL_KEYS) {
   if (key === "version") propertyProperties[key] = { const: 2 };
@@ -182,7 +246,7 @@ function packageSourceSchema(source: (typeof PACKAGE_SOURCE_KEYS)[number]): Json
     subdirectory: nonEmptyStringSchema,
     "warn-unpinned": { type: "boolean" },
     provider: stringSchema,
-    name: nonEmptyStringSchema
+    name: nonEmptyStringSchema,
   };
   if (source === "package") {
     properties.version = { anyOf: [stringSchema, { type: "number" }, stringArraySchema] };
@@ -194,32 +258,41 @@ const packageSpecSchema: JsonSchema = { oneOf: PACKAGE_SOURCE_KEYS.map(packageSo
 const packagesSchema = objectSchema({ packages: arraySchema(packageSpecSchema) }, { required: ["packages"] });
 
 const catalogConfigSchema = mapSchema(openObjectSchema);
-const catalogsSchema = objectSchema({
-  catalogs: arraySchema(objectSchema({
-    name: nonEmptyStringSchema,
-    type: { enum: [...CATALOG_TYPES] },
-    table_format: nonEmptyStringSchema,
-    config: catalogConfigSchema
-  }, { required: ["name", "type", "table_format"], additionalProperties: false }))
-}, { required: ["catalogs"] });
+const catalogsSchema = objectSchema(
+  {
+    catalogs: arraySchema(
+      objectSchema(
+        {
+          name: nonEmptyStringSchema,
+          type: { enum: [...CATALOG_TYPES] },
+          table_format: nonEmptyStringSchema,
+          config: catalogConfigSchema,
+        },
+        { required: ["name", "type", "table_format"], additionalProperties: false },
+      ),
+    ),
+  },
+  { required: ["catalogs"] },
+);
 
-const telemetrySchema = objectSchema({
-  record_type: { enum: ["SpanStart", "SpanEnd", "LogRecord"] },
-  trace_id: nonEmptyStringSchema,
-  span_id: nonEmptyStringSchema,
-  parent_span_id: stringSchema,
-  span_name: stringSchema,
-  start_time_unix_nano: stringSchema,
-  end_time_unix_nano: stringSchema,
-  time_unix_nano: stringSchema,
-  severity_text: stringSchema,
-  event_type: stringSchema,
-  attributes: openObjectSchema
-}, { required: ["record_type", "trace_id", "span_id", "attributes"] });
+const telemetrySchema = objectSchema(
+  {
+    record_type: { enum: ["SpanStart", "SpanEnd", "LogRecord"] },
+    trace_id: nonEmptyStringSchema,
+    span_id: nonEmptyStringSchema,
+    parent_span_id: stringSchema,
+    span_name: stringSchema,
+    start_time_unix_nano: stringSchema,
+    end_time_unix_nano: stringSchema,
+    time_unix_nano: stringSchema,
+    severity_text: stringSchema,
+    event_type: stringSchema,
+    attributes: openObjectSchema,
+  },
+  { required: ["record_type", "trace_id", "span_id", "attributes"] },
+);
 
-export const DBT_MAN_SCHEMA_NAMES = [
-  "selector", "schema", "project", "profile", "dbt_cloud", "packages", "dependencies", "telemetry", "catalogs"
-] as const;
+export const DBT_MAN_SCHEMA_NAMES = ["selector", "schema", "project", "profile", "dbt_cloud", "packages", "dependencies", "telemetry", "catalogs"] as const;
 
 export type DbtManSchemaName = (typeof DBT_MAN_SCHEMA_NAMES)[number];
 
@@ -232,7 +305,7 @@ const SCHEMAS: Record<DbtManSchemaName, JsonSchema> = {
   packages: packagesSchema,
   dependencies: packagesSchema,
   telemetry: telemetrySchema,
-  catalogs: catalogsSchema
+  catalogs: catalogsSchema,
 };
 
 function withJinjaValues(schema: JsonSchema, root = false): JsonSchema {
@@ -240,12 +313,12 @@ function withJinjaValues(schema: JsonSchema, root = false): JsonSchema {
   for (const key of ["properties", "patternProperties", "definitions"] as const) {
     const value = copy[key];
     if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-      copy[key] = Object.fromEntries(Object.entries(value).map(([name, child]) => [
-        name,
-        typeof child === "object" && child !== null && !Array.isArray(child)
-          ? withJinjaValues(child as JsonSchema)
-          : child
-      ]));
+      copy[key] = Object.fromEntries(
+        Object.entries(value).map(([name, child]) => [
+          name,
+          typeof child === "object" && child !== null && !Array.isArray(child) ? withJinjaValues(child as JsonSchema) : child,
+        ]),
+      );
     }
   }
   for (const key of ["items", "additionalProperties"] as const) {
@@ -256,13 +329,15 @@ function withJinjaValues(schema: JsonSchema, root = false): JsonSchema {
   }
   for (const key of ["anyOf", "oneOf", "allOf"] as const) {
     const value = copy[key];
-    if (Array.isArray(value)) copy[key] = value.map((child) =>
-      typeof child === "object" && child !== null && !Array.isArray(child)
-        ? withJinjaValues(child as JsonSchema)
-        : child);
+    if (Array.isArray(value))
+      copy[key] = value.map((child) => (typeof child === "object" && child !== null && !Array.isArray(child) ? withJinjaValues(child as JsonSchema) : child));
   }
-  if (root || copy.type === "string" || Array.isArray(copy.type) && copy.type.includes("string")
-    || Array.isArray(copy.anyOf) && (copy.anyOf as JsonSchema[]).some((child) => child.type === "string")) {
+  if (
+    root ||
+    copy.type === "string" ||
+    (Array.isArray(copy.type) && copy.type.includes("string")) ||
+    (Array.isArray(copy.anyOf) && (copy.anyOf as JsonSchema[]).some((child) => child.type === "string"))
+  ) {
     return copy;
   }
   return { anyOf: [copy, stringSchema] };

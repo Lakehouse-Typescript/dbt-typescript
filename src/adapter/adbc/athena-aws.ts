@@ -1,5 +1,13 @@
 import { AthenaClient, GetWorkGroupCommand } from "@aws-sdk/client-athena";
-import { DeletePartitionCommand, GetPartitionCommand, GetTableCommand, GlueClient, UpdateTableCommand, type Table, type TableInput } from "@aws-sdk/client-glue";
+import {
+  DeletePartitionCommand,
+  GetPartitionCommand,
+  GetTableCommand,
+  GlueClient,
+  UpdateTableCommand,
+  type Table,
+  type TableInput,
+} from "@aws-sdk/client-glue";
 import { LakeFormationClient } from "@aws-sdk/client-lakeformation";
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client, type ListObjectsV2CommandOutput, type PutObjectCommandInput } from "@aws-sdk/client-s3";
 import { fromIni } from "@aws-sdk/credential-providers";
@@ -22,16 +30,56 @@ export interface AthenaGlueRelation {
 }
 
 const allowedSeedUploadArgs = new Set([
-  "ACL", "BucketKeyEnabled", "CacheControl", "ChecksumAlgorithm", "ChecksumCRC32", "ChecksumCRC32C", "ChecksumSHA1", "ChecksumSHA256",
-  "ContentDisposition", "ContentEncoding", "ContentLanguage", "ContentMD5", "ContentType", "ExpectedBucketOwner", "Expires",
-  "GrantFullControl", "GrantRead", "GrantReadACP", "GrantWriteACP", "Metadata", "ObjectLockLegalHoldStatus", "ObjectLockMode",
-  "ObjectLockRetainUntilDate", "RequestPayer", "ServerSideEncryption", "StorageClass", "SSECustomerAlgorithm", "SSECustomerKey",
-  "SSECustomerKeyMD5", "SSEKMSEncryptionContext", "SSEKMSKeyId", "Tagging"
+  "ACL",
+  "BucketKeyEnabled",
+  "CacheControl",
+  "ChecksumAlgorithm",
+  "ChecksumCRC32",
+  "ChecksumCRC32C",
+  "ChecksumSHA1",
+  "ChecksumSHA256",
+  "ContentDisposition",
+  "ContentEncoding",
+  "ContentLanguage",
+  "ContentMD5",
+  "ContentType",
+  "ExpectedBucketOwner",
+  "Expires",
+  "GrantFullControl",
+  "GrantRead",
+  "GrantReadACP",
+  "GrantWriteACP",
+  "Metadata",
+  "ObjectLockLegalHoldStatus",
+  "ObjectLockMode",
+  "ObjectLockRetainUntilDate",
+  "RequestPayer",
+  "ServerSideEncryption",
+  "StorageClass",
+  "SSECustomerAlgorithm",
+  "SSECustomerKey",
+  "SSECustomerKeyMD5",
+  "SSEKMSEncryptionContext",
+  "SSEKMSKeyId",
+  "Tagging",
 ]);
 
 const glueTableInputFields = new Set([
-  "Name", "Description", "Owner", "LastAccessTime", "LastAnalyzedTime", "Retention", "StorageDescriptor", "PartitionKeys",
-  "ViewOriginalText", "ViewExpandedText", "TableType", "Parameters", "TargetTable", "FederatedTable", "ViewDefinition"
+  "Name",
+  "Description",
+  "Owner",
+  "LastAccessTime",
+  "LastAnalyzedTime",
+  "Retention",
+  "StorageDescriptor",
+  "PartitionKeys",
+  "ViewOriginalText",
+  "ViewExpandedText",
+  "TableType",
+  "Parameters",
+  "TargetTable",
+  "FederatedTable",
+  "ViewDefinition",
 ]);
 
 function truncateUtf8(value: string, maxBytes: number): string {
@@ -47,7 +95,11 @@ function truncateUtf8(value: string, maxBytes: number): string {
 }
 
 function glueComment(value: string, maxBytes: number): string {
-  const normalized = value.split("\n").map((line) => line.trim()).filter(Boolean).join(" ");
+  const normalized = value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(" ");
   if (Buffer.byteLength(normalized, "utf8") <= maxBytes) return normalized;
   return `${truncateUtf8(normalized, maxBytes - 3)}...`;
 }
@@ -81,28 +133,34 @@ function syncGlueParameters(parameters: Record<string, string>, values: Record<s
 }
 
 function isMissingEntity(error: unknown): boolean {
-  return typeof error === "object" && error !== null
-    && "name" in error && (error.name === "EntityNotFoundException" || error.name === "ResourceNotFoundException");
+  return (
+    typeof error === "object" && error !== null && "name" in error && (error.name === "EntityNotFoundException" || error.name === "ResourceNotFoundException")
+  );
 }
 
-function awsClientConfig(options: AthenaAwsOptions): { region?: string; credentials?: ReturnType<typeof fromIni> | { accessKeyId: string; secretAccessKey: string; sessionToken?: string } } {
+function awsClientConfig(options: AthenaAwsOptions): {
+  region?: string;
+  credentials?: ReturnType<typeof fromIni> | { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
+} {
   if (options.profileName) {
     return {
       ...(options.region ? { region: options.region } : {}),
-      credentials: fromIni({ profile: options.profileName })
+      credentials: fromIni({ profile: options.profileName }),
     };
   }
   if (options.accessKeyId !== undefined || options.secretAccessKey !== undefined || options.sessionToken !== undefined) {
     if (!options.accessKeyId || !options.secretAccessKey) {
-      throw new DbtError("Athena S3 operations with access_key authentication require aws_access_key_id and aws_secret_access_key", { code: "INVALID_PROFILE" });
+      throw new DbtError("Athena S3 operations with access_key authentication require aws_access_key_id and aws_secret_access_key", {
+        code: "INVALID_PROFILE",
+      });
     }
     return {
       ...(options.region ? { region: options.region } : {}),
       credentials: {
         accessKeyId: options.accessKeyId,
         secretAccessKey: options.secretAccessKey,
-        ...(options.sessionToken ? { sessionToken: options.sessionToken } : {})
-      }
+        ...(options.sessionToken ? { sessionToken: options.sessionToken } : {}),
+      },
     };
   }
   return options.region ? { region: options.region } : {};
@@ -152,7 +210,7 @@ export class AthenaAwsResources {
       tableName: relation.tableName,
       ...(relation.catalogId ? { catalogId: relation.catalogId } : {}),
       config,
-      filePath
+      filePath,
     });
   }
 
@@ -161,14 +219,15 @@ export class AthenaAwsResources {
       client: this.lakeFormation,
       databaseName,
       ...(catalogId ? { catalogId } : {}),
-      tags
+      tags,
     });
   }
 
   async isWorkGroupOutputLocationEnforced(workGroup: string): Promise<boolean> {
     const cached = this.workGroupChecks.get(workGroup);
     if (cached) return cached;
-    const check = this.athena.send(new GetWorkGroupCommand({ WorkGroup: workGroup }))
+    const check = this.athena
+      .send(new GetWorkGroupCommand({ WorkGroup: workGroup }))
       .then((result) => {
         const configuration = result.WorkGroup?.Configuration;
         if (configuration?.EnforceWorkGroupConfiguration !== true) return false;
@@ -185,39 +244,59 @@ export class AthenaAwsResources {
 
   async getTableLocation(relation: AthenaGlueRelation): Promise<string | undefined> {
     try {
-      const result = await this.glue.send(new GetTableCommand({
-        DatabaseName: relation.databaseName,
-        Name: relation.tableName,
-        ...(relation.catalogId ? { CatalogId: relation.catalogId } : {})
-      }));
+      const result = await this.glue.send(
+        new GetTableCommand({
+          DatabaseName: relation.databaseName,
+          Name: relation.tableName,
+          ...(relation.catalogId ? { CatalogId: relation.catalogId } : {}),
+        }),
+      );
       const location = result.Table?.StorageDescriptor?.Location;
       return typeof location === "string" && location.length > 0 ? location : undefined;
     } catch (error) {
       if (isMissingEntity(error)) return undefined;
-      throw new DbtError(`Could not read Athena table location for ${relation.databaseName}.${relation.tableName}`, { code: "ATHENA_GLUE_REQUEST_FAILED", cause: error });
+      throw new DbtError(`Could not read Athena table location for ${relation.databaseName}.${relation.tableName}`, {
+        code: "ATHENA_GLUE_REQUEST_FAILED",
+        cause: error,
+      });
     }
   }
 
-  async persistTableDocs(relation: AthenaGlueRelation, options: {
-    description?: string;
-    columns: Array<{ name: string; quote?: boolean; description?: string; meta?: Record<string, unknown> }>;
-    tableMetadata: Record<string, unknown>;
-  }): Promise<string[]> {
+  async persistTableDocs(
+    relation: AthenaGlueRelation,
+    options: {
+      description?: string;
+      columns: Array<{ name: string; quote?: boolean; description?: string; meta?: Record<string, unknown> }>;
+      tableMetadata: Record<string, unknown>;
+    },
+  ): Promise<string[]> {
     let table: Table | undefined;
     try {
-      table = (await this.glue.send(new GetTableCommand({
-        DatabaseName: relation.databaseName,
-        Name: relation.tableName,
-        ...(relation.catalogId ? { CatalogId: relation.catalogId } : {})
-      }))).Table;
+      table = (
+        await this.glue.send(
+          new GetTableCommand({
+            DatabaseName: relation.databaseName,
+            Name: relation.tableName,
+            ...(relation.catalogId ? { CatalogId: relation.catalogId } : {}),
+          }),
+        )
+      ).Table;
     } catch (error) {
       if (isMissingEntity(error)) {
-        throw new DbtError(`Cannot persist documentation for Athena relation ${relation.databaseName}.${relation.tableName}: the Glue table does not exist`, { code: "PERSIST_DOCS_RELATION_NOT_FOUND", cause: error });
+        throw new DbtError(`Cannot persist documentation for Athena relation ${relation.databaseName}.${relation.tableName}: the Glue table does not exist`, {
+          code: "PERSIST_DOCS_RELATION_NOT_FOUND",
+          cause: error,
+        });
       }
-      throw new DbtError(`Could not read Athena table metadata for ${relation.databaseName}.${relation.tableName}`, { code: "ATHENA_GLUE_REQUEST_FAILED", cause: error });
+      throw new DbtError(`Could not read Athena table metadata for ${relation.databaseName}.${relation.tableName}`, {
+        code: "ATHENA_GLUE_REQUEST_FAILED",
+        cause: error,
+      });
     }
     if (!table) {
-      throw new DbtError(`Cannot persist documentation for Athena relation ${relation.databaseName}.${relation.tableName}: the Glue table does not exist`, { code: "PERSIST_DOCS_RELATION_NOT_FOUND" });
+      throw new DbtError(`Cannot persist documentation for Athena relation ${relation.databaseName}.${relation.tableName}: the Glue table does not exist`, {
+        code: "PERSIST_DOCS_RELATION_NOT_FOUND",
+      });
     }
 
     const tableInput = Object.fromEntries(Object.entries(table).filter(([key]) => glueTableInputFields.has(key))) as unknown as TableInput;
@@ -237,9 +316,11 @@ export class AthenaAwsResources {
     const tableColumns = tableInput.StorageDescriptor?.Columns ?? [];
     const missingColumns: string[] = [];
     for (const definition of options.columns) {
-      const column = tableColumns.find((candidate) => candidate.Name !== undefined && (definition.quote
-        ? candidate.Name === definition.name
-        : candidate.Name.toLowerCase() === definition.name.toLowerCase()));
+      const column = tableColumns.find(
+        (candidate) =>
+          candidate.Name !== undefined &&
+          (definition.quote ? candidate.Name === definition.name : candidate.Name.toLowerCase() === definition.name.toLowerCase()),
+      );
       if (!column) {
         missingColumns.push(definition.name);
         continue;
@@ -258,13 +339,18 @@ export class AthenaAwsResources {
 
     if (changed) {
       try {
-        await this.glue.send(new UpdateTableCommand({
-          DatabaseName: relation.databaseName,
-          TableInput: tableInput,
-          ...(relation.catalogId ? { CatalogId: relation.catalogId } : {})
-        }));
+        await this.glue.send(
+          new UpdateTableCommand({
+            DatabaseName: relation.databaseName,
+            TableInput: tableInput,
+            ...(relation.catalogId ? { CatalogId: relation.catalogId } : {}),
+          }),
+        );
       } catch (error) {
-        throw new DbtError(`Could not persist Athena documentation for ${relation.databaseName}.${relation.tableName}`, { code: "ATHENA_GLUE_REQUEST_FAILED", cause: error });
+        throw new DbtError(`Could not persist Athena documentation for ${relation.databaseName}.${relation.tableName}`, {
+          code: "ATHENA_GLUE_REQUEST_FAILED",
+          cause: error,
+        });
       }
     }
     return missingColumns;
@@ -282,7 +368,7 @@ export class AthenaAwsResources {
       Key: key,
       Body: body,
       ContentType: "text/csv",
-      ...uploadArgs
+      ...uploadArgs,
     } as PutObjectCommandInput;
     try {
       await new Upload({ client: this.s3, params, leavePartsOnError: false }).done();
@@ -294,29 +380,39 @@ export class AthenaAwsResources {
   async deletePartition(relation: AthenaGlueRelation, values: string[]): Promise<void> {
     let location: string | undefined;
     try {
-      const partition = await this.glue.send(new GetPartitionCommand({
-        DatabaseName: relation.databaseName,
-        TableName: relation.tableName,
-        PartitionValues: values,
-        ...(relation.catalogId ? { CatalogId: relation.catalogId } : {})
-      }));
+      const partition = await this.glue.send(
+        new GetPartitionCommand({
+          DatabaseName: relation.databaseName,
+          TableName: relation.tableName,
+          PartitionValues: values,
+          ...(relation.catalogId ? { CatalogId: relation.catalogId } : {}),
+        }),
+      );
       const candidate = partition.Partition?.StorageDescriptor?.Location;
       if (typeof candidate === "string" && candidate.length > 0) location = candidate;
     } catch (error) {
       if (isMissingEntity(error)) return;
-      throw new DbtError(`Could not read Athena partition ${JSON.stringify(values)} for ${relation.databaseName}.${relation.tableName}`, { code: "ATHENA_GLUE_REQUEST_FAILED", cause: error });
+      throw new DbtError(`Could not read Athena partition ${JSON.stringify(values)} for ${relation.databaseName}.${relation.tableName}`, {
+        code: "ATHENA_GLUE_REQUEST_FAILED",
+        cause: error,
+      });
     }
     if (location) await this.deleteS3Prefix(location);
     try {
-      await this.glue.send(new DeletePartitionCommand({
-        DatabaseName: relation.databaseName,
-        TableName: relation.tableName,
-        PartitionValues: values,
-        ...(relation.catalogId ? { CatalogId: relation.catalogId } : {})
-      }));
+      await this.glue.send(
+        new DeletePartitionCommand({
+          DatabaseName: relation.databaseName,
+          TableName: relation.tableName,
+          PartitionValues: values,
+          ...(relation.catalogId ? { CatalogId: relation.catalogId } : {}),
+        }),
+      );
     } catch (error) {
       if (isMissingEntity(error)) return;
-      throw new DbtError(`Could not remove Athena partition ${JSON.stringify(values)} from ${relation.databaseName}.${relation.tableName}`, { code: "ATHENA_GLUE_REQUEST_FAILED", cause: error });
+      throw new DbtError(`Could not remove Athena partition ${JSON.stringify(values)} from ${relation.databaseName}.${relation.tableName}`, {
+        code: "ATHENA_GLUE_REQUEST_FAILED",
+        cause: error,
+      });
     }
   }
 
@@ -326,25 +422,31 @@ export class AthenaAwsResources {
     do {
       let page: ListObjectsV2CommandOutput;
       try {
-        page = await this.s3.send(new ListObjectsV2Command({
-          Bucket: bucket,
-          Prefix: prefix,
-          ...(continuationToken ? { ContinuationToken: continuationToken } : {})
-        }));
+        page = await this.s3.send(
+          new ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: prefix,
+            ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+          }),
+        );
       } catch (error) {
         throw new DbtError(`Could not list Athena table data at ${location}`, { code: "ATHENA_S3_REQUEST_FAILED", cause: error });
       }
-      const keys = (page.Contents ?? []).flatMap((object) => object.Key ? [{ Key: object.Key }] : []);
+      const keys = (page.Contents ?? []).flatMap((object) => (object.Key ? [{ Key: object.Key }] : []));
       for (let start = 0; start < keys.length; start += 1000) {
         try {
-          const result = await this.s3.send(new DeleteObjectsCommand({
-            Bucket: bucket,
-            Delete: { Objects: keys.slice(start, start + 1000), Quiet: true }
-          }));
+          const result = await this.s3.send(
+            new DeleteObjectsCommand({
+              Bucket: bucket,
+              Delete: { Objects: keys.slice(start, start + 1000), Quiet: true },
+            }),
+          );
           const failures = result.Errors ?? [];
           if (failures.length > 0) {
             const first = failures[0];
-            throw new DbtError(`Could not delete Athena S3 object ${JSON.stringify(first?.Key)}: ${first?.Code ?? "unknown error"}`, { code: "ATHENA_S3_DELETE_FAILED" });
+            throw new DbtError(`Could not delete Athena S3 object ${JSON.stringify(first?.Key)}: ${first?.Code ?? "unknown error"}`, {
+              code: "ATHENA_S3_DELETE_FAILED",
+            });
           }
         } catch (error) {
           if (error instanceof DbtError) throw error;

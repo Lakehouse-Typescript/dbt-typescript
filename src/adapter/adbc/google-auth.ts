@@ -19,7 +19,7 @@ const TOKEN_EXPIRY_SKEW_MS = 30_000;
 const TOKEN_CACHE_LOCK_STALE_MS = 120_000;
 
 function mapping(value: unknown): Mapping {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Mapping : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Mapping) : {};
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -45,13 +45,15 @@ async function serviceAccountToken(credentials: Mapping): Promise<AccessToken | 
   const tokenUri = stringValue(credentials.token_uri) ?? "https://oauth2.googleapis.com/token";
   const now = Math.floor(Date.now() / 1000);
   const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claims = base64Url(JSON.stringify({
-    iss: clientEmail,
-    scope: "https://www.googleapis.com/auth/cloud-platform",
-    aud: tokenUri,
-    iat: now,
-    exp: now + 3600
-  }));
+  const claims = base64Url(
+    JSON.stringify({
+      iss: clientEmail,
+      scope: "https://www.googleapis.com/auth/cloud-platform",
+      aud: tokenUri,
+      iat: now,
+      exp: now + 3600,
+    }),
+  );
   const unsigned = `${header}.${claims}`;
   const signature = createSign("RSA-SHA256").update(unsigned).sign(privateKey).toString("base64url");
   const response = await fetch(tokenUri, {
@@ -59,8 +61,8 @@ async function serviceAccountToken(credentials: Mapping): Promise<AccessToken | 
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion: `${unsigned}.${signature}`
-    })
+      assertion: `${unsigned}.${signature}`,
+    }),
   });
   const body = await response.text();
   let result: Mapping = {};
@@ -70,7 +72,8 @@ async function serviceAccountToken(credentials: Mapping): Promise<AccessToken | 
     result = {};
   }
   const accessToken = stringValue(result.access_token);
-  if (!response.ok || !accessToken) throw new DbtError(`Google service-account token request failed with HTTP ${response.status}: ${body.slice(0, 1000)}`, { code: "GOOGLE_AUTH_FAILED" });
+  if (!response.ok || !accessToken)
+    throw new DbtError(`Google service-account token request failed with HTTP ${response.status}: ${body.slice(0, 1000)}`, { code: "GOOGLE_AUTH_FAILED" });
   return { accessToken, expiresIn: typeof result.expires_in === "number" ? result.expires_in : 3600 };
 }
 
@@ -83,7 +86,7 @@ async function authorizedUserToken(credentials: Mapping): Promise<AccessToken | 
   const response = await fetch(tokenUri, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId, client_secret: clientSecret })
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId, client_secret: clientSecret }),
   });
   const body = await response.text();
   let result: Mapping = {};
@@ -93,7 +96,8 @@ async function authorizedUserToken(credentials: Mapping): Promise<AccessToken | 
     result = {};
   }
   const accessToken = stringValue(result.access_token);
-  if (!response.ok || !accessToken) throw new DbtError(`Google OAuth token refresh failed with HTTP ${response.status}: ${body.slice(0, 1000)}`, { code: "GOOGLE_AUTH_FAILED" });
+  if (!response.ok || !accessToken)
+    throw new DbtError(`Google OAuth token refresh failed with HTTP ${response.status}: ${body.slice(0, 1000)}`, { code: "GOOGLE_AUTH_FAILED" });
   return { accessToken, expiresIn: typeof result.expires_in === "number" ? result.expires_in : 3600 };
 }
 
@@ -117,8 +121,7 @@ async function profileCredentials(profile: DbtProfile): Promise<Mapping[]> {
   if (configuredKeyfile) {
     const expandedKeyfile = configuredKeyfile.startsWith("~/") ? path.join(os.homedir(), configuredKeyfile.slice(2)) : configuredKeyfile;
     credentials.push(await parseCredentialFile(path.resolve(expandedKeyfile)));
-  }
-  else if (applicationCredentials) credentials.push(await parseCredentialFile(applicationCredentials));
+  } else if (applicationCredentials) credentials.push(await parseCredentialFile(applicationCredentials));
 
   const cloudSdkConfig = process.env.CLOUDSDK_CONFIG;
   const adcFile = path.join(cloudSdkConfig ?? path.join(os.homedir(), ".config", "gcloud"), "application_default_credentials.json");
@@ -143,11 +146,12 @@ function credentialCacheKey(credentials: Mapping): string | undefined {
   const refreshToken = stringValue(credentials.refresh_token);
   const clientId = stringValue(credentials.client_id);
   const clientSecret = stringValue(credentials.client_secret);
-  const identity = clientEmail && privateKey
-    ? { type: "service-account", clientEmail, privateKey, tokenUri }
-    : refreshToken && clientId && clientSecret
-      ? { type: "authorized-user", refreshToken, clientId, clientSecret, tokenUri }
-      : undefined;
+  const identity =
+    clientEmail && privateKey
+      ? { type: "service-account", clientEmail, privateKey, tokenUri }
+      : refreshToken && clientId && clientSecret
+        ? { type: "authorized-user", refreshToken, clientId, clientSecret, tokenUri }
+        : undefined;
   return identity ? createHash("sha256").update(JSON.stringify(identity)).digest("hex") : undefined;
 }
 
@@ -261,10 +265,7 @@ function accessTokenFromCache(token: CachedAccessToken): AccessToken {
   return { accessToken: token.accessToken, expiresIn: Math.max(0, Math.floor((token.expiresAt - Date.now()) / 1000)) };
 }
 
-async function diskCachedAccessToken(
-  cacheKey: string,
-  loadToken: () => Promise<AccessToken | undefined>
-): Promise<AccessToken | undefined> {
+async function diskCachedAccessToken(cacheKey: string, loadToken: () => Promise<AccessToken | undefined>): Promise<AccessToken | undefined> {
   const paths = tokenCachePaths(cacheKey);
   try {
     await ensurePrivateCacheDirectory(paths.directory);
@@ -301,19 +302,13 @@ async function diskCachedAccessToken(
   }
 }
 
-async function cachedAccessToken(
-  cacheKey: string,
-  loadToken: () => Promise<AccessToken | undefined>,
-  persist = true
-): Promise<AccessToken | undefined> {
+async function cachedAccessToken(cacheKey: string, loadToken: () => Promise<AccessToken | undefined>, persist = true): Promise<AccessToken | undefined> {
   const cached = accessTokenCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now() + TOKEN_EXPIRY_SKEW_MS) return accessTokenFromCache(cached);
   const pending = pendingAccessTokens.get(cacheKey);
   if (pending) return pending;
 
-  const request = persist
-    ? diskCachedAccessToken(cacheKey, loadToken)
-    : loadToken().then((token) => rememberAccessToken(cacheKey, token));
+  const request = persist ? diskCachedAccessToken(cacheKey, loadToken) : loadToken().then((token) => rememberAccessToken(cacheKey, token));
   pendingAccessTokens.set(cacheKey, request);
   try {
     return await request;
@@ -337,36 +332,41 @@ export async function googleCloudAccessToken(profile: DbtProfile): Promise<strin
   const credentials = await profileCredentials(profile);
   for (const candidate of credentials) {
     const cacheKey = credentialCacheKey(candidate);
-    const loadToken = async (): Promise<AccessToken | undefined> => await serviceAccountToken(candidate) ?? await authorizedUserToken(candidate);
+    const loadToken = async (): Promise<AccessToken | undefined> => (await serviceAccountToken(candidate)) ?? (await authorizedUserToken(candidate));
     const token = cacheKey ? await cachedAccessToken(cacheKey, loadToken) : await loadToken();
     if (token) {
       return cacheProfileToken(profile, token.accessToken, token.expiresIn);
     }
   }
 
-  const metadataToken = await cachedAccessToken(`google-metadata:${os.hostname()}`, async () => {
-    try {
-    const response = await fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", {
-      headers: { "Metadata-Flavor": "Google" },
-      signal: AbortSignal.timeout(1500)
-    });
-    const body = await response.text();
-    let result: Mapping = {};
-    try {
-      result = mapping(JSON.parse(body));
-    } catch {
-      result = {};
-    }
-    const token = stringValue(result.access_token);
-      return response.ok && token
-        ? { accessToken: token, expiresIn: typeof result.expires_in === "number" ? result.expires_in : 300 }
-        : undefined;
-    } catch {
-      return undefined;
-    }
-  }, false);
+  const metadataToken = await cachedAccessToken(
+    `google-metadata:${os.hostname()}`,
+    async () => {
+      try {
+        const response = await fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", {
+          headers: { "Metadata-Flavor": "Google" },
+          signal: AbortSignal.timeout(1500),
+        });
+        const body = await response.text();
+        let result: Mapping = {};
+        try {
+          result = mapping(JSON.parse(body));
+        } catch {
+          result = {};
+        }
+        const token = stringValue(result.access_token);
+        return response.ok && token ? { accessToken: token, expiresIn: typeof result.expires_in === "number" ? result.expires_in : 300 } : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    false,
+  );
   if (metadataToken) return cacheProfileToken(profile, metadataToken.accessToken, metadataToken.expiresIn);
-  throw new DbtError("BigQuery operations require a Google access token, service-account credentials, OAuth refresh credentials, or Google Cloud metadata credentials", { code: "GOOGLE_AUTH_FAILED" });
+  throw new DbtError(
+    "BigQuery operations require a Google access token, service-account credentials, OAuth refresh credentials, or Google Cloud metadata credentials",
+    { code: "GOOGLE_AUTH_FAILED" },
+  );
 }
 
 export async function googleCloudNotebookIdentity(profile: DbtProfile): Promise<{ serviceAccount?: string; executionUser?: string }> {
@@ -392,7 +392,7 @@ export async function googleCloudNotebookIdentity(profile: DbtProfile): Promise<
     try {
       const response = await fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email", {
         headers: { "Metadata-Flavor": "Google" },
-        signal: AbortSignal.timeout(1500)
+        signal: AbortSignal.timeout(1500),
       });
       const email = response.ok ? (await response.text()).trim() : "";
       if (email.includes("@")) return { serviceAccount: email };
@@ -403,7 +403,7 @@ export async function googleCloudNotebookIdentity(profile: DbtProfile): Promise<
 
   const token = await googleCloudAccessToken(profile);
   const response = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
-    headers: { authorization: `Bearer ${token}` }
+    headers: { authorization: `Bearer ${token}` },
   });
   const responseText = await response.text();
   let result: Mapping = {};
@@ -414,7 +414,9 @@ export async function googleCloudNotebookIdentity(profile: DbtProfile): Promise<
   }
   const email = stringValue(result.email);
   if (!response.ok || !email) {
-    throw new DbtError(`Could not determine the Google identity for a BigQuery DataFrames notebook: HTTP ${response.status}: ${responseText.slice(0, 1000)}`, { code: "GOOGLE_AUTH_FAILED" });
+    throw new DbtError(`Could not determine the Google identity for a BigQuery DataFrames notebook: HTTP ${response.status}: ${responseText.slice(0, 1000)}`, {
+      code: "GOOGLE_AUTH_FAILED",
+    });
   }
   return { executionUser: email };
 }

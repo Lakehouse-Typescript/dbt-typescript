@@ -114,7 +114,7 @@ interface ClientValidationRpc extends grpc.Client {
     request: { dbt_run_cache_version: string },
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
-    callback: (error: grpc.ServiceError | null, response: ValidateClientVersionReply) => void
+    callback: (error: grpc.ServiceError | null, response: ValidateClientVersionReply) => void,
   ): grpc.ClientUnaryCall;
 }
 
@@ -129,7 +129,7 @@ interface ExecutionRpc extends grpc.Client {
     },
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
-    callback: (error: grpc.ServiceError | null, response: ResolveDeferredRelationsReply) => void
+    callback: (error: grpc.ServiceError | null, response: ResolveDeferredRelationsReply) => void,
   ): grpc.ClientUnaryCall;
   confirmExecution(
     request: {
@@ -143,13 +143,13 @@ interface ExecutionRpc extends grpc.Client {
     },
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
-    callback: (error: grpc.ServiceError | null, response: { success: boolean; execution_id: string }) => void
+    callback: (error: grpc.ServiceError | null, response: { success: boolean; execution_id: string }) => void,
   ): grpc.ClientUnaryCall;
   recordExecutions(
     request: { records: Array<Record<string, unknown>> },
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
-    callback: (error: grpc.ServiceError | null, response: { records_stored: number }) => void
+    callback: (error: grpc.ServiceError | null, response: { records_stored: number }) => void,
   ): grpc.ClientUnaryCall;
 }
 
@@ -163,7 +163,7 @@ interface SelectorRpc extends grpc.Client {
     },
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
-    callback: (error: grpc.ServiceError | null, response: GetStateSelectionReply) => void
+    callback: (error: grpc.ServiceError | null, response: GetStateSelectionReply) => void,
   ): grpc.ClientUnaryCall;
 }
 
@@ -172,13 +172,13 @@ interface SqlRpc extends grpc.Client {
     request: SubmitEnrichedSQLRequest,
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
-    callback: (error: grpc.ServiceError | null, response: SubmitSQLResponse) => void
+    callback: (error: grpc.ServiceError | null, response: SubmitSQLResponse) => void,
   ): grpc.ClientUnaryCall;
   submitValues(
     request: SubmitValuesRequest,
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
-    callback: (error: grpc.ServiceError | null, response: SubmitSQLResponse) => void
+    callback: (error: grpc.ServiceError | null, response: SubmitSQLResponse) => void,
   ): grpc.ClientUnaryCall;
 }
 
@@ -187,32 +187,22 @@ interface CloneRpc extends grpc.Client {
     request: Record<string, unknown>,
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
-    callback: (error: grpc.ServiceError | null, response: Record<string, unknown>) => void
+    callback: (error: grpc.ServiceError | null, response: Record<string, unknown>) => void,
   ): grpc.ClientUnaryCall;
 }
 
-type ClientConstructor = new (
-  address: string,
-  credentials: grpc.ChannelCredentials,
-  options?: grpc.ChannelOptions
-) => grpc.Client;
+type ClientConstructor = new (address: string, credentials: grpc.ChannelCredentials, options?: grpc.ChannelOptions) => grpc.Client;
 
 function createRpcService<T extends grpc.Client>(address: string, secure: boolean, protoFile: string, serviceName: string): T {
   const stateProtoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "state-proto");
-  const protoPath = path.join(
-    stateProtoRoot,
-    "query_cache_protobuf",
-    "query_cache",
-    "services",
-    protoFile
-  );
+  const protoPath = path.join(stateProtoRoot, "query_cache_protobuf", "query_cache", "services", protoFile);
   const definition = protoLoader.loadSync(protoPath, {
     includeDirs: [stateProtoRoot],
     keepCase: true,
     longs: String,
     enums: String,
     defaults: true,
-    oneofs: true
+    oneofs: true,
   });
   const packageObject = grpc.loadPackageDefinition(definition) as unknown as {
     com: { fivetran: { query_cache: Record<string, ClientConstructor> } };
@@ -249,11 +239,8 @@ export class StateServiceClient {
   async submitEnrichedSQL(request: SubmitEnrichedSQLRequest): Promise<SubmitSQLResponse> {
     const metadata = await this.requestMetadata();
     return new Promise((resolve, reject) => {
-      this.sqlClient.submitEnrichedSQL(
-        request,
-        metadata,
-        { deadline: new Date(Date.now() + this.options.timeoutMs) },
-        (error, response) => error ? reject(this.rpcError("SQL submission", error)) : resolve(response)
+      this.sqlClient.submitEnrichedSQL(request, metadata, { deadline: new Date(Date.now() + this.options.timeoutMs) }, (error, response) =>
+        error ? reject(this.rpcError("SQL submission", error)) : resolve(response),
       );
     });
   }
@@ -261,11 +248,8 @@ export class StateServiceClient {
   async submitValues(request: SubmitValuesRequest): Promise<SubmitSQLResponse> {
     const metadata = await this.requestMetadata();
     return new Promise((resolve, reject) => {
-      this.sqlClient.submitValues(
-        request,
-        metadata,
-        { deadline: new Date(Date.now() + this.options.timeoutMs) },
-        (error, response) => error ? reject(this.rpcError("seed submission", error)) : resolve(response)
+      this.sqlClient.submitValues(request, metadata, { deadline: new Date(Date.now() + this.options.timeoutMs) }, (error, response) =>
+        error ? reject(this.rpcError("seed submission", error)) : resolve(response),
       );
     });
   }
@@ -281,11 +265,8 @@ export class StateServiceClient {
   }): Promise<{ success: boolean; execution_id: string }> {
     const metadata = await this.requestMetadata();
     return new Promise((resolve, reject) => {
-      this.executionClient.confirmExecution(
-        request,
-        metadata,
-        { deadline: new Date(Date.now() + this.options.timeoutMs) },
-        (error, response) => error ? reject(this.rpcError("execution confirmation", error)) : resolve(response)
+      this.executionClient.confirmExecution(request, metadata, { deadline: new Date(Date.now() + this.options.timeoutMs) }, (error, response) =>
+        error ? reject(this.rpcError("execution confirmation", error)) : resolve(response),
       );
     });
   }
@@ -293,11 +274,8 @@ export class StateServiceClient {
   async recordExecutions(request: { records: Array<Record<string, unknown>> }): Promise<{ records_stored: number }> {
     const metadata = await this.requestMetadata();
     return new Promise((resolve, reject) => {
-      this.executionClient.recordExecutions(
-        request,
-        metadata,
-        { deadline: new Date(Date.now() + this.options.timeoutMs) },
-        (error, response) => error ? reject(this.rpcError("execution recording", error)) : resolve(response)
+      this.executionClient.recordExecutions(request, metadata, { deadline: new Date(Date.now() + this.options.timeoutMs) }, (error, response) =>
+        error ? reject(this.rpcError("execution recording", error)) : resolve(response),
       );
     });
   }
@@ -305,11 +283,8 @@ export class StateServiceClient {
   async registerClone(request: Record<string, unknown>): Promise<Record<string, unknown>> {
     const metadata = await this.requestMetadata();
     return new Promise((resolve, reject) => {
-      this.cloneClient.registerClone(
-        request,
-        metadata,
-        { deadline: new Date(Date.now() + this.options.timeoutMs) },
-        (error, response) => error ? reject(this.rpcError("clone registration", error)) : resolve(response)
+      this.cloneClient.registerClone(request, metadata, { deadline: new Date(Date.now() + this.options.timeoutMs) }, (error, response) =>
+        error ? reject(this.rpcError("clone registration", error)) : resolve(response),
       );
     });
   }
@@ -330,22 +305,25 @@ export class StateServiceClient {
             target: request.target,
             selector_criteria: request.selectorCriteria,
             project_id: request.projectId,
-            nodes: request.nodes.slice(offset, offset + batchSize)
+            nodes: request.nodes.slice(offset, offset + batchSize),
           },
           metadata,
           { deadline: new Date(Date.now() + this.options.timeoutMs) },
           (error, result) => {
             if (error) {
-              reject(new DbtError(`dbt State selector lookup failed: ${error.details || error.message}`, {
-                code: error.code === grpc.status.UNAUTHENTICATED || error.code === grpc.status.PERMISSION_DENIED
-                  ? "STATE_SERVICE_AUTH_REJECTED"
-                  : "STATE_SERVICE_RPC_FAILED",
-                cause: error
-              }));
+              reject(
+                new DbtError(`dbt State selector lookup failed: ${error.details || error.message}`, {
+                  code:
+                    error.code === grpc.status.UNAUTHENTICATED || error.code === grpc.status.PERMISSION_DENIED
+                      ? "STATE_SERVICE_AUTH_REJECTED"
+                      : "STATE_SERVICE_RPC_FAILED",
+                  cause: error,
+                }),
+              );
               return;
             }
             resolve(result);
-          }
+          },
         );
       });
       for (const uniqueId of response.node_unique_ids ?? []) {
@@ -371,22 +349,25 @@ export class StateServiceClient {
           target_name: request.targetName,
           project_name: request.projectName,
           ...(request.projectId === undefined ? {} : { project_id: request.projectId }),
-          node_unique_ids: [...request.nodeUniqueIds]
+          node_unique_ids: [...request.nodeUniqueIds],
         },
         metadata,
         { deadline: new Date(Date.now() + this.options.timeoutMs) },
         (error, response) => {
           if (error) {
-            reject(new DbtError(`dbt State deferred relation lookup failed: ${error.details || error.message}`, {
-              code: error.code === grpc.status.UNAUTHENTICATED || error.code === grpc.status.PERMISSION_DENIED
-                ? "STATE_SERVICE_AUTH_REJECTED"
-                : "STATE_SERVICE_RPC_FAILED",
-              cause: error
-            }));
+            reject(
+              new DbtError(`dbt State deferred relation lookup failed: ${error.details || error.message}`, {
+                code:
+                  error.code === grpc.status.UNAUTHENTICATED || error.code === grpc.status.PERMISSION_DENIED
+                    ? "STATE_SERVICE_AUTH_REJECTED"
+                    : "STATE_SERVICE_RPC_FAILED",
+                cause: error,
+              }),
+            );
             return;
           }
           resolve(new Map(Object.entries(response.fqn_by_unique_id ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string")));
-        }
+        },
       );
     });
   }
@@ -400,26 +381,28 @@ export class StateServiceClient {
         { deadline: new Date(Date.now() + this.options.timeoutMs) },
         (error, response) => {
           if (error) {
-            reject(new DbtError(`dbt State version validation failed: ${error.details || error.message}`, {
-              code: error.code === grpc.status.UNAUTHENTICATED || error.code === grpc.status.PERMISSION_DENIED
-                ? "STATE_SERVICE_AUTH_REJECTED"
-                : "STATE_SERVICE_RPC_FAILED",
-              cause: error
-            }));
+            reject(
+              new DbtError(`dbt State version validation failed: ${error.details || error.message}`, {
+                code:
+                  error.code === grpc.status.UNAUTHENTICATED || error.code === grpc.status.PERMISSION_DENIED
+                    ? "STATE_SERVICE_AUTH_REJECTED"
+                    : "STATE_SERVICE_RPC_FAILED",
+                cause: error,
+              }),
+            );
             return;
           }
           resolve({ supported: response.is_supported, warnings: response.warnings });
-        }
+        },
       );
     });
   }
 
   private rpcError(operation: string, error: grpc.ServiceError): DbtError {
     return new DbtError(`dbt State ${operation} failed: ${error.details || error.message}`, {
-      code: error.code === grpc.status.UNAUTHENTICATED || error.code === grpc.status.PERMISSION_DENIED
-        ? "STATE_SERVICE_AUTH_REJECTED"
-        : "STATE_SERVICE_RPC_FAILED",
-      cause: error
+      code:
+        error.code === grpc.status.UNAUTHENTICATED || error.code === grpc.status.PERMISSION_DENIED ? "STATE_SERVICE_AUTH_REJECTED" : "STATE_SERVICE_RPC_FAILED",
+      cause: error,
     });
   }
 

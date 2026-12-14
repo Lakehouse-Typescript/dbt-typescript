@@ -54,9 +54,7 @@ interface ParsedScope {
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -141,14 +139,12 @@ function tokenFromResponse(response: TokenResponse, platformAccountId?: string):
     scope,
     ...(expiresAt === undefined ? {} : { expiresAt }),
     ...(typeof response.refresh_token === "string" ? { refreshToken: response.refresh_token } : {}),
-    ...(platformAccountId === undefined ? {} : { platformAccountId })
+    ...(platformAccountId === undefined ? {} : { platformAccountId }),
   };
 }
 
 function stateStorePath(stateHome?: string): string {
-  return stateHome
-    ? path.join(stateHome, "state_auth.json")
-    : path.join(os.homedir(), ".dbt", "state_auth.json");
+  return stateHome ? path.join(stateHome, "state_auth.json") : path.join(os.homedir(), ".dbt", "state_auth.json");
 }
 
 async function readStateToken(filePath: string): Promise<StateToken | undefined> {
@@ -168,7 +164,7 @@ async function readStateToken(filePath: string): Promise<StateToken | undefined>
       scope: stored.scope,
       ...(expiresAt === undefined ? {} : { expiresAt }),
       ...(typeof stored.refresh_token === "string" ? { refreshToken: stored.refresh_token } : {}),
-      ...(typeof stored.platform_account_id === "string" ? { platformAccountId: stored.platform_account_id } : {})
+      ...(typeof stored.platform_account_id === "string" ? { platformAccountId: stored.platform_account_id } : {}),
     };
   } catch {
     await unlink(filePath).catch(() => undefined);
@@ -184,7 +180,7 @@ async function writeStateToken(filePath: string, token: StateToken): Promise<voi
     id_token: token.idToken,
     ...(token.expiresAt === undefined ? {} : { expires_at: token.expiresAt / 1000 }),
     ...(token.refreshToken === undefined ? {} : { refresh_token: token.refreshToken }),
-    ...(token.platformAccountId === undefined ? {} : { platform_account_id: token.platformAccountId })
+    ...(token.platformAccountId === undefined ? {} : { platform_account_id: token.platformAccountId }),
   };
   await writeFile(filePath, JSON.stringify(stored), { mode: 0o600 });
   await chmod(filePath, 0o600);
@@ -201,7 +197,7 @@ async function postForm(url: string, fields: Record<string, string>, basicAuth?:
         method: "POST",
         headers,
         body: new URLSearchParams(fields),
-        signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS)
+        signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
       });
     } catch (error) {
       lastError = error;
@@ -287,7 +283,7 @@ async function platformCredentialFromSession(config: StateServiceConfig, environ
       const refreshed = await postForm(tokenUrl, {
         grant_type: "refresh_token",
         refresh_token: refreshToken,
-        client_id: clientId
+        client_id: clientId,
       });
       const accessToken = stringValue(refreshed.access_token);
       if (!accessToken) continue;
@@ -301,9 +297,9 @@ async function platformCredentialFromSession(config: StateServiceConfig, environ
         refresh_token: stringValue(refreshed.refresh_token) ?? refreshToken,
         id_token: stringValue(refreshed.id_token) ?? item.session.id_token,
         scopes: stringValue(refreshed.scope)?.split(/\s+/).filter(Boolean) ?? item.session.scopes,
-        expires_at: Math.floor(Date.now() / 1000 + expiresIn)
+        expires_at: Math.floor(Date.now() / 1000 + expiresIn),
       };
-      const refreshedSessions = sessions.map((session) => session === item.session ? updatedSession : session);
+      const refreshedSessions = sessions.map((session) => (session === item.session ? updatedSession : session));
       await writeFile(filePath, JSON.stringify({ version: 1, sessions: refreshedSessions }), { mode: 0o600 });
       await chmod(filePath, 0o600);
       return { token: accessToken, accountHost: item.accountHost, accountId: item.accountId };
@@ -328,19 +324,18 @@ async function platformCredentialFromCloudYaml(config: StateServiceConfig, envir
     throw authError(`Could not parse dbt Cloud configuration at ${filePath}`, error);
   }
   const context = record(cloud?.context) ?? {};
-  const projectId = nonEmptyEnvironment(environment, "DBT_CLOUD_PROJECT_ID")
-    ?? config.platformProjectId
-    ?? stringValue(context["active-project"]);
-  const requestedHost = nonEmptyEnvironment(environment, "DBT_CLOUD_ACCOUNT_HOST")
-    ?? config.platformAccountHost
-    ?? stringValue(context["active-host"]);
-  const projects = Array.isArray(cloud?.projects) ? cloud.projects.flatMap((value) => {
-    const entry = record(value);
-    return entry ? [entry] : [];
-  }) : [];
+  const projectId = nonEmptyEnvironment(environment, "DBT_CLOUD_PROJECT_ID") ?? config.platformProjectId ?? stringValue(context["active-project"]);
+  const requestedHost = nonEmptyEnvironment(environment, "DBT_CLOUD_ACCOUNT_HOST") ?? config.platformAccountHost ?? stringValue(context["active-host"]);
+  const projects = Array.isArray(cloud?.projects)
+    ? cloud.projects.flatMap((value) => {
+        const entry = record(value);
+        return entry ? [entry] : [];
+      })
+    : [];
   const candidates = projects.filter((entry) => stringValue(entry["project-id"]) === projectId);
-  const selected = candidates.find((entry) => stringValue(entry["account-host"]) === requestedHost)
-    ?? (requestedHost === undefined && candidates.length === 1 ? candidates[0] : undefined);
+  const selected =
+    candidates.find((entry) => stringValue(entry["account-host"]) === requestedHost) ??
+    (requestedHost === undefined && candidates.length === 1 ? candidates[0] : undefined);
   if (!selected) return undefined;
   const token = stringValue(selected["token-value"]);
   const accountId = stringValue(selected["account-id"]);
@@ -350,9 +345,11 @@ async function platformCredentialFromCloudYaml(config: StateServiceConfig, envir
 }
 
 async function resolvePlatformCredential(config: StateServiceConfig, environment: NodeJS.ProcessEnv): Promise<PlatformCredential | undefined> {
-  return platformCredentialFromEnvironment(environment)
-    ?? await platformCredentialFromSession(config, environment)
-    ?? await platformCredentialFromCloudYaml(config, environment);
+  return (
+    platformCredentialFromEnvironment(environment) ??
+    (await platformCredentialFromSession(config, environment)) ??
+    (await platformCredentialFromCloudYaml(config, environment))
+  );
 }
 
 function escapeHtml(value: string): string {
@@ -360,9 +357,7 @@ function escapeHtml(value: string): string {
 }
 
 function openBrowser(url: string): void {
-  const command = process.platform === "darwin" ? "open"
-    : process.platform === "win32" ? "rundll32.exe"
-    : "xdg-open";
+  const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.once("error", () => {
@@ -399,7 +394,10 @@ async function browserLogin(config: StateServiceConfig): Promise<TokenResponse> 
 
   try {
     const code = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new DbtError("dbt State authentication timed out after 300 seconds", { code: "STATE_AUTH_TIMEOUT" })), INTERACTIVE_TIMEOUT_MS);
+      const timer = setTimeout(
+        () => reject(new DbtError("dbt State authentication timed out after 300 seconds", { code: "STATE_AUTH_TIMEOUT" })),
+        INTERACTIVE_TIMEOUT_MS,
+      );
       server.once("request", (request, response) => {
         const target = new URL(request.url ?? "/", redirectUri);
         const oauthError = target.searchParams.get("error");
@@ -428,13 +426,13 @@ async function browserLogin(config: StateServiceConfig): Promise<TokenResponse> 
       });
       openBrowser(authUrl.toString());
     });
-    return await postForm(config.tokenUrl, {
+    return (await postForm(config.tokenUrl, {
       grant_type: "authorization_code",
       code,
       redirect_uri: redirectUri,
       client_id: config.clientId,
-      code_verifier: verifier
-    }) as TokenResponse;
+      code_verifier: verifier,
+    })) as TokenResponse;
   } finally {
     server.close();
   }
@@ -446,7 +444,10 @@ export class StateTokenProvider {
   private diskLoaded = false;
   private readonly filePath: string;
 
-  constructor(private readonly config: StateServiceConfig, private readonly environment: NodeJS.ProcessEnv = process.env) {
+  constructor(
+    private readonly config: StateServiceConfig,
+    private readonly environment: NodeJS.ProcessEnv = process.env,
+  ) {
     this.filePath = stateStorePath(config.stateHome);
   }
 
@@ -473,25 +474,28 @@ export class StateTokenProvider {
       this.diskLoaded = true;
       const stored = await readStateToken(this.filePath);
       if (stored) {
-        const accountChanged = this.config.platformAccountId !== undefined
-          && stored.platformAccountId !== undefined
-          && this.config.platformAccountId !== stored.platformAccountId;
+        const accountChanged =
+          this.config.platformAccountId !== undefined && stored.platformAccountId !== undefined && this.config.platformAccountId !== stored.platformAccountId;
         if (accountChanged) {
           await unlink(this.filePath).catch(() => undefined);
         } else {
-          const scopeMatches = this.config.orgId === undefined || (() => {
-            try {
-              const parsed = parseScope(stored.scope);
-              return parsed.orgIds.includes(this.config.orgId!) || parsed.orgIds.includes("*");
-            } catch {
-              return false;
-            }
-          })();
+          const scopeMatches =
+            this.config.orgId === undefined ||
+            (() => {
+              try {
+                const parsed = parseScope(stored.scope);
+                return parsed.orgIds.includes(this.config.orgId!) || parsed.orgIds.includes("*");
+              } catch {
+                return false;
+              }
+            })();
           if (isFresh(stored) && scopeMatches) return stored;
           if (stored.refreshToken) {
             try {
               const refreshed = await this.refreshStateToken(stored.refreshToken, stored.platformAccountId);
-              await writeStateToken(this.filePath, refreshed).catch((error) => console.warn(`Could not save dbt State credentials: ${error instanceof Error ? error.message : String(error)}`));
+              await writeStateToken(this.filePath, refreshed).catch((error) =>
+                console.warn(`Could not save dbt State credentials: ${error instanceof Error ? error.message : String(error)}`),
+              );
               return refreshed;
             } catch {
               if (isFresh(stored)) return stored;
@@ -508,36 +512,48 @@ export class StateTokenProvider {
     let token: StateToken;
     let persist = false;
     if (this.config.clientSecret) {
-      token = tokenFromResponse(await postForm(this.config.tokenUrl, {
-        grant_type: "client_credentials",
-        scope: STATE_SCOPE
-      }, { clientId: this.config.clientId, clientSecret: this.config.clientSecret }) as TokenResponse);
+      token = tokenFromResponse(
+        (await postForm(
+          this.config.tokenUrl,
+          {
+            grant_type: "client_credentials",
+            scope: STATE_SCOPE,
+          },
+          { clientId: this.config.clientId, clientSecret: this.config.clientSecret },
+        )) as TokenResponse,
+      );
       persist = interactive;
     } else {
       const credential = await resolvePlatformCredential(this.config, this.environment);
       if (credential) {
         if (this.config.platformAccountId && credential.accountId !== this.config.platformAccountId) {
-          throw new DbtError(`No dbt Platform credentials are available for configured account ${this.config.platformAccountId}`, { code: "STATE_PLATFORM_ACCOUNT_UNAVAILABLE" });
+          throw new DbtError(`No dbt Platform credentials are available for configured account ${this.config.platformAccountId}`, {
+            code: "STATE_PLATFORM_ACCOUNT_UNAVAILABLE",
+          });
         }
         const response = await postForm(this.config.tokenUrl, {
           grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
           subject_token_type: "dbt",
           subject_token: credential.token,
           dbt_hostname: credential.accountHost,
-          client_id: this.config.clientId
+          client_id: this.config.clientId,
         });
         token = tokenFromResponse(response as TokenResponse, credential.accountId);
         persist = interactive;
       } else {
         if (this.config.platformAccountId) {
-          throw new DbtError(`No dbt Platform credentials are available for configured account ${this.config.platformAccountId}`, { code: "STATE_PLATFORM_ACCOUNT_UNAVAILABLE" });
+          throw new DbtError(`No dbt Platform credentials are available for configured account ${this.config.platformAccountId}`, {
+            code: "STATE_PLATFORM_ACCOUNT_UNAVAILABLE",
+          });
         }
-        token = tokenFromResponse(await browserLogin(this.config) as TokenResponse);
+        token = tokenFromResponse((await browserLogin(this.config)) as TokenResponse);
         persist = true;
       }
     }
     if (persist) {
-      await writeStateToken(this.filePath, token).catch((error) => console.warn(`Could not save dbt State credentials: ${error instanceof Error ? error.message : String(error)}`));
+      await writeStateToken(this.filePath, token).catch((error) =>
+        console.warn(`Could not save dbt State credentials: ${error instanceof Error ? error.message : String(error)}`),
+      );
     }
     return token;
   }
@@ -546,9 +562,9 @@ export class StateTokenProvider {
     const fields: Record<string, string> = {
       grant_type: "refresh_token",
       refresh_token: refreshToken,
-      client_id: this.config.clientId
+      client_id: this.config.clientId,
     };
     if (this.config.clientSecret) fields.client_secret = this.config.clientSecret;
-    return tokenFromResponse(await postForm(this.config.tokenUrl, fields) as TokenResponse, platformAccountId);
+    return tokenFromResponse((await postForm(this.config.tokenUrl, fields)) as TokenResponse, platformAccountId);
   }
 }

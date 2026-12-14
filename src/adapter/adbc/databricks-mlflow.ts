@@ -25,7 +25,7 @@ const MLFLOW_TRACING_AUTOLOG_MODULE = {
   pydantic_ai: "pydantic_ai",
   smolagents: "smolagents",
   strands: "strands",
-  typesafe: "typesafe"
+  typesafe: "typesafe",
 } as const;
 
 export type DatabricksMlflowTracingIntegration = keyof typeof MLFLOW_TRACING_AUTOLOG_MODULE;
@@ -69,10 +69,7 @@ export interface DatabricksMlflowCodeSections {
   activeRun: string[];
 }
 
-export function databricksMlflowTags(
-  config: DatabricksMlflowConfig,
-  metadata: DatabricksMlflowModelMetadata
-): Record<string, string> {
+export function databricksMlflowTags(config: DatabricksMlflowConfig, metadata: DatabricksMlflowModelMetadata): Record<string, string> {
   return {
     ...config.tags,
     "dbt.database": metadata.database ?? "",
@@ -83,7 +80,7 @@ export function databricksMlflowTags(
     "dbt.is_incremental": String(metadata.isIncremental),
     ...(metadata.uniqueId ? { "dbt.unique_id": metadata.uniqueId } : {}),
     ...(metadata.packageName ? { "dbt.package_name": metadata.packageName } : {}),
-    ...(metadata.invocationId ? { "dbt.invocation_id": metadata.invocationId } : {})
+    ...(metadata.invocationId ? { "dbt.invocation_id": metadata.invocationId } : {}),
   };
 }
 
@@ -94,54 +91,45 @@ function databricksMlflowSetupCode(config: DatabricksMlflowConfig): {
   afterModelSource: string[];
 } {
   const traceLocation = config.tracing?.unityCatalog;
-  const tracingIntegrations = [...new Set((config.tracing?.integrations ?? []).map((integration) =>
-    MLFLOW_TRACING_AUTOLOG_MODULE[integration]
-  ))];
+  const tracingIntegrations = [...new Set((config.tracing?.integrations ?? []).map((integration) => MLFLOW_TRACING_AUTOLOG_MODULE[integration]))];
   const experimentSetup = traceLocation
     ? [
-      "mlflow.set_experiment(",
-      `    experiment_name=${JSON.stringify(config.experimentName)},`,
-      "    trace_location=UnityCatalog(",
-      `        catalog_name=${JSON.stringify(traceLocation.catalogName)},`,
-      `        schema_name=${JSON.stringify(traceLocation.schemaName)},`,
-      ...(traceLocation.tablePrefix ? [`        table_prefix=${JSON.stringify(traceLocation.tablePrefix)},`] : []),
-      "    ),",
-      ")"
-    ]
+        "mlflow.set_experiment(",
+        `    experiment_name=${JSON.stringify(config.experimentName)},`,
+        "    trace_location=UnityCatalog(",
+        `        catalog_name=${JSON.stringify(traceLocation.catalogName)},`,
+        `        schema_name=${JSON.stringify(traceLocation.schemaName)},`,
+        ...(traceLocation.tablePrefix ? [`        table_prefix=${JSON.stringify(traceLocation.tablePrefix)},`] : []),
+        "    ),",
+        ")",
+      ]
     : [`mlflow.set_experiment(${JSON.stringify(config.experimentName)})`];
   const setup = [
     "import mlflow",
     ...(traceLocation?.sqlWarehouseId ? ["import os"] : []),
     ...(traceLocation ? ["from mlflow.entities.trace_location import UnityCatalog"] : []),
     `mlflow.set_registry_uri(${JSON.stringify(config.registryUri)})`,
-    ...(traceLocation?.sqlWarehouseId
-      ? [`os.environ["MLFLOW_TRACING_SQL_WAREHOUSE_ID"] = ${JSON.stringify(traceLocation.sqlWarehouseId)}`]
-      : []),
+    ...(traceLocation?.sqlWarehouseId ? [`os.environ["MLFLOW_TRACING_SQL_WAREHOUSE_ID"] = ${JSON.stringify(traceLocation.sqlWarehouseId)}`] : []),
     ...experimentSetup,
-    ...(config.autolog ? ["mlflow.autolog(exclusive=False)"] : [])
+    ...(config.autolog ? ["mlflow.autolog(exclusive=False)"] : []),
   ];
   const integrations = tracingIntegrations.map((integration) => `mlflow.${integration}.autolog()`);
   const autoGenIntegrationIndex = tracingIntegrations.indexOf("autogen");
   return {
     setup,
     integrations,
-    beforeModelSource: [
-      ...setup,
-      ...integrations.filter((_, index) => index !== autoGenIntegrationIndex)
-    ],
-    afterModelSource: integrations.filter((_, index) => index === autoGenIntegrationIndex)
+    beforeModelSource: [...setup, ...integrations.filter((_, index) => index !== autoGenIntegrationIndex)],
+    afterModelSource: integrations.filter((_, index) => index === autoGenIntegrationIndex),
   };
 }
 
-function databricksMlflowRunHeader(
-  config: DatabricksMlflowConfig,
-  tags: Readonly<Record<string, string>>,
-  defaultRunName: string,
-  filePath?: string
-): string {
+function databricksMlflowRunHeader(config: DatabricksMlflowConfig, tags: Readonly<Record<string, string>>, defaultRunName: string, filePath?: string): string {
   const runName = config.runName ?? defaultRunName;
   if ([...runName].length > MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS) {
-    throw new DbtError(`Databricks MLflow run_name must be at most ${MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS} characters`, { code: "INVALID_PYTHON_CONFIG", ...(filePath ? { filePath } : {}) });
+    throw new DbtError(`Databricks MLflow run_name must be at most ${MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS} characters`, {
+      code: "INVALID_PYTHON_CONFIG",
+      ...(filePath ? { filePath } : {}),
+    });
   }
   return `with mlflow.start_run(run_name=${JSON.stringify(runName)}, tags=json.loads(${JSON.stringify(JSON.stringify(tags))})):`;
 }
@@ -151,16 +139,13 @@ export function databricksMlflowCodeSections(
   tags: Readonly<Record<string, string>>,
   modelExecution: readonly string[],
   defaultRunName: string,
-  filePath?: string
+  filePath?: string,
 ): DatabricksMlflowCodeSections {
   const setup = databricksMlflowSetupCode(config);
   return {
     beforeModelSource: setup.beforeModelSource,
     afterModelSource: setup.afterModelSource,
-    activeRun: [
-      databricksMlflowRunHeader(config, tags, defaultRunName, filePath),
-      ...modelExecution.map((line) => `    ${line}`)
-    ]
+    activeRun: [databricksMlflowRunHeader(config, tags, defaultRunName, filePath), ...modelExecution.map((line) => `    ${line}`)],
   };
 }
 
@@ -169,16 +154,14 @@ export function databricksMlflowRunCode(
   tags: Readonly<Record<string, string>>,
   modelExecution: readonly string[],
   defaultRunName: string,
-  filePath?: string
+  filePath?: string,
 ): string[] {
   const sections = databricksMlflowCodeSections(config, tags, modelExecution, defaultRunName, filePath);
   return [...sections.beforeModelSource, ...sections.afterModelSource, ...sections.activeRun];
 }
 
 function mapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function nonEmptyString(value: unknown, label: string, filePath: string): string | undefined {
@@ -217,11 +200,14 @@ function parseDatabricksMlflowTracingConfig(value: unknown, filePath: string): D
     if (!supportedIntegrations.has(integration as string)) {
       throw new DbtError(
         `Databricks MLflow tracing integration ${JSON.stringify(integration)} is not supported; choose one of ${[...supportedIntegrations].join(", ")}`,
-        { code: "INVALID_PYTHON_CONFIG", filePath }
+        { code: "INVALID_PYTHON_CONFIG", filePath },
       );
     }
     if (integrations.includes(integration as DatabricksMlflowTracingIntegration)) {
-      throw new DbtError(`Databricks MLflow tracing integration ${JSON.stringify(integration)} is configured more than once`, { code: "INVALID_PYTHON_CONFIG", filePath });
+      throw new DbtError(`Databricks MLflow tracing integration ${JSON.stringify(integration)} is configured more than once`, {
+        code: "INVALID_PYTHON_CONFIG",
+        filePath,
+      });
     }
     integrations.push(integration as DatabricksMlflowTracingIntegration);
   }
@@ -233,11 +219,14 @@ function parseDatabricksMlflowTracingConfig(value: unknown, filePath: string): D
       throw new DbtError("Databricks MLflow tracing unity_catalog must be a mapping", { code: "INVALID_PYTHON_CONFIG", filePath });
     }
     const locationConfig = mapping(rawUnityCatalog);
-    const unsupportedLocationKey = Object.keys(locationConfig).find((key) => ![
-      "catalog_name", "catalogName", "schema_name", "schemaName", "table_prefix", "tablePrefix", "sql_warehouse_id", "sqlWarehouseId"
-    ].includes(key));
+    const unsupportedLocationKey = Object.keys(locationConfig).find(
+      (key) => !["catalog_name", "catalogName", "schema_name", "schemaName", "table_prefix", "tablePrefix", "sql_warehouse_id", "sqlWarehouseId"].includes(key),
+    );
     if (unsupportedLocationKey) {
-      throw new DbtError(`Databricks MLflow tracing unity_catalog does not support ${JSON.stringify(unsupportedLocationKey)}`, { code: "INVALID_PYTHON_CONFIG", filePath });
+      throw new DbtError(`Databricks MLflow tracing unity_catalog does not support ${JSON.stringify(unsupportedLocationKey)}`, {
+        code: "INVALID_PYTHON_CONFIG",
+        filePath,
+      });
     }
     const catalogName = nonEmptyString(locationConfig.catalog_name ?? locationConfig.catalogName, "tracing unity_catalog catalog_name", filePath);
     const schemaName = nonEmptyString(locationConfig.schema_name ?? locationConfig.schemaName, "tracing unity_catalog schema_name", filePath);
@@ -272,7 +261,7 @@ export function parseDatabricksMlflowConfig(value: unknown, filePath: string): D
     "registryUri",
     "autolog",
     "tags",
-    "tracing"
+    "tracing",
   ]);
   const unsupportedKey = Object.keys(config).find((key) => !supportedKeys.has(key));
   if (unsupportedKey) {
@@ -296,7 +285,10 @@ export function parseDatabricksMlflowConfig(value: unknown, filePath: string): D
   }
   const runName = nonEmptyString(config.run_name ?? config.runName, "run_name", filePath);
   if (runName && [...runName].length > MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS) {
-    throw new DbtError(`Databricks MLflow run_name must be at most ${MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS} characters`, { code: "INVALID_PYTHON_CONFIG", filePath });
+    throw new DbtError(`Databricks MLflow run_name must be at most ${MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS} characters`, {
+      code: "INVALID_PYTHON_CONFIG",
+      filePath,
+    });
   }
   const registryUri = nonEmptyString(config.registry_uri ?? config.registryUri, "registry_uri", filePath) ?? "databricks-uc";
   if (registryUri !== "databricks-uc" && registryUri !== "databricks") {
@@ -328,7 +320,10 @@ export function parseDatabricksMlflowConfig(value: unknown, filePath: string): D
     }
     const normalizedValue = String(tagValue);
     if ([...normalizedValue].length > MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS) {
-      throw new DbtError(`Databricks MLflow tag values must be at most ${MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS} characters`, { code: "INVALID_PYTHON_CONFIG", filePath });
+      throw new DbtError(`Databricks MLflow tag values must be at most ${MLFLOW_MAX_RUN_TAG_VALUE_CHARACTERS} characters`, {
+        code: "INVALID_PYTHON_CONFIG",
+        filePath,
+      });
     }
     tags[key] = normalizedValue;
   }

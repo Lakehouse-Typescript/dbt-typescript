@@ -3,7 +3,19 @@ import path from "node:path";
 import { DbtError } from "../core/errors.js";
 import { endCliTelemetrySpan, startCliTelemetrySpan } from "../core/logging.js";
 import { emitDbtWarning } from "../core/warnings.js";
-import type { DbtAdapter, DbtAdapterColumn, DbtConstraint, DbtNode, DbtProfile, DbtProject, DbtRef, DbtRelationCache, DbtSourceNode, DeferredRelation, StaticAnalysisMode } from "../core/types.js";
+import type {
+  DbtAdapter,
+  DbtAdapterColumn,
+  DbtConstraint,
+  DbtNode,
+  DbtProfile,
+  DbtProject,
+  DbtRef,
+  DbtRelationCache,
+  DbtSourceNode,
+  DeferredRelation,
+  StaticAnalysisMode,
+} from "../core/types.js";
 import { relationCacheKey } from "../core/relation-cache.js";
 import { DependencyGraph } from "../graph/dependency-graph.js";
 import type { NamedSelectorMap, StateSelectorMap } from "../graph/dependency-graph.js";
@@ -53,7 +65,16 @@ export interface ParseResult {
 }
 
 function compiledModelPath(project: DbtProject, node: DbtNode): string {
-  const resourceDirectory = node.resourceType === "test" ? "tests" : node.resourceType === "analysis" ? "analyses" : node.resourceType === "snapshot" ? "snapshots" : node.resourceType === "function" ? "functions" : "models";
+  const resourceDirectory =
+    node.resourceType === "test"
+      ? "tests"
+      : node.resourceType === "analysis"
+        ? "analyses"
+        : node.resourceType === "snapshot"
+          ? "snapshots"
+          : node.resourceType === "function"
+            ? "functions"
+            : "models";
   const extension = node.language === "python" ? ".py" : ".sql";
   return path.resolve(project.root, project.config.targetPath, "compiled", node.packageName, resourceDirectory, node.path.replace(/\.(?:sql|py)$/i, extension));
 }
@@ -86,7 +107,7 @@ async function withCompilerTelemetry<T>(phase: "parse" | "compile", command: str
     endCliTelemetrySpan(span, {
       endTime: new Date(),
       attributes: { phase_outcome: failed ? "error" : "success" },
-      outcome: failed ? "error" : "success"
+      outcome: failed ? "error" : "success",
     });
   }
 }
@@ -97,17 +118,22 @@ async function runtimeFlagsWithUserSettings(flags?: Readonly<Record<string, unkn
   return { ...flags, USER_SETTINGS_FLAGS: await loadUserSettingsFlags() };
 }
 
-function runtimeBooleanFlag(options: {
-  runtimeFlags: Readonly<Record<string, unknown>> | undefined;
-  projectFlags: Record<string, unknown>;
-  userSettingsFlags: Record<string, unknown>;
-  profile: DbtProfile | undefined;
-}, runtimeName: string, projectName: string, defaultValue: boolean): boolean {
+function runtimeBooleanFlag(
+  options: {
+    runtimeFlags: Readonly<Record<string, unknown>> | undefined;
+    projectFlags: Record<string, unknown>;
+    userSettingsFlags: Record<string, unknown>;
+    profile: DbtProfile | undefined;
+  },
+  runtimeName: string,
+  projectName: string,
+  defaultValue: boolean,
+): boolean {
   const values = [
     options.runtimeFlags?.[runtimeName],
     options.projectFlags[projectName],
     options.userSettingsFlags[projectName],
-    options.profile?.globalConfig?.[projectName]
+    options.profile?.globalConfig?.[projectName],
   ];
   return values.find((value): value is boolean => typeof value === "boolean") ?? defaultValue;
 }
@@ -115,8 +141,8 @@ function runtimeBooleanFlag(options: {
 export function propagationTargetForNode(node: DbtNode, profile: DbtProfile | undefined, discovered: DiscoveredProject): string | undefined {
   if (node.resourceType !== "model" && node.resourceType !== "seed") return undefined;
   const catalogName = node.config.catalog_name ?? node.config.catalogName;
-  const catalogRequiresSnowflake = typeof catalogName === "string"
-    && discovered.catalogs.some((catalog) => catalog.name === catalogName && catalog.type.toLowerCase() === "iceberg_rest");
+  const catalogRequiresSnowflake =
+    typeof catalogName === "string" && discovered.catalogs.some((catalog) => catalog.name === catalogName && catalog.type.toLowerCase() === "iceberg_rest");
   return resolvePropagationTarget(profile, node.adapter ?? adapterTypeForNode(node, profile), node.config, catalogRequiresSnowflake);
 }
 
@@ -129,37 +155,55 @@ function resolveConstraintRelation(
   node: DbtNode,
   constraint: DbtConstraint,
   discovered: DiscoveredProject,
-  renderer: TemplateRenderer
+  renderer: TemplateRenderer,
 ): { refs: DbtRef[]; sources: Array<[string, string]> } {
   if (constraint.type !== "foreign_key") return { refs: [], sources: [] };
   if (typeof constraint.to !== "string" || !constraint.to.trim()) {
-    throw new DbtError(`Foreign key constraint on ${node.uniqueId} requires a to reference`, { code: "INVALID_CONSTRAINT_REFERENCE", filePath: node.originalFilePath });
+    throw new DbtError(`Foreign key constraint on ${node.uniqueId} requires a to reference`, {
+      code: "INVALID_CONSTRAINT_REFERENCE",
+      filePath: node.originalFilePath,
+    });
   }
   const rendered = renderer.render(node, constraintTargetTemplate(constraint.to));
   if (rendered.refs.length + rendered.sources.length !== 1) {
-    throw new DbtError(`Foreign key constraint on ${node.uniqueId} must reference exactly one model or source`, { code: "INVALID_CONSTRAINT_REFERENCE", filePath: node.originalFilePath });
+    throw new DbtError(`Foreign key constraint on ${node.uniqueId} must reference exactly one model or source`, {
+      code: "INVALID_CONSTRAINT_REFERENCE",
+      filePath: node.originalFilePath,
+    });
   }
   if (rendered.refs.length === 1) {
     const [name, packageName, version] = rendered.refs[0]!;
-    const candidates = discovered.nodes.filter((candidate) =>
-      ["model", "seed", "snapshot"].includes(candidate.resourceType)
-      && candidate.name === name);
+    const candidates = discovered.nodes.filter((candidate) => ["model", "seed", "snapshot"].includes(candidate.resourceType) && candidate.name === name);
     const matchingCandidates = selectRefCandidates(candidates, discovered.project, node.packageName, packageName);
     const hasVersionedModel = matchingCandidates.some((candidate) => candidate.resourceType === "model" && candidate.version !== undefined);
-    const target = version !== undefined
-      ? matchingCandidates.find((candidate) => candidate.resourceType === "model" && candidate.version !== undefined && String(candidate.version) === String(version))
-      : matchingCandidates.find((candidate) => candidate.version === undefined)
-        ?? matchingCandidates.find((candidate) => candidate.version !== undefined && String(candidate.version) === String(candidate.latestVersion))
-        ?? (hasVersionedModel ? undefined : matchingCandidates[0]);
-    if (!target) throw new DbtError(`Foreign key on ${node.uniqueId} references unknown model ${name}`, { code: "REF_NOT_FOUND", filePath: node.originalFilePath });
-    if (target.config.materialized === "ephemeral") throw new DbtError(`Foreign key on ${node.uniqueId} cannot reference ephemeral model ${target.uniqueId}`, { code: "INVALID_CONSTRAINT_REFERENCE", filePath: node.originalFilePath });
+    const target =
+      version !== undefined
+        ? matchingCandidates.find(
+            (candidate) => candidate.resourceType === "model" && candidate.version !== undefined && String(candidate.version) === String(version),
+          )
+        : (matchingCandidates.find((candidate) => candidate.version === undefined) ??
+          matchingCandidates.find((candidate) => candidate.version !== undefined && String(candidate.version) === String(candidate.latestVersion)) ??
+          (hasVersionedModel ? undefined : matchingCandidates[0]));
+    if (!target)
+      throw new DbtError(`Foreign key on ${node.uniqueId} references unknown model ${name}`, { code: "REF_NOT_FOUND", filePath: node.originalFilePath });
+    if (target.config.materialized === "ephemeral")
+      throw new DbtError(`Foreign key on ${node.uniqueId} cannot reference ephemeral model ${target.uniqueId}`, {
+        code: "INVALID_CONSTRAINT_REFERENCE",
+        filePath: node.originalFilePath,
+      });
     constraint.toUniqueId = target.uniqueId;
     constraint.toRelation = { database: target.database, schema: target.schema, identifier: target.alias };
     return { refs: rendered.refs, sources: [] };
   }
   const [sourceName, tableName] = rendered.sources[0]!;
-  const target = discovered.sources.find((candidate) => candidate.packageName === node.packageName && candidate.sourceName === sourceName && candidate.name === tableName);
-  if (!target) throw new DbtError(`Foreign key on ${node.uniqueId} references unknown source ${sourceName}.${tableName}`, { code: "SOURCE_NOT_FOUND", filePath: node.originalFilePath });
+  const target = discovered.sources.find(
+    (candidate) => candidate.packageName === node.packageName && candidate.sourceName === sourceName && candidate.name === tableName,
+  );
+  if (!target)
+    throw new DbtError(`Foreign key on ${node.uniqueId} references unknown source ${sourceName}.${tableName}`, {
+      code: "SOURCE_NOT_FOUND",
+      filePath: node.originalFilePath,
+    });
   constraint.toUniqueId = target.uniqueId;
   constraint.toRelation = { database: target.database, schema: target.schema, identifier: target.identifier };
   return { refs: [], sources: rendered.sources };
@@ -170,7 +214,10 @@ export function runArtifactPath(project: DbtProject, node: DbtNode): string {
   const compiledPath = path.resolve(project.root, node.buildPath ?? compiledModelPath(project, node));
   const relativePath = path.relative(compiledRoot, compiledPath);
   if (relativePath === ".." || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) {
-    throw new DbtError(`Compiled path for ${node.uniqueId} is outside the project target directory`, { code: "INVALID_BUILD_PATH", filePath: node.originalFilePath });
+    throw new DbtError(`Compiled path for ${node.uniqueId} is outside the project target directory`, {
+      code: "INVALID_BUILD_PATH",
+      filePath: node.originalFilePath,
+    });
   }
   return path.resolve(project.root, project.config.targetPath, "run", relativePath);
 }
@@ -248,7 +295,7 @@ function skipDollarQuotedSqlToken(sql: string, offset: number): number | undefin
 
 function validateSqlParseSettings(sql: string, node: DbtNode, settings: SqlParseSettings): void {
   if (settings.MAX_GROUPING_DEPTH === null && settings.MAX_GROUPING_TOKENS === null) return;
-  const adapterType = node.adapter === "starburst" ? "trino" : node.adapter === "lakecompute" ? "duckdb" : node.adapter ?? "duckdb";
+  const adapterType = node.adapter === "starburst" ? "trino" : node.adapter === "lakecompute" ? "duckdb" : (node.adapter ?? "duckdb");
   let dialect: ReturnType<typeof resolveDialect>;
   try {
     dialect = resolveDialect(adapterType);
@@ -256,7 +303,11 @@ function validateSqlParseSettings(sql: string, node: DbtNode, settings: SqlParse
     dialect = undefined;
   }
   dialect ??= resolveDialect("duckdb");
-  if (!dialect) throw new DbtError("Could not resolve a SQL dialect for the configured SQL parse limits", { code: "SQLPARSE_DIALECT_UNAVAILABLE", filePath: node.originalFilePath });
+  if (!dialect)
+    throw new DbtError("Could not resolve a SQL dialect for the configured SQL parse limits", {
+      code: "SQLPARSE_DIALECT_UNAVAILABLE",
+      filePath: node.originalFilePath,
+    });
   const tokenCounts = [0];
   const groupStack: Array<"parentheses" | "brackets" | "case"> = [];
   const countToken = (): void => {
@@ -264,10 +315,10 @@ function validateSqlParseSettings(sql: string, node: DbtNode, settings: SqlParse
     const count = (tokenCounts[index] ?? 0) + 1;
     tokenCounts[index] = count;
     if (settings.MAX_GROUPING_TOKENS !== null && count > settings.MAX_GROUPING_TOKENS) {
-      throw new DbtError(
-        `SQL for ${node.name} exceeds MAX_GROUPING_TOKENS (${settings.MAX_GROUPING_TOKENS}); adjust --sqlparse or DBT_ENGINE_SQLPARSE`,
-        { code: "SQLPARSE_LIMIT_EXCEEDED", filePath: node.originalFilePath }
-      );
+      throw new DbtError(`SQL for ${node.name} exceeds MAX_GROUPING_TOKENS (${settings.MAX_GROUPING_TOKENS}); adjust --sqlparse or DBT_ENGINE_SQLPARSE`, {
+        code: "SQLPARSE_LIMIT_EXCEEDED",
+        filePath: node.originalFilePath,
+      });
     }
   };
   const openGroup = (group: "parentheses" | "brackets" | "case"): void => {
@@ -275,10 +326,10 @@ function validateSqlParseSettings(sql: string, node: DbtNode, settings: SqlParse
     groupStack.push(group);
     tokenCounts.push(0);
     if (settings.MAX_GROUPING_DEPTH !== null && groupStack.length > settings.MAX_GROUPING_DEPTH) {
-      throw new DbtError(
-        `SQL for ${node.name} exceeds MAX_GROUPING_DEPTH (${settings.MAX_GROUPING_DEPTH}); adjust --sqlparse or DBT_ENGINE_SQLPARSE`,
-        { code: "SQLPARSE_LIMIT_EXCEEDED", filePath: node.originalFilePath }
-      );
+      throw new DbtError(`SQL for ${node.name} exceeds MAX_GROUPING_DEPTH (${settings.MAX_GROUPING_DEPTH}); adjust --sqlparse or DBT_ENGINE_SQLPARSE`, {
+        code: "SQLPARSE_LIMIT_EXCEEDED",
+        filePath: node.originalFilePath,
+      });
     }
   };
   const closeGroup = (group: "parentheses" | "brackets" | "case"): void => {
@@ -369,19 +420,23 @@ export function injectEphemeralCtes(
   discovered: DiscoveredProject,
   ephemeralSqlById?: ReadonlyMap<string, string>,
   adapter?: Pick<DbtAdapter, "quote">,
-  sqlParseSettings?: SqlParseSettings
+  sqlParseSettings?: SqlParseSettings,
 ): string {
   if (node.language === "python") return node.compiledCode ?? node.rawCode;
   const ephemeral = node.dependsOn
     .map((id) => discovered.nodes.find((candidate) => candidate.uniqueId === id))
-    .filter((candidate): candidate is DbtNode => candidate?.config.materialized === "ephemeral"
-      && (ephemeralSqlById?.has(candidate.uniqueId) || candidate.compiledCode !== undefined));
+    .filter(
+      (candidate): candidate is DbtNode =>
+        candidate?.config.materialized === "ephemeral" && (ephemeralSqlById?.has(candidate.uniqueId) || candidate.compiledCode !== undefined),
+    );
   if (ephemeral.length === 0 || node.compiledCode === undefined) return node.compiledCode ?? node.rawCode;
-  const ctes = ephemeral.map((parent) => {
-    const identifier = `__dbt__cte__${parent.alias}`;
-    const quotedIdentifier = adapter?.quote(identifier) ?? `"${identifier.replaceAll('"', '""')}"`;
-    return `${quotedIdentifier} as (\n${ephemeralSqlById?.get(parent.uniqueId) ?? parent.compiledCode}\n)`;
-  }).join(",\n");
+  const ctes = ephemeral
+    .map((parent) => {
+      const identifier = `__dbt__cte__${parent.alias}`;
+      const quotedIdentifier = adapter?.quote(identifier) ?? `"${identifier.replaceAll('"', '""')}"`;
+      return `${quotedIdentifier} as (\n${ephemeralSqlById?.get(parent.uniqueId) ?? parent.compiledCode}\n)`;
+    })
+    .join(",\n");
   const sql = node.compiledCode;
   if (sqlParseSettings) validateSqlParseSettings(sql, node, sqlParseSettings);
   const statementStart = skipSqlTrivia(sql, 0);
@@ -438,7 +493,7 @@ async function renderProject(options: {
       metadata: new Map(),
       columns: new Map(),
       metadataCachedAt: new Map(),
-      columnsCachedAt: new Map()
+      columnsCachedAt: new Map(),
     };
     relationCaches.set(adapterType, relationCache);
     return relationCache;
@@ -476,49 +531,68 @@ async function renderProject(options: {
     const cached = rendererCache.get(cacheKey);
     if (cached) return cached;
     const profile = options.profile
-      ? adapterType === options.profile.adapterType ? options.profile : profileForAdapterType(options.profile, adapterType)
+      ? adapterType === options.profile.adapterType
+        ? options.profile
+        : profileForAdapterType(options.profile, adapterType)
       : undefined;
-    const adapter = options.adapters?.get(adapterType)
-      ?? (options.adapter?.type === adapterType ? options.adapter : undefined);
+    const adapter = options.adapters?.get(adapterType) ?? (options.adapter?.type === adapterType ? options.adapter : undefined);
     const renderer = new TemplateRenderer({
       ...rendererBaseOptions,
       ...(profile ? { profile } : {}),
       ...(adapter ? { adapter } : {}),
       relationCache: relationCacheForAdapter(adapterType),
-      execute
+      execute,
     });
     rendererCache.set(cacheKey, renderer);
     return renderer;
   };
   const hookPhases = ["on-run-start", "on-run-end"] as const;
-  const hasProjectHooks = options.discovered.resourceProjects.some((project) => hookPhases.some((phase) =>
-    project.config.raw[phase] !== undefined || project.config.raw[phase.replaceAll("-", "_")] !== undefined
-  ));
+  const hasProjectHooks = options.discovered.resourceProjects.some((project) =>
+    hookPhases.some((phase) => project.config.raw[phase] !== undefined || project.config.raw[phase.replaceAll("-", "_")] !== undefined),
+  );
   let renderedProjectHooks: ReadonlyMap<string, RenderedProjectHook> = new Map();
   if (hasProjectHooks) {
     const hookDependencyRenderer = new TemplateRenderer({ ...rendererOptions, execute: false });
     renderedProjectHooks = hookDependencyRenderer.resolveProjectHookDependencies();
   }
   const projectFlagsValue = options.project.config.raw.flags;
-  const projectFlags = typeof projectFlagsValue === "object" && projectFlagsValue !== null && !Array.isArray(projectFlagsValue)
-    ? projectFlagsValue as Record<string, unknown>
-    : {};
+  const projectFlags =
+    typeof projectFlagsValue === "object" && projectFlagsValue !== null && !Array.isArray(projectFlagsValue)
+      ? (projectFlagsValue as Record<string, unknown>)
+      : {};
   const userSettingsValue = options.runtimeFlags?.USER_SETTINGS_FLAGS;
-  const userSettingsFlags = typeof userSettingsValue === "object" && userSettingsValue !== null && !Array.isArray(userSettingsValue)
-    ? userSettingsValue as Record<string, unknown>
-    : {};
-  const populateRelationCache = runtimeBooleanFlag({ runtimeFlags: options.runtimeFlags, projectFlags, userSettingsFlags, profile: options.profile }, "POPULATE_CACHE", "populate_cache", true);
-  const cacheSelectedOnly = runtimeBooleanFlag({ runtimeFlags: options.runtimeFlags, projectFlags, userSettingsFlags, profile: options.profile }, "CACHE_SELECTED_ONLY", "cache_selected_only", false);
-  const introspectEnabled = runtimeBooleanFlag({ runtimeFlags: options.runtimeFlags, projectFlags, userSettingsFlags, profile: options.profile }, "INTROSPECT", "introspect", true);
-  const staticParserEnabled = typeof options.runtimeFlags?.STATIC_PARSER === "boolean"
-    ? options.runtimeFlags.STATIC_PARSER
-    : typeof projectFlags.static_parser === "boolean"
-      ? projectFlags.static_parser
-      : typeof userSettingsFlags.static_parser === "boolean"
-        ? userSettingsFlags.static_parser
-        : typeof options.profile?.globalConfig?.static_parser === "boolean"
-          ? options.profile.globalConfig.static_parser
-          : true;
+  const userSettingsFlags =
+    typeof userSettingsValue === "object" && userSettingsValue !== null && !Array.isArray(userSettingsValue)
+      ? (userSettingsValue as Record<string, unknown>)
+      : {};
+  const populateRelationCache = runtimeBooleanFlag(
+    { runtimeFlags: options.runtimeFlags, projectFlags, userSettingsFlags, profile: options.profile },
+    "POPULATE_CACHE",
+    "populate_cache",
+    true,
+  );
+  const cacheSelectedOnly = runtimeBooleanFlag(
+    { runtimeFlags: options.runtimeFlags, projectFlags, userSettingsFlags, profile: options.profile },
+    "CACHE_SELECTED_ONLY",
+    "cache_selected_only",
+    false,
+  );
+  const introspectEnabled = runtimeBooleanFlag(
+    { runtimeFlags: options.runtimeFlags, projectFlags, userSettingsFlags, profile: options.profile },
+    "INTROSPECT",
+    "introspect",
+    true,
+  );
+  const staticParserEnabled =
+    typeof options.runtimeFlags?.STATIC_PARSER === "boolean"
+      ? options.runtimeFlags.STATIC_PARSER
+      : typeof projectFlags.static_parser === "boolean"
+        ? projectFlags.static_parser
+        : typeof userSettingsFlags.static_parser === "boolean"
+          ? userSettingsFlags.static_parser
+          : typeof options.profile?.globalConfig?.static_parser === "boolean"
+            ? options.profile.globalConfig.static_parser
+            : true;
   const staticParseResults = new Map<string, { rendered: ReturnType<TemplateRenderer["render"]>; dependsOn: string[] }>();
   const projectNodes = [...options.discovered.nodes, ...options.discovered.disabledNodes];
   const defaultAdapterType = options.profile?.adapterType ?? options.adapter?.type ?? "duckdb";
@@ -540,11 +614,16 @@ async function renderProject(options: {
     const sourceAdapterType = adapterTypeForNode(source, options.profile);
     if (options.profile && sourceAdapterType !== options.profile.adapterType) profileForAdapterType(options.profile, sourceAdapterType);
     if (sourceAdapterType === "lakecompute" && options.profile?.adapterType !== "lakecompute") {
-      throw new DbtError("A source cannot select adapter: lakecompute; Lake Compute reads tables through a catalog. Set catalog_name on the source or select a warehouse adapter.", { code: "INVALID_ADAPTER_TYPE", filePath: source.originalFilePath });
+      throw new DbtError(
+        "A source cannot select adapter: lakecompute; Lake Compute reads tables through a catalog. Set catalog_name on the source or select a warehouse adapter.",
+        { code: "INVALID_ADAPTER_TYPE", filePath: source.originalFilePath },
+      );
     }
     source.adapter = sourceAdapterType;
     const sourceProfile = options.profile
-      ? sourceAdapterType === options.profile.adapterType ? options.profile : profileForAdapterType(options.profile, sourceAdapterType)
+      ? sourceAdapterType === options.profile.adapterType
+        ? options.profile
+        : profileForAdapterType(options.profile, sourceAdapterType)
       : undefined;
     const definition = options.discovered.sourceDefinitions.get(`${source.packageName}.${source.sourceName}.${source.name}`);
     if (!source.databaseExplicit) source.database = sourceProfile?.database ?? null;
@@ -577,17 +656,17 @@ async function renderProject(options: {
       continue;
     }
     node.unrenderedConfig ??= { ...node.config };
-    const staticTemplate = staticParserEnabled && node.resourceType === "model" && node.language === "sql"
-      ? extractStaticModelTemplate(node.rawCode)
-      : undefined;
+    const staticTemplate =
+      staticParserEnabled && node.resourceType === "model" && node.language === "sql" ? extractStaticModelTemplate(node.rawCode) : undefined;
     const initialDependencies = staticTemplate === undefined ? undefined : [...node.dependsOn];
     if (staticTemplate !== undefined) node.dependsOn = [];
     try {
       const initialAdapterType = adapterTypeForNode(node, options.profile);
       node.adapter = initialAdapterType;
-      let renderedConfig: ReturnType<TemplateRenderer["render"]> = node.resourceType === "model" && node.language === "python"
-        ? { sql: node.rawCode, runQueries: [], refs: [], sources: [], functionRefs: [], config: node.config }
-        : rendererForNode(node, false).render(node, staticTemplate ?? node.rawCode);
+      let renderedConfig: ReturnType<TemplateRenderer["render"]> =
+        node.resourceType === "model" && node.language === "python"
+          ? { sql: node.rawCode, runQueries: [], refs: [], sources: [], functionRefs: [], config: node.config }
+          : rendererForNode(node, false).render(node, staticTemplate ?? node.rawCode);
       node.config = renderedConfig.config;
       const renderedAdapterType = adapterTypeForNode(node, options.profile);
       node.adapter = renderedAdapterType;
@@ -602,7 +681,8 @@ async function renderProject(options: {
       }
       node.tags = [...new Set([...node.tags, ...(renderedConfig.config.tags ?? [])])];
       node.alias = typeof renderedConfig.config.alias === "string" ? renderedConfig.config.alias : node.alias;
-      node.database = renderedConfig.config.database === null || typeof renderedConfig.config.database === "string" ? renderedConfig.config.database : node.database;
+      node.database =
+        renderedConfig.config.database === null || typeof renderedConfig.config.database === "string" ? renderedConfig.config.database : node.database;
     } catch (error) {
       if (initialDependencies) node.dependsOn = initialDependencies;
       recordRenderFailure(node, error);
@@ -612,9 +692,10 @@ async function renderProject(options: {
   for (const node of projectNodes) {
     if (node.resourceType !== "model" && node.resourceType !== "seed") continue;
     if (firstPassFailureIds.has(node.uniqueId) || options.compileSkippedIds?.has(node.uniqueId)) continue;
-    const selectedForExecution = options.selectedResources?.has(node.uniqueId) === true
-      || options.selectedIds?.has(node.uniqueId) === true
-      || options.executeIds?.has(node.uniqueId) === true;
+    const selectedForExecution =
+      options.selectedResources?.has(node.uniqueId) === true ||
+      options.selectedIds?.has(node.uniqueId) === true ||
+      options.executeIds?.has(node.uniqueId) === true;
     try {
       const target = propagationTargetForNode(node, options.profile, options.discovered);
       if (target === undefined) delete node.effectivePropagationTarget;
@@ -634,15 +715,15 @@ async function renderProject(options: {
     if (firstPassFailureIds.has(node.uniqueId) || options.compileSkippedIds?.has(node.uniqueId)) continue;
     if (node.resourceType !== "model" && node.resourceType !== "seed" && node.resourceType !== "snapshot" && node.resourceType !== "function") continue;
     try {
-      const targetSchema = node.resourceType === "snapshot" ? node.config.target_schema ?? node.config.targetSchema : undefined;
+      const targetSchema = node.resourceType === "snapshot" ? (node.config.target_schema ?? node.config.targetSchema) : undefined;
       if (typeof targetSchema === "string") {
         node.schema = targetSchema;
         continue;
       }
       const nodeProfile = options.profile
-        ? (adapterTypeForNode(node, options.profile) === options.profile.adapterType
+        ? adapterTypeForNode(node, options.profile) === options.profile.adapterType
           ? options.profile
-          : profileForAdapterType(options.profile, adapterTypeForNode(node, options.profile)))
+          : profileForAdapterType(options.profile, adapterTypeForNode(node, options.profile))
         : undefined;
       const nodeDefaultSchema = nodeProfile?.schema ?? defaultSchema;
       node.schema = nodeDefaultSchema;
@@ -657,20 +738,22 @@ async function renderProject(options: {
   if (shouldPopulateRelationCache) {
     const cacheableNodes = [
       ...options.discovered.nodes.filter((node) => ["model", "seed", "snapshot", "test"].includes(node.resourceType)),
-      ...options.discovered.sources.filter((node) => node.config.enabled !== false)
+      ...options.discovered.sources.filter((node) => node.config.enabled !== false),
     ].filter((node) => !cacheSelectedOnly || options.selectedResources === undefined || options.selectedResources.has(node.uniqueId));
     const refreshIntervalsByAdapter = new Map<string, Map<string, number>>();
     for (const node of [...options.discovered.nodes, ...options.discovered.sources]) {
       if (node.resourceType !== "model" && node.resourceType !== "snapshot" && node.resourceType !== "source") continue;
       const adapterType = adapterTypeForNode(node, options.profile);
       const profile = options.profile
-        ? (adapterType === options.profile.adapterType ? options.profile : profileForAdapterType(options.profile, adapterType))
+        ? adapterType === options.profile.adapterType
+          ? options.profile
+          : profileForAdapterType(options.profile, adapterType)
         : undefined;
       const identifier = node.resourceType === "source" ? node.identifier : node.alias;
       const key = relationCacheKey({
         database: node.database ?? profile?.database ?? null,
         schema: node.schema ?? profile?.schema ?? "main",
-        identifier
+        identifier,
       });
       const interval = parseSchemaRefreshInterval(node.config.sync?.schema_refresh_interval, `${node.uniqueId}.sync.schema_refresh_interval`);
       if (interval === undefined) continue;
@@ -679,21 +762,26 @@ async function renderProject(options: {
       intervals.set(key, current === undefined ? interval : Math.min(current, interval));
       refreshIntervalsByAdapter.set(adapterType, intervals);
     }
-    await Promise.all([...relationAdapters].map(([adapterType]) => loadSchemaCache(
-      options.project,
-      options.profile,
-      adapterType,
-      relationCacheForAdapter(adapterType),
-      refreshIntervalsByAdapter.get(adapterType) ?? new Map()
-    )));
+    await Promise.all(
+      [...relationAdapters].map(([adapterType]) =>
+        loadSchemaCache(
+          options.project,
+          options.profile,
+          adapterType,
+          relationCacheForAdapter(adapterType),
+          refreshIntervalsByAdapter.get(adapterType) ?? new Map(),
+        ),
+      ),
+    );
     const schemas = new Map<string, { adapter: DbtAdapter; database: string | null; schema: string }>();
     for (const node of cacheableNodes) {
       const adapterType = adapterTypeForNode(node, options.profile);
-      const nodeAdapter = options.adapters?.get(adapterType)
-        ?? (options.adapter?.type === adapterType ? options.adapter : undefined);
+      const nodeAdapter = options.adapters?.get(adapterType) ?? (options.adapter?.type === adapterType ? options.adapter : undefined);
       if (!nodeAdapter?.listRelationsInSchema) continue;
       const nodeProfile = options.profile
-        ? (adapterType === options.profile.adapterType ? options.profile : profileForAdapterType(options.profile, adapterType))
+        ? adapterType === options.profile.adapterType
+          ? options.profile
+          : profileForAdapterType(options.profile, adapterType)
         : undefined;
       const schema = node.schema ?? nodeProfile?.schema ?? "main";
       const database = node.database ?? nodeProfile?.database ?? null;
@@ -721,16 +809,17 @@ async function renderProject(options: {
     }
   }
 
-  const compileOrder = options.continueOnError && options.preparsedGraph
-    ? options.preparsedGraph.topologicalSort().filter((node): node is DbtNode => "rawCode" in node)
-    : options.executeIds
-    ? [
-        ...options.discovered.nodes.filter((node) => !options.executeIds?.has(node.uniqueId)),
-        ...new DependencyGraph<DbtNode | DbtSourceNode>([...options.discovered.nodes, ...options.discovered.sources])
-          .topologicalSort(options.executeIds)
-          .filter((node): node is DbtNode => "rawCode" in node)
-      ]
-    : options.discovered.nodes;
+  const compileOrder =
+    options.continueOnError && options.preparsedGraph
+      ? options.preparsedGraph.topologicalSort().filter((node): node is DbtNode => "rawCode" in node)
+      : options.executeIds
+        ? [
+            ...options.discovered.nodes.filter((node) => !options.executeIds?.has(node.uniqueId)),
+            ...new DependencyGraph<DbtNode | DbtSourceNode>([...options.discovered.nodes, ...options.discovered.sources])
+              .topologicalSort(options.executeIds)
+              .filter((node): node is DbtNode => "rawCode" in node),
+          ]
+        : options.discovered.nodes;
   for (const node of compileOrder) {
     if (cachedNodeIds.has(node.uniqueId)) continue;
     if (firstPassFailureIds.has(node.uniqueId) || options.compileSkippedIds?.has(node.uniqueId)) continue;
@@ -752,7 +841,9 @@ async function renderProject(options: {
           ? executeNode
             ? nodeExecutionRenderer!.render(node, pythonModelReferenceTemplate(node.rawCode))
             : nodeRenderer.render(node, pythonModelReferenceTemplate(node.rawCode))
-          : executeNode ? nodeExecutionRenderer!.renderExecuting(node) : nodeRenderer.render(node));
+          : executeNode
+            ? nodeExecutionRenderer!.renderExecuting(node)
+            : nodeRenderer.render(node));
       }
       let refs = rendered.refs;
       let sources = rendered.sources;
@@ -782,7 +873,7 @@ async function renderProject(options: {
           freshness: rendered.config.freshness,
           loadedAtField: rendered.config.loaded_at_field,
           loadedAtQuery: rendered.config.loaded_at_query,
-          filePath: node.originalFilePath
+          filePath: node.originalFilePath,
         });
       }
       node.tags = [...new Set([...node.tags, ...(rendered.config.tags ?? [])])];
@@ -810,10 +901,11 @@ async function renderProject(options: {
       constraint.toRelation = {
         database: target.database,
         schema: target.schema,
-        identifier: target.resourceType === "source" ? target.identifier : target.alias
+        identifier: target.resourceType === "source" ? target.identifier : target.alias,
       };
     }
-    if (node.resourceType === "model") validateModelContractConfiguration(node, String(node.config.materialized ?? "view"), options.profile?.adapterType ?? options.adapter?.type);
+    if (node.resourceType === "model")
+      validateModelContractConfiguration(node, String(node.config.materialized ?? "view"), options.profile?.adapterType ?? options.adapter?.type);
   }
 
   const nodeById = new Map(options.discovered.nodes.map((node) => [node.uniqueId, node]));
@@ -822,18 +914,26 @@ async function renderProject(options: {
     if (groupName === undefined || groupName === null) {
       delete node.groupUniqueId;
     } else {
-      if (typeof groupName !== "string" || groupName.length === 0) throw new DbtError(`Resource ${node.uniqueId} must use a group name`, { code: "INVALID_GROUP_REFERENCE", filePath: node.originalFilePath });
+      if (typeof groupName !== "string" || groupName.length === 0)
+        throw new DbtError(`Resource ${node.uniqueId} must use a group name`, { code: "INVALID_GROUP_REFERENCE", filePath: node.originalFilePath });
       const candidates = options.discovered.groups.filter((group) => group.name === groupName);
       const samePackage = candidates.filter((group) => group.packageName === node.packageName);
       const rootPackage = candidates.filter((group) => group.packageName === options.project.config.name);
       const selected = samePackage.length > 0 ? samePackage : rootPackage;
-      if (selected.length !== 1) throw new DbtError(`Resource ${node.uniqueId} references ${selected.length === 0 ? "unknown" : "ambiguous"} group ${groupName}`, { code: selected.length === 0 ? "GROUP_NOT_FOUND" : "GROUP_AMBIGUOUS", filePath: node.originalFilePath });
+      if (selected.length !== 1)
+        throw new DbtError(`Resource ${node.uniqueId} references ${selected.length === 0 ? "unknown" : "ambiguous"} group ${groupName}`, {
+          code: selected.length === 0 ? "GROUP_NOT_FOUND" : "GROUP_AMBIGUOUS",
+          filePath: node.originalFilePath,
+        });
       node.groupUniqueId = selected[0]!.uniqueId;
     }
 
     const access = node.config.access;
     if (node.resourceType === "model" && access !== undefined && !["private", "protected", "public"].includes(String(access))) {
-      throw new DbtError(`Model ${node.uniqueId} access must be private, protected, or public`, { code: "INVALID_MODEL_ACCESS", filePath: node.originalFilePath });
+      throw new DbtError(`Model ${node.uniqueId} access must be private, protected, or public`, {
+        code: "INVALID_MODEL_ACCESS",
+        filePath: node.originalFilePath,
+      });
     }
     if (node.resourceType === "model" && access === "public" && node.config.materialized === "ephemeral") {
       throw new DbtError(`Ephemeral model ${node.uniqueId} cannot have public access`, { code: "INVALID_MODEL_ACCESS", filePath: node.originalFilePath });
@@ -848,12 +948,18 @@ async function renderProject(options: {
       const target = nodeById.get(dependencyId);
       if (target?.resourceType !== "model") continue;
       if (target.config.access === "private" && target.groupUniqueId !== node.groupUniqueId) {
-        throw new DbtError(`Model ${node.uniqueId} cannot reference private model ${target.uniqueId} outside its group`, { code: "REF_ACCESS_DENIED", filePath: node.originalFilePath });
+        throw new DbtError(`Model ${node.uniqueId} cannot reference private model ${target.uniqueId} outside its group`, {
+          code: "REF_ACCESS_DENIED",
+          filePath: node.originalFilePath,
+        });
       }
       const targetProject = resourceProjectsByPackageName.get(target.packageName);
       if (node.packageName !== target.packageName && targetProject?.config.raw["restrict-access"] === true && target.config.access !== "public") {
         const access = typeof target.config.access === "string" ? target.config.access : "protected";
-        throw new DbtError(`Model ${node.uniqueId} cannot reference ${access} model ${target.uniqueId} from package ${target.packageName} because the package restricts access to public models`, { code: "REF_ACCESS_DENIED", filePath: node.originalFilePath });
+        throw new DbtError(
+          `Model ${node.uniqueId} cannot reference ${access} model ${target.uniqueId} from package ${target.packageName} because the package restricts access to public models`,
+          { code: "REF_ACCESS_DENIED", filePath: node.originalFilePath },
+        );
       }
     }
   }
@@ -873,8 +979,13 @@ async function renderProject(options: {
       .filter((parent): parent is DbtNode => parent !== undefined && (parent.resourceType === "model" || parent.resourceType === "snapshot"))
       .map((parent) => staticAnalysisModes.get(parent.uniqueId))
       .filter((mode): mode is StaticAnalysisMode => mode !== undefined);
-    const parentLimit = parentModes.length === 0 ? "strict" : parentModes.reduce<StaticAnalysisMode>((leastStrict, parentMode) =>
-      staticAnalysisRank[parentMode] > staticAnalysisRank[leastStrict] ? parentMode : leastStrict, "strict");
+    const parentLimit =
+      parentModes.length === 0
+        ? "strict"
+        : parentModes.reduce<StaticAnalysisMode>(
+            (leastStrict, parentMode) => (staticAnalysisRank[parentMode] > staticAnalysisRank[leastStrict] ? parentMode : leastStrict),
+            "strict",
+          );
     const mode = staticAnalysisRank[configuredMode] < staticAnalysisRank[parentLimit] ? parentLimit : configuredMode;
     staticAnalysisModes.set(node.uniqueId, mode);
   }
@@ -897,7 +1008,7 @@ async function renderProject(options: {
         dependsOn: [...node.dependsOn],
         refs: [...node.refs],
         sources: [...node.sources],
-        functionRefs: [...(node.functionRefs ?? [])]
+        functionRefs: [...(node.functionRefs ?? [])],
       };
       const renderedHeader = rendererForNode(node, false).render(headerNode, sqlHeader).sql;
       appendUdfSqlSource(node.adapter ?? adapterTypeForNode(node, options.profile), renderedHeader);
@@ -911,12 +1022,9 @@ async function renderProject(options: {
   }
   graph.topologicalSort();
   if (shouldPopulateRelationCache) {
-    await Promise.all([...relationAdapters].map(([adapterType]) => saveSchemaCache(
-      options.project,
-      options.profile,
-      adapterType,
-      relationCacheForAdapter(adapterType)
-    )));
+    await Promise.all(
+      [...relationAdapters].map(([adapterType]) => saveSchemaCache(options.project, options.profile, adapterType, relationCacheForAdapter(adapterType))),
+    );
   }
   return graph;
 }
@@ -935,15 +1043,21 @@ async function remoteSchemaColumnsForAnalysis(options: {
   const targets = resources.filter((node) => {
     if (!options.analysisIds.has(node.uniqueId)) return false;
     if (node.resourceType === "source") return node.config.enabled !== false && node.config.schemaOrigin !== "local";
-    return node.resourceType === "snapshot" && node.config.schemaOrigin !== "local"
-      || node.resourceType === "model" && (node.config.materialized === "incremental" || node.config.materialized === "distributed_incremental") && node.config.schemaOrigin !== "local";
+    return (
+      (node.resourceType === "snapshot" && node.config.schemaOrigin !== "local") ||
+      (node.resourceType === "model" &&
+        (node.config.materialized === "incremental" || node.config.materialized === "distributed_incremental") &&
+        node.config.schemaOrigin !== "local")
+    );
   });
   const caches = new Map<string, DbtRelationCache>();
   const intervalsByAdapter = new Map<string, Map<string, number>>();
-  const targetRelations = new Map<string, { adapterType: string; key: string; relation: { database: string | null; schema: string; identifier: string }; resources: Array<DbtNode | DbtSourceNode> }>();
-  const profileFor = (adapterType: string): DbtProfile | undefined => options.profile
-    ? adapterType === options.profile.adapterType ? options.profile : profileForAdapterType(options.profile, adapterType)
-    : undefined;
+  const targetRelations = new Map<
+    string,
+    { adapterType: string; key: string; relation: { database: string | null; schema: string; identifier: string }; resources: Array<DbtNode | DbtSourceNode> }
+  >();
+  const profileFor = (adapterType: string): DbtProfile | undefined =>
+    options.profile ? (adapterType === options.profile.adapterType ? options.profile : profileForAdapterType(options.profile, adapterType)) : undefined;
   for (const node of resources) {
     if (node.resourceType !== "model" && node.resourceType !== "snapshot" && node.resourceType !== "source") continue;
     const adapterType = adapterTypeForNode(node, options.profile);
@@ -951,7 +1065,7 @@ async function remoteSchemaColumnsForAnalysis(options: {
     const relation = {
       database: node.database ?? nodeProfile?.database ?? null,
       schema: node.schema ?? nodeProfile?.schema ?? "main",
-      identifier: node.resourceType === "source" ? node.identifier : node.alias
+      identifier: node.resourceType === "source" ? node.identifier : node.alias,
     };
     const key = relationCacheKey(relation);
     const interval = parseSchemaRefreshInterval(node.config.sync?.schema_refresh_interval, `${node.uniqueId}.sync.schema_refresh_interval`);
@@ -974,7 +1088,7 @@ async function remoteSchemaColumnsForAnalysis(options: {
       metadata: new Map(),
       columns: new Map(),
       metadataCachedAt: new Map(),
-      columnsCachedAt: new Map()
+      columnsCachedAt: new Map(),
     };
     await loadSchemaCache(options.project, options.profile, adapterType, cache, intervalsByAdapter.get(adapterType) ?? new Map());
     caches.set(adapterType, cache);
@@ -986,19 +1100,21 @@ async function remoteSchemaColumnsForAnalysis(options: {
     const cache = caches.get(target.adapterType)!;
     let columns = cache.columns.get(target.key);
     if (columns === undefined && options.execute) {
-      const adapter = options.adapters?.get(target.adapterType)
-        ?? (options.adapter?.type === target.adapterType ? options.adapter : undefined);
+      const adapter = options.adapters?.get(target.adapterType) ?? (options.adapter?.type === target.adapterType ? options.adapter : undefined);
       if (adapter) {
         const relationResource = target.resources[0]!;
         try {
           if (relationResource.resourceType !== "source" && !(await adapter.relationExists(target.relation))) continue;
           columns = await adapter.getColumnsInRelation(target.relation);
         } catch (error) {
-          throw new DbtError(`Could not read the warehouse schema for ${relationResource.uniqueId}: ${error instanceof Error ? error.message : String(error)}`, {
-            code: "SCHEMA_INTROSPECTION_FAILED",
-            filePath: relationResource.originalFilePath,
-            cause: error
-          });
+          throw new DbtError(
+            `Could not read the warehouse schema for ${relationResource.uniqueId}: ${error instanceof Error ? error.message : String(error)}`,
+            {
+              code: "SCHEMA_INTROSPECTION_FAILED",
+              filePath: relationResource.originalFilePath,
+              cause: error,
+            },
+          );
         }
         cache.columns.set(target.key, columns);
         cache.columnsCachedAt?.set(target.key, Date.now());
@@ -1009,25 +1125,28 @@ async function remoteSchemaColumnsForAnalysis(options: {
       for (const resource of target.resources) columnsByResource.set(resource.uniqueId, columns);
     }
   }
-  await Promise.all([...changedAdapters].map((adapterType) => saveSchemaCache(
-    options.project,
-    options.profile,
-    adapterType,
-    caches.get(adapterType)!
-  )));
+  await Promise.all([...changedAdapters].map((adapterType) => saveSchemaCache(options.project, options.profile, adapterType, caches.get(adapterType)!)));
   return columnsByResource;
 }
 
 async function writeManifest(
   discovered: DiscoveredProject,
   project: DbtProject,
-  options: { adapter?: DbtAdapter; adapters?: ReadonlyMap<string, DbtAdapter>; profile?: DbtProfile; adapterType?: string; invocationId?: string; invocationStartedAt?: Date; runtimeFlags?: Readonly<Record<string, unknown>> } = {}
+  options: {
+    adapter?: DbtAdapter;
+    adapters?: ReadonlyMap<string, DbtAdapter>;
+    profile?: DbtProfile;
+    adapterType?: string;
+    invocationId?: string;
+    invocationStartedAt?: Date;
+    runtimeFlags?: Readonly<Record<string, unknown>>;
+  } = {},
 ): Promise<string> {
   const { adapter, profile, runtimeFlags, ...manifestOptions } = options;
   const manifest = buildManifest(discovered, {
     ...manifestOptions,
     ...(adapter ? { adapter } : {}),
-    ...(profile ? { targetDatabase: profile.database, targetSchema: profile.schema } : {})
+    ...(profile ? { targetDatabase: profile.database, targetSchema: profile.schema } : {}),
   });
   const manifestPath = path.resolve(project.root, project.config.targetPath, "manifest.json");
   await mkdir(path.dirname(manifestPath), { recursive: true });
@@ -1035,7 +1154,7 @@ async function writeManifest(
     runtimeValue: runtimeFlags?.WRITE_JSON,
     projectFlags: project.config.raw.flags,
     userSettingsFlags: runtimeFlags?.USER_SETTINGS_FLAGS,
-    profileConfig: profile?.globalConfig
+    profileConfig: profile?.globalConfig,
   });
   if (writeJson) await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   const semanticManifest = buildSemanticManifest(discovered, manifest, adapter, options.adapters);
@@ -1080,18 +1199,16 @@ async function parseProjectInternal(options: {
     if (options.profile) {
       const adapterTypes = new Set<string>([
         options.profile.defaultAdapterType ?? options.profile.adapterType,
-        ...Object.keys(options.profile.adapters ?? {}).map((type) => type.trim().toLowerCase())
+        ...Object.keys(options.profile.adapters ?? {}).map((type) => type.trim().toLowerCase()),
       ]);
       for (const type of adapterTypes) {
         if (relationAdapters.has(type)) continue;
         const adapterProfile = type === options.profile.adapterType ? options.profile : profileForAdapterType(options.profile, type);
         const relationAdapter = await createAdapterForProfile(adapterProfile, { baseDirectory: options.project.root });
         if (!relationAdapter) continue;
-        relationAdapter.setProjectQuotingPolicy?.(projectQuotingPolicyForAdapter(
-          options.project.config,
-          type,
-          options.profile.defaultAdapterType ?? options.profile.adapterType
-        ));
+        relationAdapter.setProjectQuotingPolicy?.(
+          projectQuotingPolicyForAdapter(options.project.config, type, options.profile.defaultAdapterType ?? options.profile.adapterType),
+        );
         relationAdapters.set(type, relationAdapter);
         ownedAdapters.push(relationAdapter);
       }
@@ -1101,51 +1218,61 @@ async function parseProjectInternal(options: {
     throw error;
   }
   try {
-  const partialParseNodeCache = options.continueOnError ? undefined : await preparePartialParseNodeCache(options.discovered, {
-    project: options.project,
-    ...(options.profile ? { profile: options.profile } : {}),
-    ...(adapterType === undefined ? {} : { adapterType }),
-    ...(options.variables ? { variables: options.variables } : {}),
-    ...(options.fullRefresh === undefined ? {} : { fullRefresh: options.fullRefresh }),
-    ...(options.failFast === undefined ? {} : { failFast: options.failFast }),
-    ...(options.empty === undefined ? {} : { empty: options.empty }),
-    ...(options.storeFailures === undefined ? {} : { storeFailures: options.storeFailures }),
-    ...(options.which ? { which: options.which } : {}),
-    runtimeFlags,
-    ...(options.invocationId ? { invocationId: options.invocationId } : {}),
-    ...(options.invocationStartedAt ? { invocationStartedAt: options.invocationStartedAt } : {})
-  });
-  const graph = await renderProject({
-    ...options,
-    ...(relationAdapters.size > 0 ? { adapters: relationAdapters } : {}),
-    runtimeFlags,
-    ...(partialParseNodeCache ? { partialParseNodeCache } : {}),
-    ...(options.continueOnError ? { continueOnError: true, compileErrors: errors, compileSkippedIds: skippedIds } : {}),
-    compile: false
-  });
-  const manifestPath = await writeManifest(options.discovered, options.project, {
-    ...(options.adapter ? { adapter: options.adapter } : {}),
-    adapters: relationAdapters,
-    ...(options.profile ? { profile: options.profile } : {}),
-    ...(options.profile ? { adapterType: options.profile.adapterType } : {}),
-    ...(options.invocationId ? { invocationId: options.invocationId } : {}),
-    ...(options.invocationStartedAt ? { invocationStartedAt: options.invocationStartedAt } : {}),
-    runtimeFlags
-  });
-  if (partialParseNodeCache && errors.length === 0 && skippedIds.size === 0) {
-    await saveParsedNodeCache(options.discovered, partialParseNodeCache, [
-      ...options.discovered.nodes,
-      ...options.discovered.disabledNodes,
-      ...options.discovered.sources
-    ]);
-  }
-  return {
-    graph,
-    manifestPath,
-    resourceCount: options.discovered.nodes.length + options.discovered.sources.length + options.discovered.unitTests.length + options.discovered.exposures.length + options.discovered.semanticModels.length + options.discovered.metrics.length + options.discovered.savedQueries.length + options.discovered.checks.length,
-    errors,
-    skippedIds
-  };
+    const partialParseNodeCache = options.continueOnError
+      ? undefined
+      : await preparePartialParseNodeCache(options.discovered, {
+          project: options.project,
+          ...(options.profile ? { profile: options.profile } : {}),
+          ...(adapterType === undefined ? {} : { adapterType }),
+          ...(options.variables ? { variables: options.variables } : {}),
+          ...(options.fullRefresh === undefined ? {} : { fullRefresh: options.fullRefresh }),
+          ...(options.failFast === undefined ? {} : { failFast: options.failFast }),
+          ...(options.empty === undefined ? {} : { empty: options.empty }),
+          ...(options.storeFailures === undefined ? {} : { storeFailures: options.storeFailures }),
+          ...(options.which ? { which: options.which } : {}),
+          runtimeFlags,
+          ...(options.invocationId ? { invocationId: options.invocationId } : {}),
+          ...(options.invocationStartedAt ? { invocationStartedAt: options.invocationStartedAt } : {}),
+        });
+    const graph = await renderProject({
+      ...options,
+      ...(relationAdapters.size > 0 ? { adapters: relationAdapters } : {}),
+      runtimeFlags,
+      ...(partialParseNodeCache ? { partialParseNodeCache } : {}),
+      ...(options.continueOnError ? { continueOnError: true, compileErrors: errors, compileSkippedIds: skippedIds } : {}),
+      compile: false,
+    });
+    const manifestPath = await writeManifest(options.discovered, options.project, {
+      ...(options.adapter ? { adapter: options.adapter } : {}),
+      adapters: relationAdapters,
+      ...(options.profile ? { profile: options.profile } : {}),
+      ...(options.profile ? { adapterType: options.profile.adapterType } : {}),
+      ...(options.invocationId ? { invocationId: options.invocationId } : {}),
+      ...(options.invocationStartedAt ? { invocationStartedAt: options.invocationStartedAt } : {}),
+      runtimeFlags,
+    });
+    if (partialParseNodeCache && errors.length === 0 && skippedIds.size === 0) {
+      await saveParsedNodeCache(options.discovered, partialParseNodeCache, [
+        ...options.discovered.nodes,
+        ...options.discovered.disabledNodes,
+        ...options.discovered.sources,
+      ]);
+    }
+    return {
+      graph,
+      manifestPath,
+      resourceCount:
+        options.discovered.nodes.length +
+        options.discovered.sources.length +
+        options.discovered.unitTests.length +
+        options.discovered.exposures.length +
+        options.discovered.semanticModels.length +
+        options.discovered.metrics.length +
+        options.discovered.savedQueries.length +
+        options.discovered.checks.length,
+      errors,
+      skippedIds,
+    };
   } finally {
     await Promise.allSettled(ownedAdapters.map((relationAdapter) => relationAdapter.close()));
   }
@@ -1192,20 +1319,30 @@ async function compileProjectInternal(options: {
   options = { ...options, runtimeFlags: await runtimeFlagsWithUserSettings(options.runtimeFlags) };
   const { discovered, project } = options;
   const projectFlagsValue = project.config.raw.flags;
-  const projectFlags = typeof projectFlagsValue === "object" && projectFlagsValue !== null && !Array.isArray(projectFlagsValue)
-    ? projectFlagsValue as Record<string, unknown>
-    : {};
+  const projectFlags =
+    typeof projectFlagsValue === "object" && projectFlagsValue !== null && !Array.isArray(projectFlagsValue)
+      ? (projectFlagsValue as Record<string, unknown>)
+      : {};
   const userSettingsValue = options.runtimeFlags?.USER_SETTINGS_FLAGS;
-  const userSettingsFlags = typeof userSettingsValue === "object" && userSettingsValue !== null && !Array.isArray(userSettingsValue)
-    ? userSettingsValue as Record<string, unknown>
-    : {};
-  const introspectEnabled = runtimeBooleanFlag({ runtimeFlags: options.runtimeFlags, projectFlags, userSettingsFlags, profile: options.profile }, "INTROSPECT", "introspect", true);
+  const userSettingsFlags =
+    typeof userSettingsValue === "object" && userSettingsValue !== null && !Array.isArray(userSettingsValue)
+      ? (userSettingsValue as Record<string, unknown>)
+      : {};
+  const introspectEnabled = runtimeBooleanFlag(
+    { runtimeFlags: options.runtimeFlags, projectFlags, userSettingsFlags, profile: options.profile },
+    "INTROSPECT",
+    "introspect",
+    true,
+  );
   let graph: DependencyGraph<DbtNode | DbtSourceNode>;
   const compileErrors: CompileFailure[] = [...(options.preparseErrors ?? [])];
   const compileSkippedIds = new Set(options.preparseSkippedIds ?? []);
   if (options.execute) {
-    const parsedGraph = options.preparsedGraph ?? await renderProject({ ...options, defer: false, favorState: false, selectedResources: new Set(), execute: false, compile: false });
-    const selectedBeforeExecution = options.selectedIds ?? parsedGraph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
+    const parsedGraph =
+      options.preparsedGraph ??
+      (await renderProject({ ...options, defer: false, favorState: false, selectedResources: new Set(), execute: false, compile: false }));
+    const selectedBeforeExecution =
+      options.selectedIds ?? parsedGraph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
     const executeIds = new Set(selectedBeforeExecution);
     const nodeById = new Map(discovered.nodes.map((node) => [node.uniqueId, node]));
     for (const ancestorId of parsedGraph.ancestors(selectedBeforeExecution)) {
@@ -1218,22 +1355,37 @@ async function compileProjectInternal(options: {
       deferSelectedIds: selectedBeforeExecution,
       selectedResources: options.selectedResources ?? selectedBeforeExecution,
       executeIds,
-      compile: true
+      compile: true,
     });
   } else if (options.continueOnError) {
-    const parsedGraph = options.preparsedGraph ?? await renderProject({ ...options, selectedResources: new Set(), compile: false });
-    const selectedResources = options.selectedResources ?? options.selectedIds ?? parsedGraph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
-    graph = await renderProject({ ...options, preparsedGraph: parsedGraph, selectedResources, continueOnError: true, compileErrors, compileSkippedIds, compile: true });
+    const parsedGraph = options.preparsedGraph ?? (await renderProject({ ...options, selectedResources: new Set(), compile: false }));
+    const selectedResources =
+      options.selectedResources ??
+      options.selectedIds ??
+      parsedGraph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
+    graph = await renderProject({
+      ...options,
+      preparsedGraph: parsedGraph,
+      selectedResources,
+      continueOnError: true,
+      compileErrors,
+      compileSkippedIds,
+      compile: true,
+    });
   } else {
-    const parsedGraph = options.preparsedGraph ?? await renderProject({ ...options, selectedResources: new Set(), compile: false });
-    const selectedResources = options.selectedResources ?? options.selectedIds ?? parsedGraph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
+    const parsedGraph = options.preparsedGraph ?? (await renderProject({ ...options, selectedResources: new Set(), compile: false }));
+    const selectedResources =
+      options.selectedResources ??
+      options.selectedIds ??
+      parsedGraph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
     graph = await renderProject({ ...options, preparsedGraph: parsedGraph, selectedResources, compile: true });
     if (options.defer && options.favorState && options.selectedIds === undefined) {
       const selectedForDeferral = graph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
       graph = await renderProject({ ...options, deferSelectedIds: selectedForDeferral, selectedResources, compile: true });
     }
   }
-  const selectedIds = options.selectedIds ?? graph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
+  const selectedIds =
+    options.selectedIds ?? graph.select(options.select ?? "", options.exclude, options.resourceTypes, options.stateSelectors, options.namedSelectors);
   const ordered = graph.topologicalSort(selectedIds);
   const topologicalNodes = graph.topologicalSort();
   const sqlParseSettings = normalizeSqlParseSettings(options.runtimeFlags?.SQLPARSE ?? DEFAULT_SQL_PARSE_SETTINGS);
@@ -1241,8 +1393,9 @@ async function compileProjectInternal(options: {
   for (const node of topologicalNodes) {
     if (node.resourceType === "seed" || node.resourceType === "source" || failedIds.has(node.uniqueId) || compileSkippedIds.has(node.uniqueId)) continue;
     const adapterType = node.adapter ?? options.profile?.adapterType;
-    const cteAdapter = (adapterType ? options.adapters?.get(adapterType) : undefined)
-      ?? (adapterType === undefined || adapterType === options.adapter?.type ? options.adapter : undefined);
+    const cteAdapter =
+      (adapterType ? options.adapters?.get(adapterType) : undefined) ??
+      (adapterType === undefined || adapterType === options.adapter?.type ? options.adapter : undefined);
     node.compiledCode = injectEphemeralCtes(node, discovered, undefined, cteAdapter, sqlParseSettings);
   }
 
@@ -1256,8 +1409,9 @@ async function compileProjectInternal(options: {
       const adapterType = node.adapter ?? adapterTypeForNode(node, options.profile);
       analysisNodesByAdapter.set(adapterType, [...(analysisNodesByAdapter.get(adapterType) ?? []), node]);
     }
-    const strictSchemaAnalysis = options.staticAnalysis === "strict"
-      || options.staticAnalysis === undefined && analysisNodes.some((node) => "rawCode" in node && node.config.staticAnalysis === "strict");
+    const strictSchemaAnalysis =
+      options.staticAnalysis === "strict" ||
+      (options.staticAnalysis === undefined && analysisNodes.some((node) => "rawCode" in node && node.config.staticAnalysis === "strict"));
     const udfSqlSourcesByAdapter = udfSqlSourcesByDiscovery.get(discovered) ?? new Map<string, readonly string[]>();
     const remoteColumns = strictSchemaAnalysis
       ? await remoteSchemaColumnsForAnalysis({
@@ -1268,17 +1422,19 @@ async function compileProjectInternal(options: {
           allNodes: discovered.nodes,
           sources: discovered.sources,
           analysisIds,
-          execute: (options.execute ?? false) && introspectEnabled
+          execute: (options.execute ?? false) && introspectEnabled,
         })
       : new Map<string, DbtAdapterColumn[]>();
     for (const [adapterType, nodes] of analysisNodesByAdapter) {
       const analysisProfile = options.profile
-        ? (adapterType === options.profile.adapterType ? options.profile : profileForAdapterType(options.profile, adapterType))
+        ? adapterType === options.profile.adapterType
+          ? options.profile
+          : profileForAdapterType(options.profile, adapterType)
         : undefined;
       const analysisQuoting = projectQuotingPolicyForAdapter(
         options.project.config,
         adapterType,
-        options.profile?.defaultAdapterType ?? options.profile?.adapterType ?? adapterType
+        options.profile?.defaultAdapterType ?? options.profile?.adapterType ?? adapterType,
       );
       analyzeRenderedModels({
         nodes,
@@ -1290,7 +1446,7 @@ async function compileProjectInternal(options: {
         snowflakeIgnoreCase: analysisQuoting.snowflake_ignore_case === true,
         remoteColumns,
         udfSqlSources: udfSqlSourcesByAdapter.get(adapterType) ?? [],
-        ...(options.staticAnalysis === undefined ? {} : { modeOverride: options.staticAnalysis })
+        ...(options.staticAnalysis === undefined ? {} : { modeOverride: options.staticAnalysis }),
       });
     }
   }
@@ -1316,16 +1472,19 @@ async function compileProjectInternal(options: {
     ...(options.profile ? { adapterType: options.profile.adapterType } : {}),
     ...(options.invocationId ? { invocationId: options.invocationId } : {}),
     ...(options.invocationStartedAt ? { invocationStartedAt: options.invocationStartedAt } : {}),
-    ...(options.runtimeFlags === undefined ? {} : { runtimeFlags: options.runtimeFlags })
+    ...(options.runtimeFlags === undefined ? {} : { runtimeFlags: options.runtimeFlags }),
   });
   const selected = ordered.filter((node): node is DbtNode => node.resourceType !== "source");
   return {
     selected,
-    compiled: selected.filter((node) => node.resourceType !== "seed" && node.config.materialized !== "ephemeral" && !failedIds.has(node.uniqueId) && !compileSkippedIds.has(node.uniqueId)),
+    compiled: selected.filter(
+      (node) =>
+        node.resourceType !== "seed" && node.config.materialized !== "ephemeral" && !failedIds.has(node.uniqueId) && !compileSkippedIds.has(node.uniqueId),
+    ),
     graph,
     manifestPath,
     errors: compileErrors,
-    skippedIds: compileSkippedIds
+    skippedIds: compileSkippedIds,
   };
 }
 

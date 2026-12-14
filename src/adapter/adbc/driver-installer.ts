@@ -47,7 +47,7 @@ function driverPlatforms(): DriverPlatform[] {
   if (process.platform === "linux") {
     return [
       { name: "manylinux_2_17-linux-gnu", arch, suffix: ".so" },
-      { name: "manylinux_2_28-linux-gnu", arch, suffix: ".so" }
+      { name: "manylinux_2_28-linux-gnu", arch, suffix: ".so" },
     ];
   }
   return [];
@@ -68,7 +68,7 @@ function driverArtifact(driverName: DbtCdnAdbcDriverName): DriverArtifact | unde
       version: driver.version,
       ...(entrypoint ? { entrypoint } : {}),
       compressedSha256: checksums.compressed,
-      decompressedSha256: checksums.decompressed
+      decompressedSha256: checksums.decompressed,
     };
   }
   return undefined;
@@ -111,7 +111,7 @@ function hashTransform(hash: ReturnType<typeof createHash>, maximumBytes: number
       }
       hash.update(buffer);
       callback(null, buffer);
-    }
+    },
   });
 }
 
@@ -142,7 +142,7 @@ async function downloadDriver(artifact: DriverArtifact, destination: string): Pr
       hashTransform(compressedHash, MAX_COMPRESSED_DRIVER_BYTES, "compressed driver"),
       createZstdDecompress(),
       hashTransform(decompressedHash, MAX_DRIVER_BYTES, "decompressed driver"),
-      createWriteStream(temporaryPath, { flags: "wx", mode: 0o644 })
+      createWriteStream(temporaryPath, { flags: "wx", mode: 0o644 }),
     );
 
     const actualCompressedSha256 = compressedHash.digest("hex");
@@ -158,7 +158,7 @@ async function downloadDriver(artifact: DriverArtifact, destination: string): Pr
       await rename(temporaryPath, destination);
       installed = true;
     } catch (error) {
-      if (!await isFile(destination)) throw error;
+      if (!(await isFile(destination))) throw error;
     }
     return destination;
   } catch (error) {

@@ -1,6 +1,12 @@
 import { parentPort } from "node:worker_threads";
 import { DbtError } from "../core/errors.js";
-import { parsePropertyYaml, parseUnrenderedPropertyYaml, type ParsedPropertyYaml, type PropertyYamlFileInput, type SerializedPropertyYamlError } from "./yaml-parse.js";
+import {
+  parsePropertyYaml,
+  parseUnrenderedPropertyYaml,
+  type ParsedPropertyYaml,
+  type PropertyYamlFileInput,
+  type SerializedPropertyYamlError,
+} from "./yaml-parse.js";
 
 interface ParseRequest extends PropertyYamlFileInput {
   id: number;
@@ -21,8 +27,8 @@ port.on("message", (request: ParseRequest) => {
       id: request.id,
       result: {
         value: parsePropertyYaml(request.source, request.filePath),
-        unrenderedValue: request.rawSource === undefined ? undefined : parseUnrenderedPropertyYaml(request.rawSource)
-      }
+        unrenderedValue: request.rawSource === undefined ? undefined : parseUnrenderedPropertyYaml(request.rawSource),
+      },
     };
   } catch (error) {
     response = {
@@ -32,9 +38,9 @@ port.on("message", (request: ParseRequest) => {
         error: {
           message: error instanceof Error ? error.message : String(error),
           code: error instanceof DbtError ? error.code : "INVALID_PROPERTY_YAML",
-          ...(error instanceof DbtError && error.filePath !== undefined ? { filePath: error.filePath } : { filePath: request.filePath })
-        } satisfies SerializedPropertyYamlError
-      }
+          ...(error instanceof DbtError && error.filePath !== undefined ? { filePath: error.filePath } : { filePath: request.filePath }),
+        } satisfies SerializedPropertyYamlError,
+      },
     };
   }
   port.postMessage(response);

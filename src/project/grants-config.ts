@@ -20,7 +20,7 @@ export function mergeGrantsConfig(base: unknown, override: unknown): GrantsConfi
     throw new DbtError("grants must be a mapping of privileges to grantee names", { code: "INVALID_GRANTS_CONFIG" });
   }
 
-  const merged = base === undefined ? {} : mergeGrantsConfig(undefined, base) ?? {};
+  const merged = base === undefined ? {} : (mergeGrantsConfig(undefined, base) ?? {});
   for (const [rawPrivilege, rawGrantees] of Object.entries(override as Record<string, unknown>)) {
     const append = rawPrivilege.startsWith("+");
     const privilege = append ? rawPrivilege.slice(1) : rawPrivilege;
@@ -28,9 +28,7 @@ export function mergeGrantsConfig(base: unknown, override: unknown): GrantsConfi
       throw new DbtError("grants privilege names must be non-empty strings", { code: "INVALID_GRANTS_CONFIG" });
     }
     const grantees = asGranteeList(rawGrantees, privilege);
-    merged[privilege] = append
-      ? [...new Set([...(merged[privilege] ?? []), ...grantees])]
-      : grantees;
+    merged[privilege] = append ? [...new Set([...(merged[privilege] ?? []), ...grantees])] : grantees;
   }
   return merged;
 }

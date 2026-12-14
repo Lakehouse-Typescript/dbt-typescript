@@ -15,9 +15,7 @@ export interface NamedSelector {
 }
 
 function mapping(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function selectorArray(value: unknown, label: string, filePath: string, active: Set<object>): void {
@@ -72,7 +70,10 @@ function protectSelectorDefaultTemplates(source: string): { source: string; defa
         blockEnd = next;
       }
     }
-    const blockText = lines.slice(index + 1, blockEnd + 1).map((entry) => entry.replace(/\r?\n$/, "")).join("\n");
+    const blockText = lines
+      .slice(index + 1, blockEnd + 1)
+      .map((entry) => entry.replace(/\r?\n$/, ""))
+      .join("\n");
     const hasJinja = /{{|{%|\{#/.test(`${rawValue}\n${blockText}`);
     if (!hasJinja) {
       output.push(line);
@@ -92,7 +93,11 @@ function protectSelectorDefaultTemplates(source: string): { source: string; defa
     }
     if (typeof template !== "string" || !/{{|{%|\{#/.test(template)) {
       template = `${rawValue.trim()}${blockText ? `\n${blockText}` : ""}`;
-      if (typeof template === "string" && template.length >= 2 && ((template.startsWith("\"") && template.endsWith("\"")) || (template.startsWith("'") && template.endsWith("'")))) {
+      if (
+        typeof template === "string" &&
+        template.length >= 2 &&
+        ((template.startsWith('"') && template.endsWith('"')) || (template.startsWith("'") && template.endsWith("'")))
+      ) {
         template = template.slice(1, -1);
       }
     }
@@ -142,7 +147,7 @@ function validateSelectorDefinition(value: unknown, label: string, filePath: str
         throw new DbtError(`${label} has unknown ${key} option ${JSON.stringify(unexpectedKey)}`, { code: "INVALID_SELECTOR_YAML", filePath });
       }
       const definitions = definition[key];
-      if (!Array.isArray(definitions) || hasIntersection && definitions.length === 0) {
+      if (!Array.isArray(definitions) || (hasIntersection && definitions.length === 0)) {
         throw new DbtError(`${label}.${key} must be a${hasIntersection ? " non-empty" : ""} list`, { code: "INVALID_SELECTOR_YAML", filePath });
       }
       selectorArray(definitions, `${label}.${key}`, filePath, active);
@@ -158,7 +163,11 @@ function validateSelectorDefinition(value: unknown, label: string, filePath: str
         throw new DbtError(`${label} has unknown method option ${JSON.stringify(unexpectedKey)}`, { code: "INVALID_SELECTOR_YAML", filePath });
       }
       const methodValue = definition.value;
-      if (!Object.hasOwn(definition, "value") || methodValue === null || (typeof methodValue !== "string" && typeof methodValue !== "number" && typeof methodValue !== "boolean")) {
+      if (
+        !Object.hasOwn(definition, "value") ||
+        methodValue === null ||
+        (typeof methodValue !== "string" && typeof methodValue !== "number" && typeof methodValue !== "boolean")
+      ) {
         throw new DbtError(`${label}.value must be a string, boolean, or number`, { code: "INVALID_SELECTOR_YAML", filePath });
       }
       for (const key of ["children", "parents", "childrens_parents"]) {
@@ -220,7 +229,10 @@ function evaluateDefault(value: unknown, name: string, context: { targetName?: s
   try {
     if (/{{|{%|\{#/.test(value)) {
       if (!context.targetName) {
-        throw new DbtError(`Selector ${JSON.stringify(name)} uses a target-based default but no profile target is configured`, { code: "PROFILE_TARGET_NOT_FOUND", filePath });
+        throw new DbtError(`Selector ${JSON.stringify(name)} uses a target-based default but no profile target is configured`, {
+          code: "PROFILE_TARGET_NOT_FOUND",
+          filePath,
+        });
       }
       const environment = new nunjucks.Environment(null, { autoescape: false, throwOnUndefined: false, noCache: true });
       installJinjaExtensions(environment);
@@ -235,16 +247,23 @@ function evaluateDefault(value: unknown, name: string, context: { targetName?: s
     return !["", "false", "0", "none", "null"].includes(normalized);
   } catch (error) {
     if (error instanceof DbtError) throw error;
-    throw new DbtError(`Could not render default for selector ${JSON.stringify(name)}: ${error instanceof Error ? error.message : String(error)}`, { code: "INVALID_SELECTOR_YAML", filePath, cause: error });
+    throw new DbtError(`Could not render default for selector ${JSON.stringify(name)}: ${error instanceof Error ? error.message : String(error)}`, {
+      code: "INVALID_SELECTOR_YAML",
+      filePath,
+      cause: error,
+    });
   }
 }
 
-export async function loadProjectSelectors(projectRoot: string, context: {
-  targetName?: string;
-  target?: Record<string, unknown>;
-  render?: (source: string, filePath: string) => string;
-  resolveDefaults?: boolean;
-} = {}): Promise<NamedSelector[]> {
+export async function loadProjectSelectors(
+  projectRoot: string,
+  context: {
+    targetName?: string;
+    target?: Record<string, unknown>;
+    render?: (source: string, filePath: string) => string;
+    resolveDefaults?: boolean;
+  } = {},
+): Promise<NamedSelector[]> {
   const filePath = path.join(projectRoot, "selectors.yml");
   try {
     await access(filePath);
@@ -297,14 +316,18 @@ export async function loadProjectSelectors(projectRoot: string, context: {
     const defaultIsDeferred = context.resolveDefaults === false && typeof definition.default === "string" && /{{|{%|\{#/.test(definition.default);
     const isDefault = defaultIsDeferred ? false : evaluateDefault(definition.default, name, context, filePath);
     if (isDefault) {
-      if (defaultName) throw new DbtError(`Selectors ${JSON.stringify(defaultName)} and ${JSON.stringify(name)} are both marked as default`, { code: "MULTIPLE_DEFAULT_SELECTORS", filePath });
+      if (defaultName)
+        throw new DbtError(`Selectors ${JSON.stringify(defaultName)} and ${JSON.stringify(name)} are both marked as default`, {
+          code: "MULTIPLE_DEFAULT_SELECTORS",
+          filePath,
+        });
       defaultName = name;
     }
     selectors.push({
       name,
       definition: definition.definition,
       ...(isDefault ? { default: true } : {}),
-      ...(typeof definition.description === "string" ? { description: definition.description } : {})
+      ...(typeof definition.description === "string" ? { description: definition.description } : {}),
     });
   }
   return selectors;

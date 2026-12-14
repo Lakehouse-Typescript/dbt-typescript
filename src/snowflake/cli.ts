@@ -11,7 +11,7 @@ import {
   planSnowflakeQueryPerformanceQuery,
   planSnowflakeWarehouseUsageQuery,
   querySnowflakeQueryPerformance,
-  querySnowflakeWarehouseUsage
+  querySnowflakeWarehouseUsage,
 } from "./analytics.js";
 import type { SnowflakeAnalyticsGrain, SnowflakeQueryPerformanceRequest, SnowflakeWarehouseUsageRequest } from "./analytics.js";
 
@@ -78,7 +78,7 @@ function parseArguments(argv: string[]): SnowflakeAnalyticsArguments {
     output: "table",
     compile: false,
     help,
-    version
+    version,
   };
   const valueOptions: Record<string, keyof SnowflakeAnalyticsArguments> = {
     "--start-time": "startTime",
@@ -92,7 +92,7 @@ function parseArguments(argv: string[]): SnowflakeAnalyticsArguments {
     "--project-dir": "projectDirectory",
     "--profiles-dir": "profilesDirectory",
     "--profile": "profileName",
-    "--target": "targetName"
+    "--target": "targetName",
   };
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -129,7 +129,8 @@ function parseArguments(argv: string[]): SnowflakeAnalyticsArguments {
       output.grain = value;
     } else if (key === "limit") {
       const parsed = Number(value);
-      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 10_000) throw new DbtError("--limit must be an integer between 1 and 10000", { code: "CLI_USAGE" });
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 10_000)
+        throw new DbtError("--limit must be an integer between 1 and 10000", { code: "CLI_USAGE" });
       output.limit = parsed;
     } else if (key === "output") {
       if (value !== "table" && value !== "json" && value !== "csv") throw new DbtError("--output must be table, json, or csv", { code: "CLI_USAGE" });
@@ -163,7 +164,7 @@ function usageRequest(args: SnowflakeAnalyticsArguments): SnowflakeWarehouseUsag
     ...timeRange(args),
     ...(args.warehouse === undefined ? {} : { warehouse: args.warehouse }),
     grain: args.grain,
-    limit: args.limit
+    limit: args.limit,
   };
 }
 
@@ -174,7 +175,7 @@ function performanceRequest(args: SnowflakeAnalyticsArguments): SnowflakeQueryPe
     ...(args.user === undefined ? {} : { user: args.user }),
     ...(args.queryTag === undefined ? {} : { queryTag: args.queryTag }),
     grain: args.grain,
-    limit: args.limit
+    limit: args.limit,
   };
 }
 
@@ -216,10 +217,12 @@ async function analyticsContext(args: SnowflakeAnalyticsArguments): Promise<{ ad
   const profile = await loadProfile(project, {
     ...(args.profilesDirectory === undefined ? {} : { profilesDirectory: args.profilesDirectory }),
     ...(args.profileName === undefined ? {} : { profileName: args.profileName }),
-    ...(args.targetName === undefined ? {} : { targetName: args.targetName })
+    ...(args.targetName === undefined ? {} : { targetName: args.targetName }),
   });
   if (profile.adapterType !== "snowflake") {
-    throw new DbtError(`Snowflake analytics requires a Snowflake profile target (received ${profile.adapterType})`, { code: "SNOWFLAKE_ANALYTICS_ADAPTER_REQUIRED" });
+    throw new DbtError(`Snowflake analytics requires a Snowflake profile target (received ${profile.adapterType})`, {
+      code: "SNOWFLAKE_ANALYTICS_ADAPTER_REQUIRED",
+    });
   }
   const adapter = await createAdapterForProfile(profile, { baseDirectory: project.root });
   if (!adapter) throw new DbtError("No Snowflake adapter is registered for this project", { code: "ADAPTER_NOT_FOUND" });
@@ -238,9 +241,10 @@ export async function runSnowflakeAnalyticsCommand(argv: string[]): Promise<numb
   }
 
   const request = args.command === "warehouse-usage" ? usageRequest(args) : performanceRequest(args);
-  const sql = args.command === "warehouse-usage"
-    ? planSnowflakeWarehouseUsageQuery(request as SnowflakeWarehouseUsageRequest)
-    : planSnowflakeQueryPerformanceQuery(request as SnowflakeQueryPerformanceRequest);
+  const sql =
+    args.command === "warehouse-usage"
+      ? planSnowflakeWarehouseUsageQuery(request as SnowflakeWarehouseUsageRequest)
+      : planSnowflakeQueryPerformanceQuery(request as SnowflakeQueryPerformanceRequest);
   if (args.compile) {
     console.log(redactDbtSecretValues(sql));
     return 0;
@@ -249,9 +253,10 @@ export async function runSnowflakeAnalyticsCommand(argv: string[]): Promise<numb
   const { adapter, profile } = await analyticsContext(args);
   try {
     await adapter.connect(profile);
-    const result = args.command === "warehouse-usage"
-      ? await querySnowflakeWarehouseUsage(adapter, request as SnowflakeWarehouseUsageRequest)
-      : await querySnowflakeQueryPerformance(adapter, request as SnowflakeQueryPerformanceRequest);
+    const result =
+      args.command === "warehouse-usage"
+        ? await querySnowflakeWarehouseUsage(adapter, request as SnowflakeWarehouseUsageRequest)
+        : await querySnowflakeQueryPerformance(adapter, request as SnowflakeQueryPerformanceRequest);
     await printResult(result, args.output, args.csvFile);
   } finally {
     await adapter.close();

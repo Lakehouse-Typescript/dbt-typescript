@@ -48,13 +48,17 @@ function escapeJsonStringNonAscii(value: string): string {
 }
 
 function htmlSafeJson(value: string): string {
-  return value.replace(/[<>&\u2028\u2029]/g, (character) => ({
-    "<": "\\u003c",
-    ">": "\\u003e",
-    "&": "\\u0026",
-    "\u2028": "\\u2028",
-    "\u2029": "\\u2029"
-  })[character] ?? character);
+  return value.replace(
+    /[<>&\u2028\u2029]/g,
+    (character) =>
+      ({
+        "<": "\\u003c",
+        ">": "\\u003e",
+        "&": "\\u0026",
+        "\u2028": "\\u2028",
+        "\u2029": "\\u2029",
+      })[character] ?? character,
+  );
 }
 
 export function jinjaTojsonFilter(value: unknown, arguments_: unknown[], context: JinjaTojsonContext): string {
@@ -62,35 +66,33 @@ export function jinjaTojsonFilter(value: unknown, arguments_: unknown[], context
     throw new DbtError(message, {
       code: context.code,
       ...(context.filePath === undefined ? {} : { filePath: context.filePath }),
-      ...(cause === undefined ? {} : { cause })
+      ...(cause === undefined ? {} : { cause }),
     });
   };
 
   const lastArgument = arguments_.at(-1);
-  const hasKeywords = typeof lastArgument === "object" && lastArgument !== null && !Array.isArray(lastArgument)
-    && Object.hasOwn(lastArgument, "__keywords");
+  const hasKeywords = typeof lastArgument === "object" && lastArgument !== null && !Array.isArray(lastArgument) && Object.hasOwn(lastArgument, "__keywords");
   const positional = hasKeywords ? arguments_.slice(0, -1) : arguments_;
-  const keywords = hasKeywords ? lastArgument as Record<string, unknown> : {};
+  const keywords = hasKeywords ? (lastArgument as Record<string, unknown>) : {};
   if (positional.length > 1) fail("tojson filter accepts indent");
   const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && key !== "indent");
   if (unexpectedOption) fail(`tojson filter does not accept ${JSON.stringify(unexpectedOption)}`);
   if (positional.length > 0 && Object.hasOwn(keywords, "indent")) fail("tojson filter received indent more than once");
 
   const indentValue = positional.length > 0 ? positional[0] : keywords.indent;
-  if (indentValue !== undefined && indentValue !== null
-    && typeof indentValue !== "string"
-    && (typeof indentValue !== "number" || !Number.isInteger(indentValue))) {
+  if (
+    indentValue !== undefined &&
+    indentValue !== null &&
+    typeof indentValue !== "string" &&
+    (typeof indentValue !== "number" || !Number.isInteger(indentValue))
+  ) {
     fail("tojson filter indent must be an integer or string");
   }
-  const indent: string | number | undefined = typeof indentValue === "string" || typeof indentValue === "number"
-    ? indentValue
-    : undefined;
+  const indent: string | number | undefined = typeof indentValue === "string" || typeof indentValue === "number" ? indentValue : undefined;
 
   let serialized: string | undefined;
   try {
-    serialized = indent === undefined
-      ? JSON.stringify(value)
-      : JSON.stringify(value, undefined, "x");
+    serialized = indent === undefined ? JSON.stringify(value) : JSON.stringify(value, undefined, "x");
   } catch (error) {
     fail("tojson filter could not serialize value as JSON", error);
   }

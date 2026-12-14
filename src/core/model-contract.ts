@@ -4,9 +4,7 @@ import type { ColumnProperty, DbtAdapter, DbtConstraint, DbtModelConstraintSuppo
 
 function contractConfig(config: ModelConfig): Record<string, unknown> {
   const value = config.contract;
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 export function hasEnforcedModelContract(config: ModelConfig): boolean {
@@ -15,9 +13,7 @@ export function hasEnforcedModelContract(config: ModelConfig): boolean {
 
 export function validateModelContractConfiguration(node: DbtNode, materialized: string, adapterType?: string): void {
   const constraints = [...(node.constraints ?? []), ...node.columns.flatMap((column) => column.constraints ?? [])];
-  const clickhouseColumnOptions = adapterType === "clickhouse"
-    ? node.columns.filter((column) => column.codec !== undefined || column.ttl !== undefined)
-    : [];
+  const clickhouseColumnOptions = adapterType === "clickhouse" ? node.columns.filter((column) => column.codec !== undefined || column.ttl !== undefined) : [];
   if (!hasEnforcedModelContract(node.config)) {
     if (constraints.length > 0 || clickhouseColumnOptions.length > 0) {
       throw new DbtError(`Model ${node.name} must enforce a contract to use constraints, codec, or ttl`, { code: "INVALID_MODEL_CONTRACT" });
@@ -25,22 +21,35 @@ export function validateModelContractConfiguration(node: DbtNode, materialized: 
     return;
   }
   for (const column of clickhouseColumnOptions) {
-    if (column.codec !== undefined && !column.codec.trim()) throw new DbtError(`Model ${node.name} column ${JSON.stringify(column.name)} codec must be a non-empty expression`, { code: "INVALID_MODEL_CONTRACT" });
-    if (column.ttl !== undefined && !column.ttl.trim()) throw new DbtError(`Model ${node.name} column ${JSON.stringify(column.name)} ttl must be a non-empty expression`, { code: "INVALID_MODEL_CONTRACT" });
+    if (column.codec !== undefined && !column.codec.trim())
+      throw new DbtError(`Model ${node.name} column ${JSON.stringify(column.name)} codec must be a non-empty expression`, { code: "INVALID_MODEL_CONTRACT" });
+    if (column.ttl !== undefined && !column.ttl.trim())
+      throw new DbtError(`Model ${node.name} column ${JSON.stringify(column.name)} ttl must be a non-empty expression`, { code: "INVALID_MODEL_CONTRACT" });
   }
   const normalizedMaterialization = materialized.toLowerCase();
   const clickhouseMaterializedView = normalizedMaterialization === "materialized_view" && adapterType === "clickhouse";
   const databricksStreamingTable = normalizedMaterialization === "streaming_table" && adapterType === "databricks";
   const databricksMaterializedView = normalizedMaterialization === "materialized_view" && adapterType === "databricks";
-  if (!clickhouseMaterializedView && !databricksStreamingTable && !databricksMaterializedView
-    && normalizedMaterialization !== "table" && normalizedMaterialization !== "view" && normalizedMaterialization !== "incremental"
-    && normalizedMaterialization !== "distributed_table" && normalizedMaterialization !== "distributed_incremental") {
-    throw new DbtError(`Model ${node.name} uses an enforced contract with unsupported materialization ${JSON.stringify(materialized)}`, { code: "UNSUPPORTED_MODEL_CONTRACT_MATERIALIZATION" });
+  if (
+    !clickhouseMaterializedView &&
+    !databricksStreamingTable &&
+    !databricksMaterializedView &&
+    normalizedMaterialization !== "table" &&
+    normalizedMaterialization !== "view" &&
+    normalizedMaterialization !== "incremental" &&
+    normalizedMaterialization !== "distributed_table" &&
+    normalizedMaterialization !== "distributed_incremental"
+  ) {
+    throw new DbtError(`Model ${node.name} uses an enforced contract with unsupported materialization ${JSON.stringify(materialized)}`, {
+      code: "UNSUPPORTED_MODEL_CONTRACT_MATERIALIZATION",
+    });
   }
   if (normalizedMaterialization === "incremental" || normalizedMaterialization === "distributed_incremental") {
     const schemaChange = node.config.onSchemaChange ?? node.config.on_schema_change;
     if (schemaChange !== "append_new_columns" && schemaChange !== "fail") {
-      throw new DbtError(`Incremental model ${node.name} has an enforced contract and must set on_schema_change to append_new_columns or fail`, { code: "INVALID_MODEL_CONTRACT" });
+      throw new DbtError(`Incremental model ${node.name} has an enforced contract and must set on_schema_change to append_new_columns or fail`, {
+        code: "INVALID_MODEL_CONTRACT",
+      });
     }
   }
   contractColumns(node);
@@ -56,9 +65,9 @@ export function enforcedModelContract(node: DbtNode): DbtModelContract | undefin
       dataType: column.dataType ?? "",
       ...(column.codec === undefined ? {} : { codec: column.codec }),
       ...(column.ttl === undefined ? {} : { ttl: column.ttl }),
-      ...(column.constraints ? { constraints: column.constraints } : {})
+      ...(column.constraints ? { constraints: column.constraints } : {}),
     })),
-    ...(node.constraints ? { constraints: node.constraints } : {})
+    ...(node.constraints ? { constraints: node.constraints } : {}),
   };
 }
 
@@ -74,9 +83,7 @@ function contractType(type: string, adapterType: string, aliasTypes: boolean): s
 
 function constraintPrefix(adapter: DbtAdapter, constraint: DbtConstraint): string {
   if (adapter.type === "bigquery" && (constraint.type === "not_null" || constraint.type === "primary_key")) return "";
-  return typeof constraint.name === "string" && constraint.name.trim()
-    ? `CONSTRAINT ${adapter.quote(constraint.name.trim())} `
-    : "";
+  return typeof constraint.name === "string" && constraint.name.trim() ? `CONSTRAINT ${adapter.quote(constraint.name.trim())} ` : "";
 }
 
 function constraintSupport(adapter: DbtAdapter, constraintType: string, materialized: string): DbtModelConstraintSupport {
@@ -100,15 +107,12 @@ function warnConstraintSupport(adapter: DbtAdapter, node: DbtNode, materialized:
 }
 
 function constraintColumns(constraint: DbtConstraint, fallback?: string): string[] {
-  return constraint.columns?.filter((column) => typeof column === "string" && column.length > 0)
-    ?? (fallback ? [fallback] : []);
+  return constraint.columns?.filter((column) => typeof column === "string" && column.length > 0) ?? (fallback ? [fallback] : []);
 }
 
 function constraintToColumns(constraint: DbtConstraint): string[] {
   if (Array.isArray(constraint.toColumns)) return constraint.toColumns;
-  return Array.isArray(constraint.to_columns)
-    ? constraint.to_columns.filter((column): column is string => typeof column === "string")
-    : [];
+  return Array.isArray(constraint.to_columns) ? constraint.to_columns.filter((column): column is string => typeof column === "string") : [];
 }
 
 function renderConstraint(adapter: DbtAdapter, constraint: DbtConstraint, columnName?: string): string | undefined {
@@ -127,12 +131,14 @@ function renderConstraint(adapter: DbtAdapter, constraint: DbtConstraint, column
       return `${prefix}CHECK (${columns.map((column) => `${adapter.quote(column)} IS NOT NULL`).join(" AND ")})`;
     case "unique":
     case "primary_key": {
-      if (columnName && (constraint.columns === undefined || constraint.columns.length === 0)) return `${prefix}${constraint.type === "unique" ? "UNIQUE" : "PRIMARY KEY"}${unenforced}`;
+      if (columnName && (constraint.columns === undefined || constraint.columns.length === 0))
+        return `${prefix}${constraint.type === "unique" ? "UNIQUE" : "PRIMARY KEY"}${unenforced}`;
       if (columns.length === 0) throw new DbtError(`A ${constraint.type} constraint requires columns`, { code: "INVALID_MODEL_CONSTRAINT" });
       return `${prefix}${constraint.type === "unique" ? "UNIQUE" : "PRIMARY KEY"} (${columns.map((column) => adapter.quote(column)).join(", ")})${unenforced}`;
     }
     case "foreign_key": {
-      if (!constraint.toRelation) throw new DbtError("A foreign_key constraint must resolve to a model or source relation", { code: "INVALID_CONSTRAINT_REFERENCE" });
+      if (!constraint.toRelation)
+        throw new DbtError("A foreign_key constraint must resolve to a model or source relation", { code: "INVALID_CONSTRAINT_REFERENCE" });
       const localColumns = columnName ? [columnName] : columns;
       if (localColumns.length === 0) throw new DbtError("A foreign_key constraint requires columns", { code: "INVALID_MODEL_CONSTRAINT" });
       const targetColumns = constraintToColumns(constraint);
@@ -144,39 +150,45 @@ function renderConstraint(adapter: DbtAdapter, constraint: DbtConstraint, column
       return `${prefix}FOREIGN KEY (${localColumns.map((column) => adapter.quote(column)).join(", ")}) REFERENCES ${references}${unenforced}`;
     }
     case "check": {
-      if (typeof constraint.expression !== "string" || !constraint.expression.trim()) throw new DbtError("A check constraint requires an expression", { code: "INVALID_MODEL_CONSTRAINT" });
+      if (typeof constraint.expression !== "string" || !constraint.expression.trim())
+        throw new DbtError("A check constraint requires an expression", { code: "INVALID_MODEL_CONSTRAINT" });
       return `${prefix}CHECK (${constraint.expression})`;
     }
     case "custom": {
-      if (typeof constraint.expression !== "string" || !constraint.expression.trim()) throw new DbtError("A custom constraint requires an expression", { code: "INVALID_MODEL_CONSTRAINT" });
+      if (typeof constraint.expression !== "string" || !constraint.expression.trim())
+        throw new DbtError("A custom constraint requires an expression", { code: "INVALID_MODEL_CONSTRAINT" });
       return `${prefix}${constraint.expression}`;
     }
     default:
-      throw new DbtError(`Constraint type ${JSON.stringify(constraint.type)} is not supported by the ${adapter.type} adapter`, { code: "UNSUPPORTED_MODEL_CONSTRAINT" });
+      throw new DbtError(`Constraint type ${JSON.stringify(constraint.type)} is not supported by the ${adapter.type} adapter`, {
+        code: "UNSUPPORTED_MODEL_CONSTRAINT",
+      });
   }
 }
 
 export function renderContractTableSchema(adapter: DbtAdapter, contract: DbtModelContract): string {
-  const modelNotNullColumns = adapter.type === "bigquery" || adapter.type === "exasol"
-    ? new Set((contract.constraints ?? []).filter((constraint) => constraint.type === "not_null").flatMap((constraint) => constraintColumns(constraint)))
-    : new Set<string>();
+  const modelNotNullColumns =
+    adapter.type === "bigquery" || adapter.type === "exasol"
+      ? new Set((contract.constraints ?? []).filter((constraint) => constraint.type === "not_null").flatMap((constraint) => constraintColumns(constraint)))
+      : new Set<string>();
   const columnDefinitions = contract.columns.map((column) => {
     if (!column.dataType.trim()) throw new DbtError(`Contract column ${JSON.stringify(column.name)} is missing data_type`, { code: "INVALID_MODEL_CONTRACT" });
     let definition = `${adapter.quote(column.name)} ${contractType(column.dataType, adapter.type, contract.aliasTypes)}`;
     if (adapter.type === "clickhouse") {
       if (column.codec !== undefined) {
-        if (!column.codec.trim()) throw new DbtError(`Contract column ${JSON.stringify(column.name)} codec must be a non-empty expression`, { code: "INVALID_MODEL_CONTRACT" });
+        if (!column.codec.trim())
+          throw new DbtError(`Contract column ${JSON.stringify(column.name)} codec must be a non-empty expression`, { code: "INVALID_MODEL_CONTRACT" });
         definition += ` CODEC(${column.codec.trim()})`;
       }
       if (column.ttl !== undefined) {
-        if (!column.ttl.trim()) throw new DbtError(`Contract column ${JSON.stringify(column.name)} ttl must be a non-empty expression`, { code: "INVALID_MODEL_CONTRACT" });
+        if (!column.ttl.trim())
+          throw new DbtError(`Contract column ${JSON.stringify(column.name)} ttl must be a non-empty expression`, { code: "INVALID_MODEL_CONTRACT" });
         definition += ` TTL ${column.ttl.trim()}`;
       }
     }
-    const constraints = [
-      ...(column.constraints ?? []),
-      ...(modelNotNullColumns.has(column.name) ? [{ type: "not_null" }] : [])
-    ].map((constraint) => renderConstraint(adapter, constraint, column.name)).filter((value): value is string => value !== undefined);
+    const constraints = [...(column.constraints ?? []), ...(modelNotNullColumns.has(column.name) ? [{ type: "not_null" }] : [])]
+      .map((constraint) => renderConstraint(adapter, constraint, column.name))
+      .filter((value): value is string => value !== undefined);
     return [definition, ...constraints].join(" ");
   });
   const modelConstraints = (contract.constraints ?? [])
@@ -188,7 +200,10 @@ export function renderContractTableSchema(adapter: DbtAdapter, contract: DbtMode
 
 function canonicalType(type: string, adapterType: string, aliasTypes: boolean, contractType = false): string {
   let normalized = type.trim().toLowerCase().replace(/\s+/g, " ");
-  normalized = normalized.replace(/\([^()]*\)/g, "").replace(/\s+/g, " ").trim();
+  normalized = normalized
+    .replace(/\([^()]*\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 
   if (normalized === "string") {
     if (contractType && !aliasTypes) return normalized;
@@ -205,7 +220,7 @@ function canonicalType(type: string, adapterType: string, aliasTypes: boolean, c
     int8: "bigint",
     float4: "real",
     float8: "double precision",
-    decimal: "numeric"
+    decimal: "numeric",
   };
   normalized = commonAliases[normalized] ?? normalized;
 
@@ -215,11 +230,11 @@ function canonicalType(type: string, adapterType: string, aliasTypes: boolean, c
       bigint: "decimal",
       smallint: "decimal",
       tinyint: "decimal",
-      "double": "double precision",
+      double: "double precision",
       float: "double precision",
       numeric: "decimal",
       "character varying": "varchar",
-      "timestamp without time zone": "timestamp"
+      "timestamp without time zone": "timestamp",
     };
     normalized = exasolAliases[normalized] ?? normalized;
   }
@@ -229,7 +244,7 @@ function canonicalType(type: string, adapterType: string, aliasTypes: boolean, c
       float: "double precision",
       "character varying": "varchar",
       "timestamp without time zone": "timestamp",
-      "timestamp with time zone": "timestamptz"
+      "timestamp with time zone": "timestamptz",
     };
     return postgresAliases[normalized] ?? normalized;
   }
@@ -239,7 +254,7 @@ function canonicalType(type: string, adapterType: string, aliasTypes: boolean, c
       text: "varchar",
       "character varying": "varchar",
       float: "real",
-      "double": "double precision"
+      double: "double precision",
     };
     return duckDbAliases[normalized] ?? normalized;
   }
@@ -254,7 +269,9 @@ function contractColumns(node: DbtNode): ColumnProperty[] {
   for (const column of node.columns) {
     const normalizedName = column.name.toLowerCase();
     if (names.has(normalizedName)) {
-      throw new DbtError(`Model ${node.name} declares column ${JSON.stringify(column.name)} more than once in its contract`, { code: "INVALID_MODEL_CONTRACT" });
+      throw new DbtError(`Model ${node.name} declares column ${JSON.stringify(column.name)} more than once in its contract`, {
+        code: "INVALID_MODEL_CONTRACT",
+      });
     }
     names.add(normalizedName);
     if (!column.dataType?.trim()) {
@@ -274,10 +291,14 @@ function contractColumns(node: DbtNode): ColumnProperty[] {
     for (const name of constraintColumns) {
       const normalizedName = name.toLowerCase();
       if (!names.has(normalizedName)) {
-        throw new DbtError(`Model-level ${constraint.type} constraint on ${node.name} references unknown column ${JSON.stringify(name)}`, { code: "INVALID_MODEL_CONSTRAINT" });
+        throw new DbtError(`Model-level ${constraint.type} constraint on ${node.name} references unknown column ${JSON.stringify(name)}`, {
+          code: "INVALID_MODEL_CONSTRAINT",
+        });
       }
       if (seenColumns.has(normalizedName)) {
-        throw new DbtError(`Model-level ${constraint.type} constraint on ${node.name} repeats column ${JSON.stringify(name)}`, { code: "INVALID_MODEL_CONSTRAINT" });
+        throw new DbtError(`Model-level ${constraint.type} constraint on ${node.name} repeats column ${JSON.stringify(name)}`, {
+          code: "INVALID_MODEL_CONSTRAINT",
+        });
       }
       seenColumns.add(normalizedName);
     }
@@ -305,14 +326,18 @@ export async function prepareModelSqlForContract(options: {
   const columns = contractColumns(node);
   const query = stripTrailingSemicolons(adapter.getModelContractQuery?.(options.materialized, options.sql) ?? options.sql);
   if (typeof adapter.getColumnsInQuery !== "function") {
-    throw new DbtError(`Adapter ${adapter.type} cannot inspect query columns required by enforced model contracts`, { code: "UNSUPPORTED_MODEL_CONTRACT_ADAPTER" });
+    throw new DbtError(`Adapter ${adapter.type} cannot inspect query columns required by enforced model contracts`, {
+      code: "UNSUPPORTED_MODEL_CONTRACT_ADAPTER",
+    });
   }
   const queryColumns = await adapter.getColumnsInQuery(query, options.sqlHeader);
   const actualByName = new Map<string, (typeof queryColumns)[number]>();
   for (const column of queryColumns) {
     const key = column.name.toLowerCase();
     if (actualByName.has(key)) {
-      throw new DbtError(`Model ${node.name} query returns duplicate column names and cannot satisfy its enforced contract`, { code: "MODEL_CONTRACT_MISMATCH" });
+      throw new DbtError(`Model ${node.name} query returns duplicate column names and cannot satisfy its enforced contract`, {
+        code: "MODEL_CONTRACT_MISMATCH",
+      });
     }
     actualByName.set(key, column);
   }
@@ -323,7 +348,7 @@ export async function prepareModelSqlForContract(options: {
   if (missing.length > 0 || unexpected.length > 0) {
     throw new DbtError(
       `Model ${node.name} query does not match its enforced contract. Missing columns: ${missing.length ? missing.join(", ") : "none"}. Unexpected columns: ${unexpected.length ? unexpected.join(", ") : "none"}.`,
-      { code: "MODEL_CONTRACT_MISMATCH" }
+      { code: "MODEL_CONTRACT_MISMATCH" },
     );
   }
 
@@ -335,12 +360,16 @@ export async function prepareModelSqlForContract(options: {
     return [`${column.name}: expected ${column.dataType}, got ${actual.type}`];
   });
   if (mismatches.length > 0) {
-    throw new DbtError(`Model ${node.name} query does not match its enforced contract data types: ${mismatches.join("; ")}`, { code: "MODEL_CONTRACT_MISMATCH" });
+    throw new DbtError(`Model ${node.name} query does not match its enforced contract data types: ${mismatches.join("; ")}`, {
+      code: "MODEL_CONTRACT_MISMATCH",
+    });
   }
 
-  if (options.materialized.toLowerCase() === "incremental" && !options.fullRefresh && await adapter.relationExists(options.relation)) {
+  if (options.materialized.toLowerCase() === "incremental" && !options.fullRefresh && (await adapter.relationExists(options.relation))) {
     if (adapter.supportsIncrementalContracts !== true) {
-      throw new DbtError(`Adapter ${adapter.type} does not support enforced contracts on existing incremental models`, { code: "UNSUPPORTED_MODEL_CONTRACT_ADAPTER" });
+      throw new DbtError(`Adapter ${adapter.type} does not support enforced contracts on existing incremental models`, {
+        code: "UNSUPPORTED_MODEL_CONTRACT_ADAPTER",
+      });
     }
     const targetColumns = await adapter.getColumnsInRelation(options.relation);
     const targetNames = new Set(targetColumns.map((column) => column.name));
@@ -356,27 +385,31 @@ export async function prepareModelSqlForContract(options: {
     const schemaChange = node.config.onSchemaChange ?? node.config.on_schema_change;
     const constrainedMissing = missingTarget.filter((name) => {
       const columnConstraint = columns.find((column) => column.name === name)?.constraints?.length;
-      const modelConstraint = (node.constraints ?? []).some((constraint) => constraint.columns?.some((columnName) => columnName.toLowerCase() === name.toLowerCase()));
+      const modelConstraint = (node.constraints ?? []).some((constraint) =>
+        constraint.columns?.some((columnName) => columnName.toLowerCase() === name.toLowerCase()),
+      );
       return columnConstraint || modelConstraint;
     });
     if (constrainedMissing.length > 0 && schemaChange === "append_new_columns") {
       throw new DbtError(
         `Existing incremental model ${node.name} adds constrained columns ${constrainedMissing.join(", ")}; run with --full-refresh to create the columns with their declared constraints`,
-        { code: "CONTRACT_CONSTRAINT_REQUIRES_FULL_REFRESH" }
+        { code: "CONTRACT_CONSTRAINT_REQUIRES_FULL_REFRESH" },
       );
     }
     if (unexpectedTarget.length > 0 || changedTargetTypes.length > 0 || (missingTarget.length > 0 && schemaChange === "fail")) {
       throw new DbtError(
         `Existing incremental model ${node.name} does not match its enforced contract. Missing columns: ${missingTarget.length ? missingTarget.join(", ") : "none"}. Unexpected columns: ${unexpectedTarget.length ? unexpectedTarget.join(", ") : "none"}. Type differences: ${changedTargetTypes.length ? changedTargetTypes.join("; ") : "none"}.`,
-        { code: "MODEL_CONTRACT_MISMATCH" }
+        { code: "MODEL_CONTRACT_MISMATCH" },
       );
     }
   }
 
-  const projection = columns.map((column) => {
-    const actual = actualByName.get(column.name.toLowerCase());
-    if (!actual) return "";
-    return `${adapter.quote(actual.name)} AS ${adapter.quote(column.name)}`;
-  }).join(", ");
+  const projection = columns
+    .map((column) => {
+      const actual = actualByName.get(column.name.toLowerCase());
+      if (!actual) return "";
+      return `${adapter.quote(actual.name)} AS ${adapter.quote(column.name)}`;
+    })
+    .join(", ");
   return `SELECT ${projection} FROM (\n${query}\n) AS ${adapter.quote("__dbt_contract_source")}`;
 }

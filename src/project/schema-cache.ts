@@ -13,10 +13,13 @@ interface CachedValue<T> {
 interface PersistedSchemaCache {
   version: typeof SCHEMA_CACHE_VERSION;
   identity: string;
-  entries: Record<string, {
-    metadata?: CachedValue<DbtRelationMetadata | null>;
-    columns?: CachedValue<DbtAdapterColumn[]>;
-  }>;
+  entries: Record<
+    string,
+    {
+      metadata?: CachedValue<DbtRelationMetadata | null>;
+      columns?: CachedValue<DbtAdapterColumn[]>;
+    }
+  >;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -24,28 +27,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isCachedValue<T>(value: unknown, validate: (candidate: unknown) => candidate is T): value is CachedValue<T> {
-  return isRecord(value) && typeof value.cachedAt === "number" && Number.isFinite(value.cachedAt)
-    && validate(value.value);
+  return isRecord(value) && typeof value.cachedAt === "number" && Number.isFinite(value.cachedAt) && validate(value.value);
 }
 
 function isMetadata(value: unknown): value is DbtRelationMetadata | null {
-  return value === null || (isRecord(value) && typeof value.type === "string"
-    && (value.isIceberg === undefined || typeof value.isIceberg === "boolean")
-    && (value.isTransient === undefined || typeof value.isTransient === "boolean"));
+  return (
+    value === null ||
+    (isRecord(value) &&
+      typeof value.type === "string" &&
+      (value.isIceberg === undefined || typeof value.isIceberg === "boolean") &&
+      (value.isTransient === undefined || typeof value.isTransient === "boolean"))
+  );
 }
 
 function isColumns(value: unknown): value is DbtAdapterColumn[] {
-  return Array.isArray(value) && value.every((column) => isRecord(column)
-    && typeof column.name === "string" && typeof column.type === "string");
+  return Array.isArray(value) && value.every((column) => isRecord(column) && typeof column.name === "string" && typeof column.type === "string");
 }
 
 function cacheIdentity(project: DbtProject, profile: DbtProfile | undefined, adapterType: string): string {
-  return JSON.stringify([
-    path.resolve(project.root),
-    profile?.profileName ?? "",
-    profile?.targetName ?? "",
-    adapterType
-  ]);
+  return JSON.stringify([path.resolve(project.root), profile?.profileName ?? "", profile?.targetName ?? "", adapterType]);
 }
 
 function cachePath(project: DbtProject, identity: string): string {
@@ -62,7 +62,7 @@ export async function loadSchemaCache(
   profile: DbtProfile | undefined,
   adapterType: string,
   relationCache: DbtRelationCache,
-  refreshIntervals: ReadonlyMap<string, number>
+  refreshIntervals: ReadonlyMap<string, number>,
 ): Promise<void> {
   const identity = cacheIdentity(project, profile, adapterType);
   let raw: string;
@@ -80,8 +80,8 @@ export async function loadSchemaCache(
   }
   if (!isRecord(parsed) || parsed.version !== SCHEMA_CACHE_VERSION || parsed.identity !== identity || !isRecord(parsed.entries)) return;
 
-  const metadataTimestamps = relationCache.metadataCachedAt ??= new Map();
-  const columnsTimestamps = relationCache.columnsCachedAt ??= new Map();
+  const metadataTimestamps = (relationCache.metadataCachedAt ??= new Map());
+  const columnsTimestamps = (relationCache.columnsCachedAt ??= new Map());
   const now = Date.now();
   for (const [key, entryValue] of Object.entries(parsed.entries)) {
     if (!isRecord(entryValue)) continue;
@@ -103,7 +103,7 @@ export async function saveSchemaCache(
   project: DbtProject,
   profile: DbtProfile | undefined,
   adapterType: string,
-  relationCache: DbtRelationCache
+  relationCache: DbtRelationCache,
 ): Promise<void> {
   const identity = cacheIdentity(project, profile, adapterType);
   const entries: PersistedSchemaCache["entries"] = {};

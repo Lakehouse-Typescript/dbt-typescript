@@ -57,16 +57,12 @@ export async function runSystemCommand(positionals: string[]): Promise<number> {
   const remainingDrivers = communityDrivers.filter((driver) => !installed.has(driver));
   if (remainingDrivers.length > 0) {
     const command = `dbc install ${remainingDrivers.join(" ")}`;
-    console.log(installerMissing
-      ? `Community ADBC drivers are available with ${command}`
-      : `Install remaining ADBC drivers with ${command}`);
+    console.log(installerMissing ? `Community ADBC drivers are available with ${command}` : `Install remaining ADBC drivers with ${command}`);
   }
   return 0;
 }
 
 function pathRelativeToHome(filePath: string): string {
   const homeDirectory = process.env.HOME ?? process.env.USERPROFILE;
-  return homeDirectory && filePath.startsWith(`${homeDirectory}/`)
-    ? `~/${filePath.slice(homeDirectory.length + 1)}`
-    : filePath;
+  return homeDirectory && filePath.startsWith(`${homeDirectory}/`) ? `~/${filePath.slice(homeDirectory.length + 1)}` : filePath;
 }

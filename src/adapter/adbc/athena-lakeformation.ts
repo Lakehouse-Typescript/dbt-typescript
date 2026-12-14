@@ -5,7 +5,7 @@ import {
   type LakeFormationClient,
   type LFTagPair,
   type Resource,
-  type GetResourceLFTagsCommandOutput
+  type GetResourceLFTagsCommandOutput,
 } from "@aws-sdk/client-lakeformation";
 import { DbtError } from "../../core/errors.js";
 
@@ -73,23 +73,28 @@ function tagPairs(tags: Record<string, string>): LFTagPair[] {
 }
 
 function assertNoFailures(
-  failures: Array<{
-    LFTag?: { TagKey?: string | undefined } | undefined;
-    Error?: { ErrorMessage?: string | undefined } | undefined;
-  }> | undefined,
+  failures:
+    | Array<{
+        LFTag?: { TagKey?: string | undefined } | undefined;
+        Error?: { ErrorMessage?: string | undefined } | undefined;
+      }>
+    | undefined,
   operation: string,
   resourceName: string,
-  filePath?: string
+  filePath?: string,
 ): void {
   if (!failures?.length) return;
   const details = failures.map((failure) => [failure.LFTag?.TagKey, failure.Error?.ErrorMessage].filter(Boolean).join(": ")).join("; ");
   throw new DbtError(`Could not ${operation} Lake Formation tags on ${resourceName}${details ? `: ${details}` : ""}`, {
     code: "ATHENA_LF_TAGS_FAILED",
-    ...(filePath ? { filePath } : {})
+    ...(filePath ? { filePath } : {}),
   });
 }
 
-function tableColumnTagGroups(columns: Array<{ Name?: string | undefined; LFTags?: LFTagPair[] | undefined }> | undefined, inheritedTags: Set<string>): Map<string, Map<string, Set<string>>> {
+function tableColumnTagGroups(
+  columns: Array<{ Name?: string | undefined; LFTags?: LFTagPair[] | undefined }> | undefined,
+  inheritedTags: Set<string>,
+): Map<string, Map<string, Set<string>>> {
   const groups = new Map<string, Map<string, Set<string>>>();
   for (const column of columns ?? []) {
     if (!column.Name) continue;
@@ -129,10 +134,12 @@ export async function applyLakeFormationTags(options: {
   const tableResource: Resource = { Table: { DatabaseName: databaseName, Name: tableName } };
   let existing: GetResourceLFTagsCommandOutput;
   try {
-    existing = await client.send(new GetResourceLFTagsCommand({
-      Resource: tableResource,
-      ...(catalogId ? { CatalogId: catalogId } : {})
-    }));
+    existing = await client.send(
+      new GetResourceLFTagsCommand({
+        Resource: tableResource,
+        ...(catalogId ? { CatalogId: catalogId } : {}),
+      }),
+    );
   } catch (error) {
     throw new DbtError(`Could not read Lake Formation tags on ${resourceName}`, { code: "ATHENA_LF_TAGS_FAILED", filePath, cause: error });
   }
@@ -140,11 +147,13 @@ export async function applyLakeFormationTags(options: {
   for (const [tagKey, tagValues] of tableColumnTagGroups(existing.LFTagsOnColumns, config.inheritedTags)) {
     for (const [tagValue, columns] of tagValues) {
       try {
-        const result = await client.send(new RemoveLFTagsFromResourceCommand({
-          Resource: { TableWithColumns: { DatabaseName: databaseName, Name: tableName, ColumnNames: [...columns] } },
-          LFTags: [{ TagKey: tagKey, TagValues: [tagValue] }],
-          ...(catalogId ? { CatalogId: catalogId } : {})
-        }));
+        const result = await client.send(
+          new RemoveLFTagsFromResourceCommand({
+            Resource: { TableWithColumns: { DatabaseName: databaseName, Name: tableName, ColumnNames: [...columns] } },
+            LFTags: [{ TagKey: tagKey, TagValues: [tagValue] }],
+            ...(catalogId ? { CatalogId: catalogId } : {}),
+          }),
+        );
         assertNoFailures(result.Failures, "remove", resourceName, filePath);
       } catch (error) {
         if (error instanceof DbtError) throw error;
@@ -158,11 +167,13 @@ export async function applyLakeFormationTags(options: {
     .map((tag) => ({ TagKey: tag.TagKey!, TagValues: tag.TagValues ?? [] }));
   if (staleTableTags.length > 0) {
     try {
-      const result = await client.send(new RemoveLFTagsFromResourceCommand({
-        Resource: tableResource,
-        LFTags: staleTableTags,
-        ...(catalogId ? { CatalogId: catalogId } : {})
-      }));
+      const result = await client.send(
+        new RemoveLFTagsFromResourceCommand({
+          Resource: tableResource,
+          LFTags: staleTableTags,
+          ...(catalogId ? { CatalogId: catalogId } : {}),
+        }),
+      );
       assertNoFailures(result.Failures, "remove", resourceName, filePath);
     } catch (error) {
       if (error instanceof DbtError) throw error;
@@ -173,11 +184,13 @@ export async function applyLakeFormationTags(options: {
   const tableTags = tagPairs(config.tags);
   if (tableTags.length > 0) {
     try {
-      const result = await client.send(new AddLFTagsToResourceCommand({
-        Resource: tableResource,
-        LFTags: tableTags,
-        ...(catalogId ? { CatalogId: catalogId } : {})
-      }));
+      const result = await client.send(
+        new AddLFTagsToResourceCommand({
+          Resource: tableResource,
+          LFTags: tableTags,
+          ...(catalogId ? { CatalogId: catalogId } : {}),
+        }),
+      );
       assertNoFailures(result.Failures, "add", resourceName, filePath);
     } catch (error) {
       if (error instanceof DbtError) throw error;
@@ -189,11 +202,13 @@ export async function applyLakeFormationTags(options: {
     for (const [tagValue, columns] of Object.entries(values)) {
       if (columns.length === 0) continue;
       try {
-        const result = await client.send(new AddLFTagsToResourceCommand({
-          Resource: { TableWithColumns: { DatabaseName: databaseName, Name: tableName, ColumnNames: columns } },
-          LFTags: [{ TagKey: tagKey, TagValues: [tagValue] }],
-          ...(catalogId ? { CatalogId: catalogId } : {})
-        }));
+        const result = await client.send(
+          new AddLFTagsToResourceCommand({
+            Resource: { TableWithColumns: { DatabaseName: databaseName, Name: tableName, ColumnNames: columns } },
+            LFTags: [{ TagKey: tagKey, TagValues: [tagValue] }],
+            ...(catalogId ? { CatalogId: catalogId } : {}),
+          }),
+        );
         assertNoFailures(result.Failures, "add", resourceName, filePath);
       } catch (error) {
         if (error instanceof DbtError) throw error;
@@ -213,11 +228,13 @@ export async function addLakeFormationDatabaseTags(options: {
   const pairs = tagPairs(tags);
   if (pairs.length === 0) return;
   try {
-    const result = await options.client.send(new AddLFTagsToResourceCommand({
-      Resource: { Database: { Name: options.databaseName } },
-      LFTags: pairs,
-      ...(options.catalogId ? { CatalogId: options.catalogId } : {})
-    }));
+    const result = await options.client.send(
+      new AddLFTagsToResourceCommand({
+        Resource: { Database: { Name: options.databaseName } },
+        LFTags: pairs,
+        ...(options.catalogId ? { CatalogId: options.catalogId } : {}),
+      }),
+    );
     assertNoFailures(result.Failures, "add", options.databaseName);
   } catch (error) {
     if (error instanceof DbtError) throw error;

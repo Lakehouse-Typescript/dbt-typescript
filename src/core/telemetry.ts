@@ -108,8 +108,8 @@ function otlpValue(value: unknown): Record<string, unknown> {
   if (typeof value === "object") {
     return {
       kvlistValue: {
-        values: Object.entries(value as Record<string, unknown>).map(([key, nested]) => ({ key, value: otlpValue(nested) }))
-      }
+        values: Object.entries(value as Record<string, unknown>).map(([key, nested]) => ({ key, value: otlpValue(nested) })),
+      },
     };
   }
   return { stringValue: String(value) };
@@ -122,11 +122,15 @@ function otlpAttributes(attributes: Record<string, unknown>): Array<{ key: strin
 function severityNumber(level: string): number {
   switch (level.toLowerCase()) {
     case "trace":
-    case "debug": return 5;
+    case "debug":
+      return 5;
     case "warn":
-    case "warning": return 13;
-    case "error": return 17;
-    default: return 9;
+    case "warning":
+      return 13;
+    case "error":
+      return 17;
+    default:
+      return 9;
   }
 }
 
@@ -145,10 +149,7 @@ function signalEndpoint(baseEndpoint: string, signal: "traces" | "logs"): string
 
 function otlpHeaders(signal: "traces" | "logs"): Record<string, string> {
   const headers: Record<string, string> = {};
-  for (const rawHeaders of [
-    process.env.OTEL_EXPORTER_OTLP_HEADERS,
-    process.env[`OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_HEADERS`]
-  ]) {
+  for (const rawHeaders of [process.env.OTEL_EXPORTER_OTLP_HEADERS, process.env[`OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_HEADERS`]]) {
     for (const part of rawHeaders?.split(",") ?? []) {
       const separator = part.indexOf("=");
       if (separator <= 0) continue;
@@ -167,7 +168,7 @@ function retryDelayMilliseconds(retryAfter: string | null, attempt: number): num
     const retryAt = Date.parse(retryAfter);
     if (Number.isFinite(retryAt)) return Math.max(0, Math.min(3000, retryAt - Date.now()));
   }
-  return 200 * (2 ** attempt);
+  return 200 * 2 ** attempt;
 }
 
 export class DbtTelemetrySession {
@@ -187,16 +188,14 @@ export class DbtTelemetrySession {
   constructor(options: DbtTelemetrySessionOptions) {
     this.options = { ...options };
     this.traceId = traceIdFor(options.invocationId);
-    this.telemetryFilePath = options.otelFileName
-      ? relativeOutputPath(options.projectRoot, options.logPath || "logs", options.otelFileName)
-      : undefined;
+    this.telemetryFilePath = options.otelFileName ? relativeOutputPath(options.projectRoot, options.logPath || "logs", options.otelFileName) : undefined;
     if (this.telemetryFilePath) {
       mkdirSync(path.dirname(this.telemetryFilePath), { recursive: true });
       writeFileSync(this.telemetryFilePath, "", "utf8");
     }
     this.invocationSpan = this.startSpan(options.command || "dbt", {
       command: options.command || "dbt",
-      invocation_id: options.invocationId
+      invocation_id: options.invocationId,
     });
   }
 
@@ -220,7 +219,7 @@ export class DbtTelemetrySession {
   startSpan(
     name: string,
     attributes: Record<string, unknown> = {},
-    options: { eventType?: string; parentSpanId?: string; startTime?: Date | string } = {}
+    options: { eventType?: string; parentSpanId?: string; startTime?: Date | string } = {},
   ): DbtTelemetrySpanHandle {
     const safeName = redactDbtSecretValues(name);
     const handle: DbtTelemetrySpanHandle = {
@@ -230,40 +229,43 @@ export class DbtTelemetrySession {
       name: safeName,
       startTimeUnixNano: unixNano(options.startTime),
       attributes: redactDbtSecretData(attributes) as Record<string, unknown>,
-      ...(options.eventType ? { eventType: options.eventType } : {})
+      ...(options.eventType ? { eventType: options.eventType } : {}),
     };
     this.spans.set(handle.spanId, handle);
-    this.writeRecord({
-      record_type: "SpanStart",
-      trace_id: handle.traceId,
-      span_id: handle.spanId,
-      ...(handle.parentSpanId ? { parent_span_id: handle.parentSpanId } : {}),
-      span_name: handle.name,
-      start_time_unix_nano: handle.startTimeUnixNano,
-      ...(handle.eventType ? { event_type: handle.eventType } : {}),
-      attributes: handle.attributes
-    }, this.options.logFormat?.toLowerCase() === "otel");
+    this.writeRecord(
+      {
+        record_type: "SpanStart",
+        trace_id: handle.traceId,
+        span_id: handle.spanId,
+        ...(handle.parentSpanId ? { parent_span_id: handle.parentSpanId } : {}),
+        span_name: handle.name,
+        start_time_unix_nano: handle.startTimeUnixNano,
+        ...(handle.eventType ? { event_type: handle.eventType } : {}),
+        attributes: handle.attributes,
+      },
+      this.options.logFormat?.toLowerCase() === "otel",
+    );
     return handle;
   }
 
-  endSpan(
-    handle: DbtTelemetrySpanHandle,
-    options: { endTime?: Date | string; attributes?: Record<string, unknown>; outcome?: string } = {}
-  ): void {
+  endSpan(handle: DbtTelemetrySpanHandle, options: { endTime?: Date | string; attributes?: Record<string, unknown>; outcome?: string } = {}): void {
     if (!this.spans.has(handle.spanId)) return;
     const attributes = redactDbtSecretData({ ...handle.attributes, ...(options.attributes ?? {}) }) as Record<string, unknown>;
     const endTimeUnixNano = unixNano(options.endTime);
-    this.writeRecord({
-      record_type: "SpanEnd",
-      trace_id: handle.traceId,
-      span_id: handle.spanId,
-      ...(handle.parentSpanId ? { parent_span_id: handle.parentSpanId } : {}),
-      span_name: handle.name,
-      start_time_unix_nano: handle.startTimeUnixNano,
-      end_time_unix_nano: endTimeUnixNano,
-      ...(handle.eventType ? { event_type: handle.eventType } : {}),
-      attributes
-    }, this.options.logFormat?.toLowerCase() === "otel");
+    this.writeRecord(
+      {
+        record_type: "SpanEnd",
+        trace_id: handle.traceId,
+        span_id: handle.spanId,
+        ...(handle.parentSpanId ? { parent_span_id: handle.parentSpanId } : {}),
+        span_name: handle.name,
+        start_time_unix_nano: handle.startTimeUnixNano,
+        end_time_unix_nano: endTimeUnixNano,
+        ...(handle.eventType ? { event_type: handle.eventType } : {}),
+        attributes,
+      },
+      this.options.logFormat?.toLowerCase() === "otel",
+    );
     this.spans.delete(handle.spanId);
 
     if (this.options.otlpEndpoint) {
@@ -276,9 +278,7 @@ export class DbtTelemetrySession {
         startTimeUnixNano: handle.startTimeUnixNano,
         endTimeUnixNano,
         attributes: otlpAttributes({ ...(handle.eventType ? { event_type: handle.eventType } : {}), ...attributes }),
-        status: options.outcome === "error"
-          ? { code: "STATUS_CODE_ERROR" }
-          : { code: "STATUS_CODE_OK" }
+        status: options.outcome === "error" ? { code: "STATUS_CODE_ERROR" } : { code: "STATUS_CODE_OK" },
       });
       this.scheduleOtlpFlush();
     }
@@ -294,7 +294,7 @@ export class DbtTelemetrySession {
       span_id: this.invocationSpan.spanId,
       time_unix_nano: timeUnixNano,
       severity_text: level.toUpperCase(),
-      attributes: { name: safeName, message: safeMessage }
+      attributes: { name: safeName, message: safeMessage },
     };
     this.writeRecord(record, options.console);
 
@@ -306,7 +306,7 @@ export class DbtTelemetrySession {
         body: { stringValue: safeMessage },
         traceId: this.traceId,
         spanId: this.invocationSpan.spanId,
-        attributes: otlpAttributes({ name: safeName, message: safeMessage })
+        attributes: otlpAttributes({ name: safeName, message: safeMessage }),
       });
       this.scheduleOtlpFlush();
     }
@@ -315,7 +315,7 @@ export class DbtTelemetrySession {
   async finish(exitCode: number): Promise<void> {
     this.endSpan(this.invocationSpan, {
       attributes: { exit_code: exitCode },
-      outcome: exitCode === 0 ? "success" : "error"
+      outcome: exitCode === 0 ? "success" : "error",
     });
     if (this.options.otelParquetFileName) {
       try {
@@ -376,7 +376,7 @@ export class DbtTelemetrySession {
           method: "POST",
           headers: { "content-type": "application/json", ...otlpHeaders(signal) },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(5000)
+          signal: AbortSignal.timeout(5000),
         });
         if (response.ok) return;
         const message = `OTLP ${signal} endpoint returned HTTP ${response.status}`;
@@ -398,32 +398,40 @@ export class DbtTelemetrySession {
       attributes: otlpAttributes({
         "service.name": "dbt-typescript",
         "service.version": ENGINE_VERSION,
-        "dbt.invocation_id": this.options.invocationId
-      })
+        "dbt.invocation_id": this.options.invocationId,
+      }),
     };
   }
 
   private logsPayload(records: OtlpLogRecord[]): Record<string, unknown> {
     return {
-      resourceLogs: [{
-        resource: this.resource(),
-        scopeLogs: [{
-          scope: { name: "dbt-typescript", version: ENGINE_VERSION },
-          logRecords: records
-        }]
-      }]
+      resourceLogs: [
+        {
+          resource: this.resource(),
+          scopeLogs: [
+            {
+              scope: { name: "dbt-typescript", version: ENGINE_VERSION },
+              logRecords: records,
+            },
+          ],
+        },
+      ],
     };
   }
 
   private tracesPayload(spans: OtlpSpan[]): Record<string, unknown> {
     return {
-      resourceSpans: [{
-        resource: this.resource(),
-        scopeSpans: [{
-          scope: { name: "dbt-typescript", version: ENGINE_VERSION },
-          spans
-        }]
-      }]
+      resourceSpans: [
+        {
+          resource: this.resource(),
+          scopeSpans: [
+            {
+              scope: { name: "dbt-typescript", version: ENGINE_VERSION },
+              spans,
+            },
+          ],
+        },
+      ],
     };
   }
 
@@ -446,9 +454,7 @@ export class DbtTelemetrySession {
     const connection = await instance.connect();
     try {
       await unlink(outputPath).catch(() => undefined);
-      await connection.run(
-        `COPY (SELECT * FROM read_json_auto(${sqlLiteral(inputPath)})) TO ${sqlLiteral(outputPath)} (FORMAT PARQUET)`
-      );
+      await connection.run(`COPY (SELECT * FROM read_json_auto(${sqlLiteral(inputPath)})) TO ${sqlLiteral(outputPath)} (FORMAT PARQUET)`);
     } finally {
       connection.disconnectSync();
       instance.closeSync();

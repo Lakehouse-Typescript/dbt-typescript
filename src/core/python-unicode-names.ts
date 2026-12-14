@@ -3163,26 +3163,36 @@ const COMPRESSED_NAME_DATA = [
   "yyOs1wvGLr7M5yzYBMbcnGVI0IvXBFxq41eAzkK6N+d1NGXzrem2dLBgMl3AuuimNnxn7239sZxYIvK7cbLpjN/lZz79O6QDH5D+",
   "B6SDidLwfflRvy0EM69YtHGgxzbdnxsrSLpzzaqzsVykO/e5sTqkWzPBipD/+/8BfAHfDYvcEgA=",
 ].join("");
-const DERIVED_NAME_PREFIXES = ["HANGUL SYLLABLE ","CJK UNIFIED IDEOGRAPH-","TANGUT IDEOGRAPH-","JURCHEN CHARACTER-","SMALL SEAL CHARACTER-","CJK COMPATIBILITY IDEOGRAPH-","EGYPTIAN HIEROGLYPH-","KHITAN SMALL SCRIPT CHARACTER-","NUSHU CHARACTER-"] as const;
+const DERIVED_NAME_PREFIXES = [
+  "HANGUL SYLLABLE ",
+  "CJK UNIFIED IDEOGRAPH-",
+  "TANGUT IDEOGRAPH-",
+  "JURCHEN CHARACTER-",
+  "SMALL SEAL CHARACTER-",
+  "CJK COMPATIBILITY IDEOGRAPH-",
+  "EGYPTIAN HIEROGLYPH-",
+  "KHITAN SMALL SCRIPT CHARACTER-",
+  "NUSHU CHARACTER-",
+] as const;
 const DERIVED_NAME_RANGES: readonly (readonly [number, number, number])[] = [
-  [0x3400, 0x4DBF, 1],
-  [0x4E00, 0x9FFF, 1],
-  [0xAC00, 0xD7A3, 0],
-  [0xF900, 0xFA6D, 5],
-  [0xFA70, 0xFAD9, 5],
-  [0x13460, 0x143FA, 6],
-  [0x17000, 0x187FF, 2],
-  [0x18B00, 0x18CD5, 7],
-  [0x18CFF, 0x18CFF, 7],
-  [0x18D00, 0x18D1E, 2],
-  [0x1B170, 0x1B2FB, 8],
-  [0x20000, 0x2A6DF, 1],
-  [0x2A700, 0x2B81D, 1],
-  [0x2B820, 0x2CEAD, 1],
-  [0x2CEB0, 0x2EBE0, 1],
-  [0x2EBF0, 0x2EE5D, 1],
-  [0x2F800, 0x2FA1D, 5],
-  [0x30000, 0x3134A, 1],
+  [0x3400, 0x4dbf, 1],
+  [0x4e00, 0x9fff, 1],
+  [0xac00, 0xd7a3, 0],
+  [0xf900, 0xfa6d, 5],
+  [0xfa70, 0xfad9, 5],
+  [0x13460, 0x143fa, 6],
+  [0x17000, 0x187ff, 2],
+  [0x18b00, 0x18cd5, 7],
+  [0x18cff, 0x18cff, 7],
+  [0x18d00, 0x18d1e, 2],
+  [0x1b170, 0x1b2fb, 8],
+  [0x20000, 0x2a6df, 1],
+  [0x2a700, 0x2b81d, 1],
+  [0x2b820, 0x2cead, 1],
+  [0x2ceb0, 0x2ebe0, 1],
+  [0x2ebf0, 0x2ee5d, 1],
+  [0x2f800, 0x2fa1d, 5],
+  [0x30000, 0x3134a, 1],
   [0x31350, 0x33479, 1],
 ];
 
@@ -3198,7 +3208,36 @@ function getUnicodeNames(): Record<string, string> {
 const HANGUL_PREFIX = DERIVED_NAME_PREFIXES[0];
 const HANGUL_LEADING = ["G", "GG", "N", "D", "DD", "R", "M", "B", "BB", "S", "SS", "NG", "J", "JJ", "C", "K", "T", "P", "H"];
 const HANGUL_VOWELS = ["A", "AE", "YA", "YAE", "EO", "E", "YEO", "YE", "O", "WA", "WAE", "OE", "YO", "U", "WEO", "WE", "WI", "YU", "EU", "YI", "I"];
-const HANGUL_TRAILING = ["", "G", "GG", "GS", "N", "NJ", "NH", "D", "L", "LG", "LM", "LB", "LS", "LT", "LP", "LH", "M", "B", "BS", "S", "SS", "NG", "J", "C", "K", "T", "P", "H"];
+const HANGUL_TRAILING = [
+  "",
+  "G",
+  "GG",
+  "GS",
+  "N",
+  "NJ",
+  "NH",
+  "D",
+  "L",
+  "LG",
+  "LM",
+  "LB",
+  "LS",
+  "LT",
+  "LP",
+  "LH",
+  "M",
+  "B",
+  "BS",
+  "S",
+  "SS",
+  "NG",
+  "J",
+  "C",
+  "K",
+  "T",
+  "P",
+  "H",
+];
 
 function readSyllablePart(name: string, offset: number, parts: readonly string[]): readonly [number, number] | undefined {
   let matchIndex = -1;
@@ -3223,7 +3262,7 @@ function lookupHangulName(name: string): string | undefined {
   offset += vowel[1];
   const trailing = readSyllablePart(name, offset, HANGUL_TRAILING);
   if (!trailing || offset + trailing[1] !== name.length) return undefined;
-  const codePoint = 0xAC00 + (leading[0] * HANGUL_VOWELS.length + vowel[0]) * HANGUL_TRAILING.length + trailing[0];
+  const codePoint = 0xac00 + (leading[0] * HANGUL_VOWELS.length + vowel[0]) * HANGUL_TRAILING.length + trailing[0];
   return String.fromCodePoint(codePoint);
 }
 
@@ -3235,7 +3274,7 @@ function lookupDerivedName(name: string): string | undefined {
     const hex = name.slice(prefix.length);
     if (!/^[1-9A-F][0-9A-F]{3,5}$/.test(hex)) return undefined;
     const codePoint = Number.parseInt(hex, 16);
-    if (codePoint > 0x10FFFF) return undefined;
+    if (codePoint > 0x10ffff) return undefined;
     for (const [first, last, rangePrefixId] of DERIVED_NAME_RANGES) {
       if (rangePrefixId === prefixId && first <= codePoint && codePoint <= last) {
         return String.fromCodePoint(codePoint);

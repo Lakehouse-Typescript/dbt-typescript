@@ -16,15 +16,11 @@ await build({
   format: "iife",
   target: "es2022",
   minify: true,
-  outfile: path.join(assetsDirectory, "app.js")
+  outfile: path.join(assetsDirectory, "app.js"),
 });
 
 for (const asset of ["duckdb-browser-mvp.worker.js", "duckdb-mvp.wasm"]) {
   await copyFile(path.join(wasmPackageDirectory, asset), path.join(assetsDirectory, asset));
 }
 
-await cp(
-  path.join(projectDirectory, "src", "project", "state-proto"),
-  path.join(distributionDirectory, "project", "state-proto"),
-  { recursive: true }
-);
+await cp(path.join(projectDirectory, "src", "project", "state-proto"), path.join(distributionDirectory, "project", "state-proto"), { recursive: true });

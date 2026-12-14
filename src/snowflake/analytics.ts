@@ -118,7 +118,7 @@ export function planSnowflakeWarehouseUsageQuery(request: SnowflakeWarehouseUsag
     `WHERE ${predicates.join("\n  AND ")}`,
     "GROUP BY 1, 2",
     "ORDER BY period_start DESC, credits_used DESC NULLS LAST",
-    `LIMIT ${limit}`
+    `LIMIT ${limit}`,
   ].join("\n");
 }
 
@@ -130,7 +130,7 @@ export function planSnowflakeQueryPerformanceQuery(request: SnowflakeQueryPerfor
     rangePredicate(range),
     ...optionalEqualsPredicate("warehouse_name", request.warehouse),
     ...optionalEqualsPredicate("user_name", request.user),
-    ...optionalExactPredicate("query_tag", request.queryTag)
+    ...optionalExactPredicate("query_tag", request.queryTag),
   ];
   return [
     "SELECT",
@@ -152,7 +152,7 @@ export function planSnowflakeQueryPerformanceQuery(request: SnowflakeQueryPerfor
     `WHERE ${predicates.join("\n  AND ")}`,
     "GROUP BY 1, 2",
     "ORDER BY p95_execution_time_ms DESC NULLS LAST, query_count DESC",
-    `LIMIT ${limit}`
+    `LIMIT ${limit}`,
   ].join("\n");
 }
 

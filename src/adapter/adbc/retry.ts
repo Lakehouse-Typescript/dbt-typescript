@@ -7,12 +7,10 @@ const BIGQUERY_TRANSIENT_JOB_REASONS = new Set([
   "rateLimitExceeded",
   "jobBackendError",
   "jobInternalError",
-  "jobRateLimitExceeded"
+  "jobRateLimitExceeded",
 ]);
 
-const BRIDGE_SQL_STATES = new Set([
-  "08R01", "08R06", "08R07", "28R00", "08R16", "08R17", "08R12", "28R07", "HYR09", "XXR05"
-]);
+const BRIDGE_SQL_STATES = new Set(["08R01", "08R06", "08R07", "28R00", "08R16", "08R17", "08R12", "28R07", "HYR09", "XXR05"]);
 
 const ADBC_STATUS_NAMES: Readonly<Record<number, string>> = {
   1: "unknown",
@@ -30,13 +28,13 @@ const ADBC_STATUS_NAMES: Readonly<Record<number, string>> = {
   13: "unauthenticated",
   14: "unauthorized",
   15: "unavailable",
-  16: "not_supported"
+  16: "not_supported",
 };
 
 const LAKE_COMPUTE_RETRYABLE_VENDOR_CODES = new Set([4200, 5000, 5003, 5004, 5005, 5205, 5208, 5209, 5210]);
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined;
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
 }
 
 function errorChain(error: unknown): unknown[] {
@@ -64,9 +62,7 @@ function profileValue(target: ProfileTarget, ...keys: string[]): unknown {
 }
 
 function integer(value: unknown): number | undefined {
-  const parsed = typeof value === "number" ? value
-    : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim())
-      : Number.NaN;
+  const parsed = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : Number.NaN;
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
@@ -103,8 +99,7 @@ function sqlState(error: unknown): string | undefined {
 }
 
 function isBridgeError(error: unknown): boolean {
-  return errorChain(error).some((item) => /\[bridge\]/i.test(errorMessage(item)))
-    || BRIDGE_SQL_STATES.has(sqlState(error) ?? "");
+  return errorChain(error).some((item) => /\[bridge\]/i.test(errorMessage(item))) || BRIDGE_SQL_STATES.has(sqlState(error) ?? "");
 }
 
 function vendorCode(error: unknown): number | undefined {
@@ -137,7 +132,9 @@ function snowflakeErrorNumber(error: unknown): number | undefined {
   const code = vendorCode(error);
   if (code !== undefined) return code;
   for (const item of errorChain(error)) {
-    const message = errorMessage(item).trim().replace(/^\[Snowflake\]\s*/i, "");
+    const message = errorMessage(item)
+      .trim()
+      .replace(/^\[Snowflake\]\s*/i, "");
     const match = /^(\d{6})\s+\(/.exec(message);
     if (match?.[1]) return Number(match[1]);
   }
@@ -149,7 +146,7 @@ function retryableHttpStatus(error: unknown): boolean {
     const match = /HTTP:\s*(\d{3})/i.exec(errorMessage(item));
     if (!match?.[1]) continue;
     const status = Number(match[1]);
-    return status === 408 || status === 429 || status >= 500 && status <= 599;
+    return status === 408 || status === 429 || (status >= 500 && status <= 599);
   }
   return false;
 }
@@ -167,16 +164,20 @@ function isRetryableConnectionError(warehouse: string, target: ProfileTarget, er
 
   if (warehouse === "snowflake") {
     if (status === "unauthenticated" || status === "unauthorized") return false;
-    if (["i/o timeout", "connection refused", "connection reset", "no such host", "context deadline exceeded"].some((pattern) => message.includes(pattern))) return true;
-    if ([
-      "client.timeout exceeded while awaiting headers",
-      "internal server error",
-      "bad gateway",
-      "service unavailable",
-      "gateway timeout",
-      "request timeout",
-      "bindupload"
-    ].some((pattern) => message.includes(pattern))) return true;
+    if (["i/o timeout", "connection refused", "connection reset", "no such host", "context deadline exceeded"].some((pattern) => message.includes(pattern)))
+      return true;
+    if (
+      [
+        "client.timeout exceeded while awaiting headers",
+        "internal server error",
+        "bad gateway",
+        "service unavailable",
+        "gateway timeout",
+        "request timeout",
+        "bindupload",
+      ].some((pattern) => message.includes(pattern))
+    )
+      return true;
 
     const number = snowflakeErrorNumber(error);
     if (number !== undefined && number >= 261004 && number <= 261007) return retryableHttpStatus(error);
@@ -185,15 +186,22 @@ function isRetryableConnectionError(warehouse: string, target: ProfileTarget, er
     }
     if (message.includes("external browser sign-in failed recently")) return false;
     if (status === "io") return true;
-    return boolean(profileValue(target, "retry_on_database_errors", "retryOnDatabaseErrors"))
-      && (status === "internal" || status === "unknown");
+    return boolean(profileValue(target, "retry_on_database_errors", "retryOnDatabaseErrors")) && (status === "internal" || status === "unknown");
   }
 
   if (warehouse === "databricks") return message.includes("retryableerror");
   if (warehouse === "redshift") {
     return [
-      "i/o timeout", "connection refused", "connection reset", "no such host", "context deadline exceeded",
-      "sqlstate 0800", "failed to acquire lease", "throttlingexception", "serviceunavailable", "internalservererror"
+      "i/o timeout",
+      "connection refused",
+      "connection reset",
+      "no such host",
+      "context deadline exceeded",
+      "sqlstate 0800",
+      "failed to acquire lease",
+      "throttlingexception",
+      "serviceunavailable",
+      "internalservererror",
     ].some((pattern) => message.includes(pattern));
   }
   return false;
@@ -202,9 +210,7 @@ function isRetryableConnectionError(warehouse: string, target: ProfileTarget, er
 function detailEntries(value: unknown): Array<[string, unknown]> {
   if (value instanceof Map) return [...value.entries()].map(([key, entry]) => [String(key), entry]);
   if (Array.isArray(value)) {
-    return value.flatMap((entry) => Array.isArray(entry) && entry.length >= 2
-      ? [[String(entry[0]), entry[1]] as [string, unknown]]
-      : []);
+    return value.flatMap((entry) => (Array.isArray(entry) && entry.length >= 2 ? [[String(entry[0]), entry[1]] as [string, unknown]] : []));
   }
   const details = record(value);
   return details ? Object.entries(details) : [];
@@ -232,15 +238,20 @@ function isRetryableQueryError(warehouse: string, target: ProfileTarget, error: 
   if (warehouse !== "redshift") return false;
   if (retryAll(target)) return true;
   const message = errorMessage(error).toLowerCase();
-  return message.includes("could not open relation with oid")
-    || message.includes("conflict with concurrent transaction")
-    || message.includes("schema") && message.includes("does not exist");
+  return (
+    message.includes("could not open relation with oid") ||
+    message.includes("conflict with concurrent transaction") ||
+    (message.includes("schema") && message.includes("does not exist"))
+  );
 }
 
 export function isAdbcBackpressureError(warehouse: string, error: unknown): boolean {
   if (isBridgeError(error)) return false;
   const message = errorChain(error).map(errorMessage).join("\n").toLowerCase();
-  const platformPressure = /\b(?:429|500|502|503|504)\b|rate.?limit|quota.?exceeded|throttl|resource.?exhausted|too many (?:requests|concurrent)|warehouse.{0,40}(?:overload|queue|suspend)|service.?unavailable|internal.?server.?error|bad.?gateway|gateway.?timeout/i.test(message);
+  const platformPressure =
+    /\b(?:429|500|502|503|504)\b|rate.?limit|quota.?exceeded|throttl|resource.?exhausted|too many (?:requests|concurrent)|warehouse.{0,40}(?:overload|queue|suspend)|service.?unavailable|internal.?server.?error|bad.?gateway|gateway.?timeout/i.test(
+      message,
+    );
   if (warehouse === "bigquery") {
     return errorChain(error).some((item) => record(item)?.code === "BIGQUERY_RATE_LIMIT_RETRYABLE_QUERY_ERROR") || platformPressure;
   }
@@ -248,11 +259,12 @@ export function isAdbcBackpressureError(warehouse: string, error: unknown): bool
 }
 
 function connectionRetryCount(warehouse: string, target: ProfileTarget): number {
-  const value = warehouse === "redshift"
-    ? profileValue(target, "retries")
-    : warehouse === "lakecompute"
-      ? profileValue(target, "connect_retries", "connectRetries", "retries")
-      : profileValue(target, "connect_retries", "connectRetries");
+  const value =
+    warehouse === "redshift"
+      ? profileValue(target, "retries")
+      : warehouse === "lakecompute"
+        ? profileValue(target, "connect_retries", "connectRetries", "retries")
+        : profileValue(target, "connect_retries", "connectRetries");
   const fallback = warehouse === "snowflake" ? 0 : warehouse === "lakecompute" ? 5 : 1;
   return integer(value) ?? fallback;
 }
@@ -274,10 +286,7 @@ function connectDelayOverride(target: ProfileTarget): number | undefined {
   if (!match?.[1] || !match[2]) return undefined;
   const amount = Number(match[1]);
   const unit = match[2].toLowerCase();
-  const multiplier = unit === "ms" ? 1
-    : unit === "m" || unit.startsWith("min") ? 60_000
-      : unit === "h" || unit.startsWith("hour") ? 3_600_000
-        : 1000;
+  const multiplier = unit === "ms" ? 1 : unit === "m" || unit.startsWith("min") ? 60_000 : unit === "h" || unit.startsWith("hour") ? 3_600_000 : 1000;
   return amount * multiplier;
 }
 
@@ -311,12 +320,7 @@ async function retry<T>(options: {
   }
 }
 
-export function retryAdbcConnection<T>(
-  warehouse: string,
-  target: ProfileTarget,
-  run: () => Promise<T>,
-  onRetry?: (error: unknown) => void
-): Promise<T> {
+export function retryAdbcConnection<T>(warehouse: string, target: ProfileTarget, run: () => Promise<T>, onRetry?: (error: unknown) => void): Promise<T> {
   const maxRetries = connectionRetryCount(warehouse, target);
   const delayOverride = connectDelayOverride(target);
   return retry({
@@ -324,7 +328,7 @@ export function retryAdbcConnection<T>(
     isRetryable: (error) => isRetryableConnectionError(warehouse, target, error),
     delay: (attempt) => delayOverride ?? Math.min(2_147_000_000, attempt * attempt * 1000),
     ...(onRetry ? { onRetry } : {}),
-    run
+    run,
   });
 }
 
@@ -333,11 +337,9 @@ export function retryAdbcQuery<T>(
   target: ProfileTarget,
   run: () => Promise<T>,
   shouldStop?: () => boolean,
-  onRetry?: (error: unknown) => void
+  onRetry?: (error: unknown) => void,
 ): Promise<T> {
-  const retryDeadlineSeconds = warehouse === "bigquery"
-    ? integer(profileValue(target, "job_retry_deadline_seconds", "jobRetryDeadlineSeconds"))
-    : undefined;
+  const retryDeadlineSeconds = warehouse === "bigquery" ? integer(profileValue(target, "job_retry_deadline_seconds", "jobRetryDeadlineSeconds")) : undefined;
   return retry({
     maxRetries: queryRetryCount(warehouse, target),
     ...(retryDeadlineSeconds && retryDeadlineSeconds > 0 ? { deadlineMs: retryDeadlineSeconds * 1000 } : {}),
@@ -345,6 +347,6 @@ export function retryAdbcQuery<T>(
     delay: (attempt) => Math.min(60_000, 1000 * 2 ** Math.min(30, attempt - 1)),
     ...(shouldStop ? { shouldStop } : {}),
     ...(onRetry ? { onRetry } : {}),
-    run
+    run,
   });
 }
