@@ -29,13 +29,20 @@ npm run format:check
 
 | Area | Test files | Coverage focus |
 | --- | --- | --- |
-| CLI and project execution | `duckdb-e2e.test.mjs`, `seed-macro-e2e.test.mjs` | Temporary DuckDB projects, commands, incremental models, snapshots, seed loading, macros, and query output |
+| CLI and project execution | `duckdb-e2e.test.mjs`, `postgres-e2e.test.mjs`, `seed-macro-e2e.test.mjs` | Temporary DuckDB and PostgreSQL projects, commands, dependency builds, generic tests, incremental models, snapshots, seed loading, macros, and query output |
 | Rendering and project graph | `compiler-renderer.test.mjs`, `dependency-graph.test.mjs`, `selectors.test.mjs` | Jinja rendering, ephemeral dependencies, graph ordering, and resource selection |
-| Adapters and loading | `adbc-retry.test.mjs`, `postgres-adapter.test.mjs`, `salesforce-adapter.test.mjs`, `seed-csv.test.mjs` | Retry classification, query metadata, JWT refresh, and CSV normalization |
+| Adapters and loading | `adbc-e2e.test.mjs`, `adbc-retry.test.mjs`, `postgres-adapter.test.mjs`, `salesforce-adapter.test.mjs`, `seed-csv.test.mjs` | ADBC driver-manager execution, retry classification, PostgreSQL query metadata, JWT refresh, and CSV normalization |
 | State and language tools | `state.test.mjs`, `state-run-cache.test.mjs`, `lsp.test.mjs` | State artifacts, cache requests, selectors, language-server navigation, and diagnostics |
 | Semantic and generated resources | `metricflow-planner.test.mjs`, `generic-test-names.test.mjs`, `legacy-test-arguments.test.mjs` | Metric query planning and generic-test compatibility |
 
-The end-to-end fixtures create projects and profiles in temporary directories, use local DuckDB files, and remove their files when each test finishes. Focused unit tests import individual compiled modules for smaller behavior checks.
+The end-to-end fixtures create projects and profiles in temporary directories and remove their files when each test finishes. DuckDB tests use local database files; the PostgreSQL adapter test starts an embedded PostgreSQL-compatible server and connects through the same `pg` client used by the adapter. The ADBC test runs when `DBT_TEST_ADBC_DRIVER` points to an SQLite ADBC shared library; CI installs the Apache Arrow SQLite driver and runs the query, insert, and result checks. To enable it locally on Linux:
+
+```sh
+python3 -m pip install adbc-driver-sqlite==1.13.0
+DBT_TEST_ADBC_DRIVER="$(python3 -c 'from adbc_driver_sqlite import _driver_path; print(_driver_path())')" npm test
+```
+
+Focused unit tests import individual compiled modules for smaller behavior checks.
 
 ## Add a focused test
 
