@@ -75,7 +75,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node dist/build-docs.js",
-    "test": "tsc -p tsconfig.json && node --test test/databricks-mlflow.test.mjs",
+    "test": "tsc -p tsconfig.json && node --test",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

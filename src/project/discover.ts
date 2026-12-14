@@ -1700,6 +1700,40 @@ function genericTestArgumentExpression(value: unknown): string {
   return "none";
 }
 
+const genericTestRawCodeConfigKeys = [
+  "severity", "tags", "enabled", "where", "limit", "warn_if", "error_if", "fail_calc",
+  "store_failures", "store_failures_as", "sql_header", "meta", "database", "schema", "alias"
+] as const;
+
+function genericTestRawCodeConfigKey(value: string): string {
+  return value.replace(/^\+/, "").replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`).replaceAll("-", "_");
+}
+
+function genericTestRawCodeConfig(configs: Record<string, unknown>[], alias?: string): string {
+  const supportedKeys = new Set<string>(genericTestRawCodeConfigKeys);
+  const values = new Map<string, unknown>();
+  for (const config of configs) {
+    for (const [key, value] of Object.entries(config)) {
+      const normalizedKey = genericTestRawCodeConfigKey(key);
+      if (supportedKeys.has(normalizedKey)) values.set(normalizedKey, value);
+    }
+  }
+  if (alias !== undefined && !values.has("alias")) values.set("alias", alias);
+
+  const args = genericTestRawCodeConfigKeys.flatMap((key) => {
+    if (!values.has(key)) return [];
+    let value = values.get(key);
+    if (value === undefined || (Array.isArray(value) && value.length === 0)
+      || (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0)) return [];
+    if (key === "severity" && typeof value === "string" && !(value.includes("{{") && value.includes("}}"))) {
+      value = value.toLowerCase();
+    }
+    return [`${key}=${genericTestArgumentExpression(value)}`];
+  });
+
+  return args.length === 0 ? "" : `{{ config(${args.join(", ")}) }}`;
+}
+
 function resolveGenericTest(
   name: string,
   owner: DbtNode | DbtSourceNode,
@@ -1849,7 +1883,7 @@ function genericTestNodes(owner: DbtNode | DbtSourceNode, projectName: string, g
     if (configValue.description !== undefined && configValue.description !== null && typeof configValue.description !== "string") {
       throw new DbtError(`Generic test ${testName} description must be a string`, { code: "INVALID_GENERIC_TEST", filePath: owner.originalFilePath });
     }
-    const testConfigKeys = new Set(["alias", "database", "enabled", "error_if", "fail_calc", "limit", "meta", "schema", "severity", "store_failures", "store_failures_as", "tags", "where", "warn_if"]);
+    const testConfigKeys = new Set(["alias", "database", "enabled", "error_if", "fail_calc", "limit", "meta", "schema", "severity", "sql_header", "store_failures", "store_failures_as", "tags", "where", "warn_if"]);
     const directTestConfigKeys = Object.keys(configValue).filter((key) => testConfigKeys.has(key));
     if (requireArgumentsProperty && directTestConfigKeys.length > 0) {
       throw new DbtError(`Generic test ${testName} configuration must be nested under config: (${directTestConfigKeys.join(", ")})`, { code: "INVALID_GENERIC_TEST", filePath: owner.originalFilePath });
@@ -1937,11 +1971,18 @@ function genericTestNodes(owner: DbtNode | DbtSourceNode, projectName: string, g
       .replace(/[^A-Za-z0-9_]+/g, "_")
       .replace(/^_+|_+$/g, "");
     const synthesizedName = [testName, owner.name, ...(column ? [column] : []), ...(argumentName ? [argumentName] : [])].join("_");
-    const name = explicitName ?? (synthesizedName.length > 100 ? `${synthesizedName.slice(0, 88)}_${hash}` : synthesizedName);
+    const autoTruncatedName = explicitName === undefined && synthesizedName.length > 100;
+    const name = explicitName ?? (autoTruncatedName ? `${synthesizedName.slice(0, 88)}_${hash}` : synthesizedName);
     const directory = path.dirname(owner.path);
     const testFqn = [...owner.fqn.slice(0, -1), name];
     const inheritedTestConfig = findInheritedConfig(dataTestConfigRoot, owner.packageName, testFqn);
-    const normalizedTestConfig = mergeConfigs(inheritedTestConfig, normalizeConfig(testConfig));
+    const inheritedTestConfigWithAlias = autoTruncatedName && inheritedTestConfig.alias === undefined
+      ? { ...inheritedTestConfig, alias: name }
+      : inheritedTestConfig;
+    const mergedTestConfig = mergeConfigs(inheritedTestConfig, normalizeConfig(testConfig));
+    const normalizedTestConfig = autoTruncatedName && mergedTestConfig.alias === undefined
+      ? { ...mergedTestConfig, alias: name }
+      : mergedTestConfig;
     const normalizedTestOverrides = normalizeConfig(testConfig);
     const unrenderedTestMapping = typeof unrenderedDefinition === "string" || unrenderedDefinition === undefined
       ? {}
@@ -2019,6 +2060,13 @@ function genericTestNodes(owner: DbtNode | DbtSourceNode, projectName: string, g
       const parentField = `{{ adapter.quote(${jinjaString(args.field as string)}) }}`;
       rawCode = `SELECT child.${columnSql} FROM ${relation} AS child LEFT JOIN ${parent} AS parent ON child.${columnSql} = parent.${parentField} WHERE ${where}child.${columnSql} IS NOT NULL AND parent.${parentField} IS NULL`;
     }
+    const rawCodeTestConfig = [
+      configValue,
+      asMapping(configValue.config),
+      unrenderedConfigValue,
+      asMapping(unrenderedConfigValue.config)
+    ];
+    rawCode += genericTestRawCodeConfig(rawCodeTestConfig, normalizedTestConfig.alias);
     const namespace = resolved.namespace;
     const node: DbtNode = {
       name,
@@ -2035,7 +2083,7 @@ function genericTestNodes(owner: DbtNode | DbtSourceNode, projectName: string, g
       rawCode,
       config: { ...normalizedTestConfig, materialized: "test" },
       unrenderedConfig: { ...unrenderedConfig, materialized: "test" },
-      testConfigBase: { ...inheritedTestConfig, materialized: "test" },
+      testConfigBase: { ...inheritedTestConfigWithAlias, materialized: "test" },
       testConfigOverrides: normalizedTestOverrides,
       tests: [],
       testMetadata: {
@@ -2052,7 +2100,7 @@ function genericTestNodes(owner: DbtNode | DbtSourceNode, projectName: string, g
       description: typeof configValue.description === "string" ? configValue.description : "",
       columns: [],
       tags: testTags,
-      checksum: { name: "sha256", checksum: createHash("sha256").update(rawCode).digest("hex") },
+      checksum: { name: "none", checksum: "" },
       language: "sql"
     };
     const duplicate = generated.find((candidate) => candidate.name === node.name && candidate.testMetadata?.columnName === node.testMetadata?.columnName);

@@ -1,3 +1,5 @@
+import { JINJA_IDENTIFIER_PATTERN } from "../core/jinja-identifiers.js";
+
 export interface MacroDispatchContext {
   adapterType: string;
   rootPackageName: string;
@@ -100,5 +102,4 @@ export function adapterTypeForStateRecord(record: Record<string, unknown>, fallb
     ? configured.trim().toLowerCase()
     : fallback;
 }
-import { JINJA_IDENTIFIER_PATTERN } from "../core/jinja-identifiers.js";
 
