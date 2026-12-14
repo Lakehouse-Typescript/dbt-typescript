@@ -23,7 +23,7 @@ npm run lint
 npm run format:check
 ```
 
-`npm run coverage` prints line, branch, and function coverage for the Node.js test suite. `npm run typecheck` checks TypeScript without emitting files. `npm run lint` checks source and tests, while `npm run format:check` verifies the formatter's maintained source paths and the test directory.
+`npm run coverage` prints line, branch, and function coverage for the Node.js test suite. `npm run typecheck` checks TypeScript without emitting files. `npm run lint` checks source and tests, while `npm run format:check` verifies selected CLI, compiler, planner, adapter modules, and the test directory.
 
 ## Test layout
 
@@ -39,4 +39,4 @@ The end-to-end fixtures create projects and profiles in temporary directories, u
 
 ## Add a focused test
 
-Place Node.js tests in `test/` with a `.test.mjs` suffix. Build-backed tests can import the corresponding module from `../dist/`; `npm test` performs the build before discovery. For command behavior, create a small temporary project and invoke `DbtRunner` with an explicit project and profiles directory. For parser or planner behavior, call the exported function directly and assert on its returned value.
+Place Node.js tests in `test/` with a `.test.mjs` suffix. Build-backed tests can import the corresponding module from `../dist/`; `npm test` performs the build before discovery. For end-to-end command behavior, create a temporary project and invoke the CLI entrypoint in a child process with explicit project and profiles directories. Use `DbtRunner` for focused command behavior, and call exported functions directly for parser or planner checks.
