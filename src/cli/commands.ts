@@ -397,7 +397,7 @@ async function runDebugCommand(args: CliArguments): Promise<number> {
     activateDbtWarningPolicy(args, project);
     checkDbtVersionRequirements([project], dbtVersionCheckOptions(args));
     if (!args.connection) {
-      console.log(`dbt-typescript version: ${ENGINE_VERSION}`);
+      console.log(`dbt version: ${ENGINE_VERSION}`);
       console.log(`Runtime: Node.js ${process.version} on ${process.platform} ${os.release()}`);
       try {
         const { stdout } = await execFile("git", ["--version"]);

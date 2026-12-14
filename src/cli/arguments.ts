@@ -861,9 +861,9 @@ export function parseArguments(args: string[]): CliArguments {
   return output;
 }
 
-export const HELP_TEXT = `dbt-typescript
+export const HELP_TEXT = `dbt
 
-Usage: dbt-ts <command> [options]
+Usage: dbt <command> [options]
 
 Commands:
   init [<name>]     Create a dbt project and configure an adapter profile
@@ -1130,39 +1130,39 @@ function validateCommandOptions(args: CliArguments, providedOptions: ReadonlySet
 }
 
 const COMMAND_HELP_USAGE: Readonly<Record<string, string>> = {
-  init: "dbt-ts init [<name>] [options]",
-  login: "dbt-ts login [status] [options]",
-  "login status": "dbt-ts login status",
-  state: "dbt-ts state <subcommand> [options]",
-  "state explain": "dbt-ts state explain [options]",
-  deps: "dbt-ts deps [options]",
-  clone: "dbt-ts clone [options]",
-  debug: "dbt-ts debug [options]",
-  parse: "dbt-ts parse [options]",
-  compile: "dbt-ts compile [options]",
-  run: "dbt-ts run [options]",
-  build: "dbt-ts build [options]",
-  check: "dbt-ts check [<name>] [options]",
-  test: "dbt-ts test [options]",
-  retry: "dbt-ts retry [options]",
-  "run-operation": "dbt-ts run-operation <macro> [options]",
-  docs: "dbt-ts docs <generate|serve> [options]",
-  "docs generate": "dbt-ts docs generate [options]",
-  "docs serve": "dbt-ts docs serve [options]",
-  freshness: "dbt-ts freshness [options]",
-  show: "dbt-ts show [options]",
-  "source freshness": "dbt-ts source freshness [options]",
-  list: "dbt-ts ls|list [options]",
-  seed: "dbt-ts seed [options]",
-  snapshot: "dbt-ts snapshot [options]",
-  system: "dbt-ts system <subcommand> [options]",
-  "system install-drivers": "dbt-ts system install-drivers",
-  clean: "dbt-ts clean",
-  format: "dbt-ts format [<path> ...] [options]",
-  lint: "dbt-ts lint [<path> ...] [options]",
-  lsp: "dbt-ts lsp [options]",
-  man: "dbt-ts man [options]",
-  completions: "dbt-ts completions <shell>"
+  init: "dbt init [<name>] [options]",
+  login: "dbt login [status] [options]",
+  "login status": "dbt login status",
+  state: "dbt state <subcommand> [options]",
+  "state explain": "dbt state explain [options]",
+  deps: "dbt deps [options]",
+  clone: "dbt clone [options]",
+  debug: "dbt debug [options]",
+  parse: "dbt parse [options]",
+  compile: "dbt compile [options]",
+  run: "dbt run [options]",
+  build: "dbt build [options]",
+  check: "dbt check [<name>] [options]",
+  test: "dbt test [options]",
+  retry: "dbt retry [options]",
+  "run-operation": "dbt run-operation <macro> [options]",
+  docs: "dbt docs <generate|serve> [options]",
+  "docs generate": "dbt docs generate [options]",
+  "docs serve": "dbt docs serve [options]",
+  freshness: "dbt freshness [options]",
+  show: "dbt show [options]",
+  "source freshness": "dbt source freshness [options]",
+  list: "dbt ls|list [options]",
+  seed: "dbt seed [options]",
+  snapshot: "dbt snapshot [options]",
+  system: "dbt system <subcommand> [options]",
+  "system install-drivers": "dbt system install-drivers",
+  clean: "dbt clean",
+  format: "dbt format [<path> ...] [options]",
+  lint: "dbt lint [<path> ...] [options]",
+  lsp: "dbt lsp [options]",
+  man: "dbt man [options]",
+  completions: "dbt completions <shell>"
 };
 
 const COMMAND_HELP_DESCRIPTIONS: Readonly<Record<string, string>> = {
@@ -1243,9 +1243,9 @@ export function commandHelpText(command: string, positional: readonly string[] =
   const description = commandHelpDescription(target);
   const optionSection = [...sharedLines, ...specificLines];
   return [
-    `dbt-typescript\n\nUsage: ${usage}\n\n${description}.`,
+    `dbt\n\nUsage: ${usage}\n\n${description}.`,
     ...(optionSection.length === 0 ? [] : ["\nOptions:", ...optionSection]),
-    "\nUse `dbt-ts --help` to list all commands and shared options."
+    "\nUse `dbt --help` to list all commands and shared options."
   ].join("\n");
 }
 
