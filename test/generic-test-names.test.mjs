@@ -13,30 +13,28 @@ async function discoverLongGenericTest(config = "") {
   try {
     await mkdir(path.join(root, "models"), { recursive: true });
     await mkdir(path.join(root, "macros"), { recursive: true });
-    await writeFile(path.join(root, "dbt_project.yml"), [
-      "name: generated_test_names",
-      "version: '1.0.0'",
-      "config-version: 2",
-      "vars:",
-      "  test_severity: warn",
-      "  environment: development"
-    ].join("\n"));
+    await writeFile(
+      path.join(root, "dbt_project.yml"),
+      ["name: generated_test_names", "version: '1.0.0'", "config-version: 2", "vars:", "  test_severity: warn", "  environment: development"].join("\n"),
+    );
     await writeFile(path.join(root, "models", `${modelName}.sql`), `select 1 as ${columnName}\n`);
-    await writeFile(path.join(root, "models", "schema.yml"), [
-      "version: 2",
-      "models:",
-      `  - name: ${modelName}`,
-      "    columns:",
-      `      - name: ${columnName}`,
-      "        data_tests:",
-      "          - column_non_empty:",
-      ...(config ? config.split("\n").map((line) => `              ${line}`) : ["              arguments: {}"])
-    ].join("\n"));
-    await writeFile(path.join(root, "macros", "column_non_empty.sql"), [
-      "{% test column_non_empty(model, column_name) %}",
-      "select * from {{ model }} where {{ column_name }} is null",
-      "{% endtest %}"
-    ].join("\n"));
+    await writeFile(
+      path.join(root, "models", "schema.yml"),
+      [
+        "version: 2",
+        "models:",
+        `  - name: ${modelName}`,
+        "    columns:",
+        `      - name: ${columnName}`,
+        "        data_tests:",
+        "          - column_non_empty:",
+        ...(config ? config.split("\n").map((line) => `              ${line}`) : ["              arguments: {}"]),
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(root, "macros", "column_non_empty.sql"),
+      ["{% test column_non_empty(model, column_name) %}", "select * from {{ model }} where {{ column_name }} is null", "{% endtest %}"].join("\n"),
+    );
 
     const project = await loadProject(root);
     const discovered = await discoverProject(project, { partialParse: false });
@@ -66,10 +64,7 @@ test("sets config aliases to auto-truncated generic test names", async () => {
 });
 
 test("preserves an explicit alias for an auto-truncated generic test", async () => {
-  const { root, generatedTest } = await discoverLongGenericTest([
-    "config:",
-    "  alias: short_custom_alias"
-  ].join("\n"));
+  const { root, generatedTest } = await discoverLongGenericTest(["config:", "  alias: short_custom_alias"].join("\n"));
   try {
     assert.ok(generatedTest.name.length <= 100);
     assert.equal(generatedTest.alias, generatedTest.name);
@@ -82,13 +77,11 @@ test("preserves an explicit alias for an auto-truncated generic test", async () 
 });
 
 test("renders Jinja config expressions inside generated generic tests", async () => {
-  const { root, generatedTest } = await discoverLongGenericTest([
-    "config:",
-    "  severity: \"{{ var('test_severity', 'error') }}\"",
-    "  meta:",
-    "    owner: analytics",
-    "    environment: \"{{ var('environment') }}\""
-  ].join("\n"));
+  const { root, generatedTest } = await discoverLongGenericTest(
+    ["config:", "  severity: \"{{ var('test_severity', 'error') }}\"", "  meta:", "    owner: analytics", "    environment: \"{{ var('environment') }}\""].join(
+      "\n",
+    ),
+  );
   try {
     assert.ok(generatedTest.rawCode.includes("severity=var('test_severity', 'error')"));
     assert.ok(generatedTest.rawCode.includes('meta={"environment":var(\'environment\'),"owner":"analytics"}'));
