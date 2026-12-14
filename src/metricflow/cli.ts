@@ -60,9 +60,9 @@ interface MetricFlowContext {
 
 const MF_HELP = `MetricFlow
 
-Usage: mf <command> [options]
-       dbt mf <command> [options]
-       dbt sl <command> [options]
+Usage: mf-typescript <command> [options]
+       dbt-typescript mf <command> [options]
+       dbt-typescript sl <command> [options]
 
 Commands:
   query                 Query semantic metrics
@@ -109,12 +109,16 @@ Project options:
   --help                  Display this help`;
 
 function splitNames(value: string): string[] {
-  return value.split(",").map((entry) => entry.trim()).filter(Boolean);
+  return value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 }
 
 function parseMapping(value: string, option: string): Record<string, unknown> {
   const document = parseDocument(value, { uniqueKeys: true, prettyErrors: true });
-  if (document.errors.length > 0) throw new DbtError(`Invalid YAML passed to ${option}: ${document.errors.map((error) => error.message).join("; ")}`, { code: "CLI_USAGE" });
+  if (document.errors.length > 0)
+    throw new DbtError(`Invalid YAML passed to ${option}: ${document.errors.map((error) => error.message).join("; ")}`, { code: "CLI_USAGE" });
   const parsed = yamlToJS(() => document.toJS(), { code: "CLI_USAGE" });
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new DbtError(`${option} must be a YAML mapping`, { code: "CLI_USAGE" });
   return parsed as Record<string, unknown>;
@@ -123,9 +127,9 @@ function parseMapping(value: string, option: string): Record<string, unknown> {
 function parseArguments(argv: string[]): MetricFlowArguments {
   const leadingHelp = argv[0] === "--help" || argv[0] === "-h";
   const leadingVersion = argv[0] === "--version" || argv[0] === "-V";
-  const command = leadingHelp || leadingVersion ? "help" : argv[0] ?? "help";
-  const resource = command === "list" ? argv[1] === "--help" || argv[1] === "-h" ? "metrics" : argv[1] ?? "metrics" : undefined;
-  const optionStart = command === "list" ? argv[1] === "--help" || argv[1] === "-h" ? 1 : 2 : 1;
+  const command = leadingHelp || leadingVersion ? "help" : (argv[0] ?? "help");
+  const resource = command === "list" ? (argv[1] === "--help" || argv[1] === "-h" ? "metrics" : (argv[1] ?? "metrics")) : undefined;
+  const optionStart = command === "list" ? (argv[1] === "--help" || argv[1] === "-h" ? 1 : 2) : 1;
   const output: MetricFlowArguments = {
     command,
     ...(resource === undefined ? {} : { resource }),
@@ -140,16 +144,24 @@ function parseArguments(argv: string[]): MetricFlowArguments {
     showExports: false,
     showParameters: false,
     help: false,
-    version: leadingVersion
+    version: leadingVersion,
   };
-  if (leadingHelp || argv[1] === "--help" || argv[1] === "-h" && command === "list") output.help = true;
+  if (leadingHelp || argv[1] === "--help" || (argv[1] === "-h" && command === "list")) output.help = true;
   const aliases = new Map<string, keyof MetricFlowArguments>([
-    ["--project-dir", "projectDirectory"], ["-p", "projectDirectory"],
-    ["--profiles-dir", "profilesDirectory"], ["--profile", "profileName"], ["--target", "targetName"],
-    ["--threads", "threads"], ["--saved-query", "savedQuery"],
-    ["--dimension", "dimension"], ["--search", "search"],
-    ["--start-time", "startTime"], ["--end-time", "endTime"],
-    ["--limit", "limit"], ["--output", "output"], ["--decimals", "decimals"]
+    ["--project-dir", "projectDirectory"],
+    ["-p", "projectDirectory"],
+    ["--profiles-dir", "profilesDirectory"],
+    ["--profile", "profileName"],
+    ["--target", "targetName"],
+    ["--threads", "threads"],
+    ["--saved-query", "savedQuery"],
+    ["--dimension", "dimension"],
+    ["--search", "search"],
+    ["--start-time", "startTime"],
+    ["--end-time", "endTime"],
+    ["--limit", "limit"],
+    ["--output", "output"],
+    ["--decimals", "decimals"],
   ]);
 
   for (let index = optionStart; index < argv.length; index += 1) {
@@ -244,7 +256,8 @@ function parseArguments(argv: string[]): MetricFlowArguments {
       output.threads = parsed;
     } else if (key === "limit" || key === "decimals") {
       const parsed = Number(value);
-      if (!Number.isSafeInteger(parsed) || parsed < 0 || key === "decimals" && parsed > 15) throw new DbtError(`--${key} must be a non-negative integer${key === "decimals" ? " no greater than 15" : ""}`, { code: "CLI_USAGE" });
+      if (!Number.isSafeInteger(parsed) || parsed < 0 || (key === "decimals" && parsed > 15))
+        throw new DbtError(`--${key} must be a non-negative integer${key === "decimals" ? " no greater than 15" : ""}`, { code: "CLI_USAGE" });
       output[key] = parsed;
     } else if (key === "output") {
       if (value !== "table" && value !== "json" && value !== "csv") throw new DbtError("--output must be table, json, or csv", { code: "CLI_USAGE" });
@@ -264,14 +277,16 @@ function parseArguments(argv: string[]): MetricFlowArguments {
   const isMetricList = command === "list" && resource === "metrics";
   const isList = command === "list";
   if (output.metrics.length > 0 && !isQuery && !isList) throw new DbtError("--metrics is supported by query and list commands", { code: "CLI_USAGE" });
-  if (isQuery && output.metrics.length === 0 && output.savedQuery === undefined) throw new DbtError("query requires --metrics or --saved-query", { code: "CLI_USAGE" });
+  if (isQuery && output.metrics.length === 0 && output.savedQuery === undefined)
+    throw new DbtError("query requires --metrics or --saved-query", { code: "CLI_USAGE" });
   if (isDimensionValues && output.metrics.length === 0) throw new DbtError("list dimension-values requires --metrics", { code: "CLI_USAGE" });
   if (isDimensionValues && output.dimension === undefined) throw new DbtError("list dimension-values requires --dimension", { code: "CLI_USAGE" });
   if (output.savedQuery !== undefined && !isQuery) throw new DbtError("--saved-query is supported by query", { code: "CLI_USAGE" });
   if ((output.groupBy.length > 0 || output.orderBy.length > 0 || output.limit !== undefined || output.decimals !== undefined) && !isQuery) {
     throw new DbtError("--group-by, --order-by, --limit, and --decimals are supported by query", { code: "CLI_USAGE" });
   }
-  if (output.where.length > 0 && !isQuery && !isDimensionValues) throw new DbtError("--where is supported by query and list dimension-values", { code: "CLI_USAGE" });
+  if (output.where.length > 0 && !isQuery && !isDimensionValues)
+    throw new DbtError("--where is supported by query and list dimension-values", { code: "CLI_USAGE" });
   if ((output.startTime !== undefined || output.endTime !== undefined) && !isQuery && !isDimensionValues) {
     throw new DbtError("--start-time and --end-time are supported by query and list dimension-values", { code: "CLI_USAGE" });
   }
@@ -282,7 +297,7 @@ function parseArguments(argv: string[]): MetricFlowArguments {
   if ((output.showExports || output.showParameters) && !(isList && resource === "saved-queries")) {
     throw new DbtError("--show-exports and --show-parameters are supported by list saved-queries", { code: "CLI_USAGE" });
   }
-  if (output.showDataflowPlan && !isQuery || output.showSqlDescriptions && !isQuery) {
+  if ((output.showDataflowPlan && !isQuery) || (output.showSqlDescriptions && !isQuery)) {
     throw new DbtError("--show-dataflow-plan and --show-sql-descriptions are supported by query", { code: "CLI_USAGE" });
   }
   if (output.compile && !isQuery && !isDimensionValues) {
@@ -291,7 +306,8 @@ function parseArguments(argv: string[]): MetricFlowArguments {
   if ((output.csvFile !== undefined || output.output !== undefined) && !isQuery && !isDimensionValues) {
     throw new DbtError("CSV and output-format options are supported by query and list dimension-values", { code: "CLI_USAGE" });
   }
-  if (output.csvFile !== undefined && output.output !== "csv") throw new DbtError("--csv cannot be combined with a non-CSV --output format", { code: "CLI_USAGE" });
+  if (output.csvFile !== undefined && output.output !== "csv")
+    throw new DbtError("--csv cannot be combined with a non-CSV --output format", { code: "CLI_USAGE" });
   if ((output.compile || output.showDataflowPlan || output.showSqlDescriptions) && (output.csvFile !== undefined || output.output !== undefined)) {
     throw new DbtError("SQL display options cannot be combined with result output options", { code: "CLI_USAGE" });
   }
@@ -305,7 +321,7 @@ function targetContext(profile: DbtProfile): Record<string, unknown> {
     name: profile.targetName,
     type: profile.adapterType,
     schema: profile.schema,
-    threads: profile.threads
+    threads: profile.threads,
   };
   if (profile.database !== undefined && target.database === undefined) target.database = profile.database;
   if (profile.adapterType === "bigquery") {
@@ -320,7 +336,7 @@ async function contextFor(args: MetricFlowArguments, needsAdapter: boolean): Pro
   const preliminaryProject = await loadProject(args.projectDirectory, {
     ...projectOptions,
     deferTarget: true,
-    deferUnknownProjectFlags: true
+    deferUnknownProjectFlags: true,
   });
   let profile: DbtProfile | undefined;
   try {
@@ -329,7 +345,7 @@ async function contextFor(args: MetricFlowArguments, needsAdapter: boolean): Pro
       ...(args.profileName ? { profileName: args.profileName } : {}),
       ...(args.targetName ? { targetName: args.targetName } : {}),
       ...(args.threads === undefined ? {} : { threads: args.threads }),
-      ...(args.variables ? { variables: args.variables } : {})
+      ...(args.variables ? { variables: args.variables } : {}),
     });
   } catch (error) {
     const noProfile = error instanceof DbtError && (error.code === "PROFILES_NOT_FOUND" || error.code === "PROFILE_NOT_FOUND");
@@ -341,26 +357,25 @@ async function contextFor(args: MetricFlowArguments, needsAdapter: boolean): Pro
     ? await loadProject(args.projectDirectory, {
         ...projectOptions,
         target: targetContext(profile),
-        ...(configuredAdapter?.projectFlagTypes ? { projectFlagTypes: configuredAdapter.projectFlagTypes } : {})
+        ...(configuredAdapter?.projectFlagTypes ? { projectFlagTypes: configuredAdapter.projectFlagTypes } : {}),
       })
     : await loadProject(args.projectDirectory, { ...projectOptions, deferTarget: true });
-  configuredAdapter?.setProjectQuotingPolicy?.(projectQuotingPolicyForAdapter(
-    project.config,
-    configuredAdapter.type,
-    profile?.defaultAdapterType ?? profile?.adapterType ?? configuredAdapter.type
-  ));
+  configuredAdapter?.setProjectQuotingPolicy?.(
+    projectQuotingPolicyForAdapter(project.config, configuredAdapter.type, profile?.defaultAdapterType ?? profile?.adapterType ?? configuredAdapter.type),
+  );
   const discovered = await discoverProject(project, {
     ...(profile ? { schema: profile.schema, database: profile.database, targetName: profile.targetName, target: targetContext(profile) } : {}),
     ...(configuredAdapter?.projectFlagTypes ? { projectFlagTypes: configuredAdapter.projectFlagTypes } : {}),
-    ...(args.variables ? { variables: args.variables } : {})
+    ...(args.variables ? { variables: args.variables } : {}),
   });
   checkDbtVersionRequirements(discovered.resourceProjects, {
     ...(args.noVersionCheck === undefined ? {} : { noVersionCheck: args.noVersionCheck }),
     ...(args.versionCheck === undefined ? {} : { versionCheck: args.versionCheck }),
-    ...(args.userSettingsFlags === undefined ? {} : { userSettingsFlags: args.userSettingsFlags })
+    ...(args.userSettingsFlags === undefined ? {} : { userSettingsFlags: args.userSettingsFlags }),
   });
   const adapter = needsAdapter ? configuredAdapter : undefined;
-  if (needsAdapter && !adapter) throw new DbtError(`No adapter is registered for ${profile?.adapterType ?? "the selected target"}`, { code: "ADAPTER_NOT_FOUND" });
+  if (needsAdapter && !adapter)
+    throw new DbtError(`No adapter is registered for ${profile?.adapterType ?? "the selected target"}`, { code: "ADAPTER_NOT_FOUND" });
   return { project, discovered, ...(profile ? { profile } : {}), ...(adapter ? { adapter } : {}) };
 }
 
@@ -403,14 +418,18 @@ async function printResult(result: QueryResult, output: MetricFlowArguments["out
 
 function metricDescriptionRows(discovered: DiscoveredProject, metricNames: string[], groupBy: string[]): Array<{ field: string; description: string }> {
   const catalog = metricFlowCatalog(discovered, metricNames);
-  const metrics = catalog.metrics.flatMap((metric) => metricNames.length === 0 || metricNames.some((name) => name.endsWith(`.${metric.name}`) || name === metric.name)
-    ? [{ field: metric.name, description: metric.description }]
-    : []);
-  const dimensions = catalog.semanticModels.flatMap((model) => model.dimensions.flatMap((dimension) => {
-    const name = typeof dimension.name === "string" ? dimension.name : "";
-    if (!name || groupBy.length > 0 && !groupBy.some((group) => group.endsWith(name))) return [];
-    return [{ field: name, description: typeof dimension.description === "string" ? dimension.description : "" }];
-  }));
+  const metrics = catalog.metrics.flatMap((metric) =>
+    metricNames.length === 0 || metricNames.some((name) => name.endsWith(`.${metric.name}`) || name === metric.name)
+      ? [{ field: metric.name, description: metric.description }]
+      : [],
+  );
+  const dimensions = catalog.semanticModels.flatMap((model) =>
+    model.dimensions.flatMap((dimension) => {
+      const name = typeof dimension.name === "string" ? dimension.name : "";
+      if (!name || (groupBy.length > 0 && !groupBy.some((group) => group.endsWith(name)))) return [];
+      return [{ field: name, description: typeof dimension.description === "string" ? dimension.description : "" }];
+    }),
+  );
   return [...metrics, ...dimensions].filter((entry) => entry.description.length > 0);
 }
 
@@ -424,16 +443,29 @@ function dimensionsForModels(models: SemanticModelDefinition[]): Array<{ name: s
     for (const dimension of model.dimensions) {
       const dimensionName = typeof dimension.name === "string" ? dimension.name : "";
       if (!dimensionName) continue;
-      const entityMapping = typeof dimension.entity === "object" && dimension.entity !== null && !Array.isArray(dimension.entity)
-        ? dimension.entity as Record<string, unknown>
-        : {};
+      const entityMapping =
+        typeof dimension.entity === "object" && dimension.entity !== null && !Array.isArray(dimension.entity)
+          ? (dimension.entity as Record<string, unknown>)
+          : {};
       const primaryEntity = model.primaryEntity ?? model.entities.find((entity) => entity.type === "primary")?.name;
-      const entityName = typeof dimension.entity === "string" ? dimension.entity : typeof entityMapping.name === "string" ? entityMapping.name : typeof primaryEntity === "string" ? primaryEntity : undefined;
-      const name = dimensionName === "metric_time" || dimensionName === model.aggTimeDimension ? "metric_time" : entityName ? `${entityName}__${dimensionName}` : dimensionName;
+      const entityName =
+        typeof dimension.entity === "string"
+          ? dimension.entity
+          : typeof entityMapping.name === "string"
+            ? entityMapping.name
+            : typeof primaryEntity === "string"
+              ? primaryEntity
+              : undefined;
+      const name =
+        dimensionName === "metric_time" || dimensionName === model.aggTimeDimension
+          ? "metric_time"
+          : entityName
+            ? `${entityName}__${dimensionName}`
+            : dimensionName;
       dimensions.set(name, {
         name,
         type: typeof dimension.type === "string" ? dimension.type : "categorical",
-        description: typeof dimension.description === "string" ? dimension.description : ""
+        description: typeof dimension.description === "string" ? dimension.description : "",
       });
     }
   }
@@ -449,7 +481,7 @@ function entitiesForModels(models: SemanticModelDefinition[]): Array<{ name: str
       entities.set(name, {
         name,
         type: typeof entity.type === "string" ? entity.type : "foreign",
-        description: typeof entity.description === "string" ? entity.description : ""
+        description: typeof entity.description === "string" ? entity.description : "",
       });
     }
   }
@@ -467,41 +499,51 @@ function listCatalog(args: MetricFlowArguments, discovered: DiscoveredProject): 
   if (args.resource === "saved-queries") {
     const nameCounts = new Map<string, number>();
     for (const query of discovered.savedQueries) nameCounts.set(query.name, (nameCounts.get(query.name) ?? 0) + 1);
-    console.table(redactDbtSecretData(discovered.savedQueries.map((query) => ({
-      name: nameCounts.get(query.name) === 1 ? query.name : `${query.packageName}.${query.name}`,
-      metrics: query.metricNames.join(", "),
-      description: query.description,
-      ...(args.showExports ? { exports: query.exports.map((entry) => entry.name).join(", ") } : {}),
-      ...(args.showParameters ? { parameters: JSON.stringify(query.queryParams) } : {})
-    }))));
+    console.table(
+      redactDbtSecretData(
+        discovered.savedQueries.map((query) => ({
+          name: nameCounts.get(query.name) === 1 ? query.name : `${query.packageName}.${query.name}`,
+          metrics: query.metricNames.join(", "),
+          description: query.description,
+          ...(args.showExports ? { exports: query.exports.map((entry) => entry.name).join(", ") } : {}),
+          ...(args.showParameters ? { parameters: JSON.stringify(query.queryParams) } : {}),
+        })),
+      ),
+    );
     return 0;
   }
   const selected = metricFlowCatalog(discovered, metricNames);
   if (args.resource === "metrics") {
     const search = args.search?.toLocaleLowerCase();
     const metrics = selected.metrics.filter((metric) => !search || `${metric.name} ${metric.description}`.toLocaleLowerCase().includes(search));
-    console.table(redactDbtSecretData(metrics.map((metric) => {
-      const dimensions = dimensionsForModels(semanticModelsForMetric(metric, discovered)).map((dimension) => dimension.name);
-      return {
-        name: metric.name,
-        type: metric.type,
-        dimensions: args.showAllDimensions ? dimensions.join(", ") : dimensions.slice(0, 5).join(", "),
-        description: metric.description
-      };
-    })));
+    console.table(
+      redactDbtSecretData(
+        metrics.map((metric) => {
+          const dimensions = dimensionsForModels(semanticModelsForMetric(metric, discovered)).map((dimension) => dimension.name);
+          return {
+            name: metric.name,
+            type: metric.type,
+            dimensions: args.showAllDimensions ? dimensions.join(", ") : dimensions.slice(0, 5).join(", "),
+            description: metric.description,
+          };
+        }),
+      ),
+    );
     return 0;
   }
   if (args.resource === "dimensions") {
-    const groups = metricNames.length > 0
-      ? selected.metrics.map((metric) => dimensionsForModels(semanticModelsForMetric(metric, discovered)))
-      : [dimensionsForModels(selected.semanticModels)];
+    const groups =
+      metricNames.length > 0
+        ? selected.metrics.map((metric) => dimensionsForModels(semanticModelsForMetric(metric, discovered)))
+        : [dimensionsForModels(selected.semanticModels)];
     console.table(redactDbtSecretData(commonResources(groups)));
     return 0;
   }
   if (args.resource === "entities") {
-    const groups = metricNames.length > 0
-      ? selected.metrics.map((metric) => entitiesForModels(semanticModelsForMetric(metric, discovered)))
-      : [entitiesForModels(selected.semanticModels)];
+    const groups =
+      metricNames.length > 0
+        ? selected.metrics.map((metric) => entitiesForModels(semanticModelsForMetric(metric, discovered)))
+        : [entitiesForModels(selected.semanticModels)];
     console.table(redactDbtSecretData(commonResources(groups)));
     return 0;
   }
@@ -516,7 +558,7 @@ function queryRequest(args: MetricFlowArguments, discovered: DiscoveredProject):
     orderBy: args.orderBy,
     ...(args.startTime === undefined ? {} : { startTime: args.startTime }),
     ...(args.endTime === undefined ? {} : { endTime: args.endTime }),
-    ...(args.limit === undefined ? {} : { limit: args.limit })
+    ...(args.limit === undefined ? {} : { limit: args.limit }),
   };
   return args.savedQuery ? savedQueryRequest(findSavedQuery(args.savedQuery, discovered), overrides) : overrides;
 }
@@ -527,7 +569,14 @@ async function runQuery(args: MetricFlowArguments, context: MetricFlowContext): 
   if (!adapter || !profile) throw new DbtError("MetricFlow query requires a configured adapter", { code: "PROFILE_NOT_FOUND" });
   const request = queryRequest(args, context.discovered);
   const plan = planMetricFlowQuery(request, context.discovered, adapter);
-  if (args.showDataflowPlan) console.log(JSON.stringify(redactDbtSecretData({ metrics: plan.metrics, group_by: plan.groupBy, source_relation: plan.sourceRelation, dataflow: plan.dataflow }), null, 2));
+  if (args.showDataflowPlan)
+    console.log(
+      JSON.stringify(
+        redactDbtSecretData({ metrics: plan.metrics, group_by: plan.groupBy, source_relation: plan.sourceRelation, dataflow: plan.dataflow }),
+        null,
+        2,
+      ),
+    );
   if (args.compile || args.showDataflowPlan || args.showSqlDescriptions) {
     const descriptions = args.showSqlDescriptions ? metricDescriptionRows(context.discovered, request.metrics, request.groupBy) : [];
     const descriptionComments = descriptions.map((entry) => `-- ${entry.field}: ${entry.description.replace(/[\r\n]+/g, " ")}`);
@@ -535,7 +584,7 @@ async function runQuery(args: MetricFlowArguments, context: MetricFlowContext): 
     return 0;
   }
   try {
-    await adapter.connect(profile);
+    await adapter.connect(profile, context.discovered.catalogs);
     const result = await adapter.execute(plan.sql, { fetch: true });
     await printResult(result, args.output, args.decimals, args.csvFile);
   } finally {
@@ -549,17 +598,17 @@ async function runDimensionValues(args: MetricFlowArguments, context: MetricFlow
   const profile = context.profile;
   if (!adapter || !profile) throw new DbtError("Listing dimension values requires a configured adapter", { code: "PROFILE_NOT_FOUND" });
   const dimension = args.dimension;
-  if (!dimension) throw new DbtError("mf list dimension-values requires --dimension", { code: "CLI_USAGE" });
+  if (!dimension) throw new DbtError("mf-typescript list dimension-values requires --dimension", { code: "CLI_USAGE" });
   const sql = planDimensionValuesQuery(dimension, args.metrics, args.where, context.discovered, adapter, {
     ...(args.startTime === undefined ? {} : { startTime: args.startTime }),
-    ...(args.endTime === undefined ? {} : { endTime: args.endTime })
+    ...(args.endTime === undefined ? {} : { endTime: args.endTime }),
   });
   if (args.compile) {
     console.log(redactDbtSecretValues(sql));
     return 0;
   }
   try {
-    await adapter.connect(profile);
+    await adapter.connect(profile, context.discovered.catalogs);
     await printResult(await adapter.execute(sql, { fetch: true }), args.output, undefined, args.csvFile);
   } finally {
     await adapter.close();
@@ -571,7 +620,8 @@ async function runHealthChecks(adapter: DbtAdapter, profile: DbtProfile): Promis
   try {
     await adapter.connect(profile);
     const result = await adapter.execute("SELECT 1 AS metricflow_health_check", { fetch: true });
-    if (result.rows.length !== 1 || result.rows[0]?.[0] !== 1) throw new DbtError("Warehouse health check returned an unexpected result", { code: "METRICFLOW_HEALTH_CHECK_FAILED" });
+    if (result.rows.length !== 1 || result.rows[0]?.[0] !== 1)
+      throw new DbtError("Warehouse health check returned an unexpected result", { code: "METRICFLOW_HEALTH_CHECK_FAILED" });
     console.log(`Connected to ${profile.adapterType}; warehouse query succeeded.`);
   } finally {
     await adapter.close();
@@ -594,15 +644,17 @@ export async function runMetricFlowCommand(argv: string[]): Promise<number> {
     return 0;
   }
   if (args.command === "tutorial") {
-    console.log("Query a semantic metric with: dbt sl query --metrics revenue --group-by metric_time__month");
+    console.log("Query a semantic metric with: dbt-typescript sl query --metrics revenue --group-by metric_time__month");
     console.log("Add --where \"{{ Dimension('country') }} = 'DE'\" to filter results.");
     return 0;
   }
   args.userSettingsFlags = await loadUserSettingsFlags();
-  const needsAdapter = args.command === "query" || args.command === "health-checks" || args.command === "list" && args.resource === "dimension-values";
+  const needsAdapter = args.command === "query" || args.command === "health-checks" || (args.command === "list" && args.resource === "dimension-values");
   const context = await contextFor(args, needsAdapter);
   if (args.command === "validate" || args.command === "validate-configs") {
-    console.log(`Validated ${context.discovered.semanticModels.length} semantic models, ${context.discovered.metrics.length} metrics, and ${savedQueryCount(context.discovered)} saved queries.`);
+    console.log(
+      `Validated ${context.discovered.semanticModels.length} semantic models, ${context.discovered.metrics.length} metrics, and ${savedQueryCount(context.discovered)} saved queries.`,
+    );
     return 0;
   }
   if (args.command === "health-checks") {

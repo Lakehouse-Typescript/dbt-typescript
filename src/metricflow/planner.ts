@@ -41,26 +41,31 @@ type PercentileFunctionType = "continuous" | "discrete" | "approximate_continuou
 type MetricExpression =
   | { kind: "simple"; metric: MetricDefinition; resolved: ResolvedMetric; filters: string[] }
   | { kind: "ratio"; metric: MetricDefinition; numerator: MetricExpression; denominator: MetricExpression }
-  | { kind: "derived"; metric: MetricDefinition; expression: string; inputs: Array<{ name: string; alias: string; expression: MetricExpression; offsetWindow?: { count: number; unit: string }; offsetToGrain?: string }> }
   | {
-    kind: "conversion";
-    metric: MetricDefinition;
-    entity: string;
-    calculation: "conversion_rate" | "conversions";
-    baseMetric: MetricExpression;
-    conversionMetric: MetricExpression;
-    window?: { count: number; unit: string };
-    constantProperties: Array<{ baseProperty: string; conversionProperty: string }>;
-  }
+      kind: "derived";
+      metric: MetricDefinition;
+      expression: string;
+      inputs: Array<{ name: string; alias: string; expression: MetricExpression; offsetWindow?: { count: number; unit: string }; offsetToGrain?: string }>;
+    }
   | {
-    kind: "cumulative";
-    metric: MetricDefinition;
-    input: MetricExpression;
-    window?: { count: number; unit: string };
-    grainToDate?: string;
-    joinToTimeSpine: boolean;
-    periodAggregation: "first" | "last" | "average" | "sum";
-  };
+      kind: "conversion";
+      metric: MetricDefinition;
+      entity: string;
+      calculation: "conversion_rate" | "conversions";
+      baseMetric: MetricExpression;
+      conversionMetric: MetricExpression;
+      window?: { count: number; unit: string };
+      constantProperties: Array<{ baseProperty: string; conversionProperty: string }>;
+    }
+  | {
+      kind: "cumulative";
+      metric: MetricDefinition;
+      input: MetricExpression;
+      window?: { count: number; unit: string };
+      grainToDate?: string;
+      joinToTimeSpine: boolean;
+      periodAggregation: "first" | "last" | "average" | "sum";
+    };
 
 interface MetricInput {
   name: string;
@@ -70,9 +75,7 @@ interface MetricInput {
   offsetToGrain?: string;
 }
 
-type MetricTimeOffset =
-  | { kind: "window"; count: number; unit: string }
-  | { kind: "grain"; grain: string };
+type MetricTimeOffset = { kind: "window"; count: number; unit: string } | { kind: "grain"; grain: string };
 
 interface MetricLeaf {
   key: string;
@@ -106,7 +109,7 @@ const METRIC_GROUP_BY_MARKER = "@metric-group-by:";
 const activeMetricGroupByPlans = new Set<string>();
 
 function mapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function text(value: unknown): string | undefined {
@@ -121,22 +124,58 @@ function metricTimeWindow(value: unknown, metric: MetricDefinition, field: strin
   const rawUnit = match?.[2] ?? objectValue.granularity ?? objectValue.unit;
   const unitValue = text(rawUnit)?.toLowerCase();
   const unitAliases: Record<string, string> = {
-    ns: "nanosecond", nanosecond: "nanosecond", nanoseconds: "nanosecond",
-    us: "microsecond", microsecond: "microsecond", microseconds: "microsecond",
-    ms: "millisecond", millisecond: "millisecond", milliseconds: "millisecond",
-    s: "second", sec: "second", secs: "second", second: "second", seconds: "second",
-    m: "minute", min: "minute", mins: "minute", minute: "minute", minutes: "minute",
-    h: "hour", hr: "hour", hrs: "hour", hour: "hour", hours: "hour",
-    d: "day", day: "day", days: "day",
-    w: "week", wk: "week", wks: "week", week: "week", weeks: "week",
-    mo: "month", mos: "month", month: "month", months: "month",
-    q: "quarter", quarter: "quarter", quarters: "quarter",
-    y: "year", yr: "year", yrs: "year", year: "year", years: "year"
+    ns: "nanosecond",
+    nanosecond: "nanosecond",
+    nanoseconds: "nanosecond",
+    us: "microsecond",
+    microsecond: "microsecond",
+    microseconds: "microsecond",
+    ms: "millisecond",
+    millisecond: "millisecond",
+    milliseconds: "millisecond",
+    s: "second",
+    sec: "second",
+    secs: "second",
+    second: "second",
+    seconds: "second",
+    m: "minute",
+    min: "minute",
+    mins: "minute",
+    minute: "minute",
+    minutes: "minute",
+    h: "hour",
+    hr: "hour",
+    hrs: "hour",
+    hour: "hour",
+    hours: "hour",
+    d: "day",
+    day: "day",
+    days: "day",
+    w: "week",
+    wk: "week",
+    wks: "week",
+    week: "week",
+    weeks: "week",
+    mo: "month",
+    mos: "month",
+    month: "month",
+    months: "month",
+    q: "quarter",
+    quarter: "quarter",
+    quarters: "quarter",
+    y: "year",
+    yr: "year",
+    yrs: "year",
+    year: "year",
+    years: "year",
   };
   const count = typeof rawCount === "number" ? rawCount : Number(rawCount);
   const unit = unitValue ? unitAliases[unitValue] : undefined;
   if (!Number.isSafeInteger(count) || count <= 0 || !unit) {
-    throw new DbtError(`Metric ${metric.name} ${field} ${JSON.stringify(value)} must be a positive integer and time unit`, { code: "INVALID_METRIC_WINDOW", filePath: metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.name} ${field} ${JSON.stringify(value)} must be a positive integer and time unit`, {
+      code: "INVALID_METRIC_WINDOW",
+      filePath: metric.originalFilePath,
+    });
   }
   return { count, unit };
 }
@@ -150,37 +189,48 @@ function definitionReference(value: unknown): { name?: string; filter?: string; 
   return {
     ...(name ? { name } : {}),
     ...(filter ? { filter } : {}),
-    ...(typeof fill === "number" || fill === null ? { fillNullsWith: fill } : {})
+    ...(typeof fill === "number" || fill === null ? { fillNullsWith: fill } : {}),
   };
 }
 
-function percentileConfiguration(metric: MetricDefinition, definitionParams: Record<string, unknown>, measure?: Record<string, unknown>): ResolvedMetric["percentile"] {
+function percentileConfiguration(
+  metric: MetricDefinition,
+  definitionParams: Record<string, unknown>,
+  measure?: Record<string, unknown>,
+): ResolvedMetric["percentile"] {
   const metricAggregationParams = mapping(definitionParams.metric_aggregation_params);
   const metricAggregationAggParams = mapping(metricAggregationParams.agg_params);
   const legacyAggParams = {
     ...mapping(measure?.agg_params),
     ...mapping(metric.definition.agg_params),
-    ...mapping(definitionParams.agg_params)
+    ...mapping(definitionParams.agg_params),
   };
   const aggParams = {
     ...legacyAggParams,
-    ...metricAggregationAggParams
+    ...metricAggregationAggParams,
   };
   const currentPercentile = metric.definition.percentile ?? definitionParams.percentile ?? metricAggregationAggParams.percentile;
-  const percentile = currentPercentile === undefined
-    ? toPercentileFraction(legacyAggParams.percentile, false)
-    : toPercentileFraction(currentPercentile, true);
+  const percentile = currentPercentile === undefined ? toPercentileFraction(legacyAggParams.percentile, false) : toPercentileFraction(currentPercentile, true);
   if (percentile === undefined) {
-    throw new DbtError(`Percentile metric ${metric.name} requires a percentile greater than 0 and at most 100; legacy agg_params.percentile values must be between 0 and 1`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+    throw new DbtError(
+      `Percentile metric ${metric.name} requires a percentile greater than 0 and at most 100; legacy agg_params.percentile values must be between 0 and 1`,
+      { code: "INVALID_METRIC", filePath: metric.originalFilePath },
+    );
   }
 
   const useDiscrete = aggParams.use_discrete_percentile;
   const useApproximate = aggParams.use_approximate_percentile;
   if (useDiscrete !== undefined && typeof useDiscrete !== "boolean") {
-    throw new DbtError(`Percentile metric ${metric.name} agg_params.use_discrete_percentile must be a boolean`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+    throw new DbtError(`Percentile metric ${metric.name} agg_params.use_discrete_percentile must be a boolean`, {
+      code: "INVALID_METRIC",
+      filePath: metric.originalFilePath,
+    });
   }
   if (useApproximate !== undefined && typeof useApproximate !== "boolean") {
-    throw new DbtError(`Percentile metric ${metric.name} agg_params.use_approximate_percentile must be a boolean`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+    throw new DbtError(`Percentile metric ${metric.name} agg_params.use_approximate_percentile must be a boolean`, {
+      code: "INVALID_METRIC",
+      filePath: metric.originalFilePath,
+    });
   }
 
   const rawType = metric.definition.percentile_type ?? definitionParams.percentile_type;
@@ -195,17 +245,19 @@ function percentileConfiguration(metric: MetricDefinition, definitionParams: Rec
       discrete: "discrete",
       approximate: "approximate_continuous",
       approximate_continuous: "approximate_continuous",
-      approximate_discrete: "approximate_discrete"
+      approximate_discrete: "approximate_discrete",
     };
     const resolvedType = typeAliases[normalizedType];
     if (!resolvedType) {
-      throw new DbtError(`Percentile metric ${metric.name} percentile_type ${JSON.stringify(rawType)} must be continuous, discrete, approximate, or approximate_discrete`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+      throw new DbtError(
+        `Percentile metric ${metric.name} percentile_type ${JSON.stringify(rawType)} must be continuous, discrete, approximate, or approximate_discrete`,
+        { code: "INVALID_METRIC", filePath: metric.originalFilePath },
+      );
     }
     type = resolvedType;
   } else {
-    type = useApproximate === true
-      ? useDiscrete === true ? "approximate_discrete" : "approximate_continuous"
-      : useDiscrete === true ? "discrete" : "continuous";
+    type =
+      useApproximate === true ? (useDiscrete === true ? "approximate_discrete" : "approximate_continuous") : useDiscrete === true ? "discrete" : "continuous";
   }
 
   return { value: percentile, type };
@@ -216,7 +268,9 @@ function metricSemanticModels(metric: MetricDefinition, discovered: DiscoveredPr
   const nextVisiting = new Set(visiting).add(metric.uniqueId);
   const models = new Map<string, SemanticModelDefinition>();
   if (metric.semanticModelName) {
-    const direct = discovered.semanticModels.find((model) => model.name === metric.semanticModelName && model.packageName === (metric.semanticModelPackageName ?? metric.packageName));
+    const direct = discovered.semanticModels.find(
+      (model) => model.name === metric.semanticModelName && model.packageName === (metric.semanticModelPackageName ?? metric.packageName),
+    );
     if (direct) models.set(direct.uniqueId, direct);
   }
   for (const dependencyId of metric.dependsOn) {
@@ -230,19 +284,25 @@ function metricSemanticModels(metric: MetricDefinition, discovered: DiscoveredPr
   return [...models.values()];
 }
 
-function resolveMetric(name: string, discovered: DiscoveredProject): MetricDefinition {
+function resolveMetric(name: string, discovered: DiscoveredProject, preferredPackage?: string): MetricDefinition {
   const separator = name.indexOf(".");
   const requestedPackage = separator > 0 ? name.slice(0, separator) : undefined;
   const requestedName = requestedPackage ? name.slice(separator + 1) : name;
   const candidates = discovered.metrics.filter((metric) => metric.name === requestedName && (!requestedPackage || metric.packageName === requestedPackage));
   if (candidates.length === 0) throw new DbtError(`Metric ${JSON.stringify(name)} was not found`, { code: "METRIC_NOT_FOUND" });
-  if (candidates.length > 1) throw new DbtError(`Metric ${JSON.stringify(name)} is ambiguous; qualify it with its package name`, { code: "METRIC_AMBIGUOUS" });
-  return candidates[0]!;
+  const preferredCandidates =
+    requestedPackage === undefined && preferredPackage !== undefined ? candidates.filter((metric) => metric.packageName === preferredPackage) : [];
+  const selected = preferredCandidates.length > 0 ? preferredCandidates : candidates;
+  if (selected.length > 1) throw new DbtError(`Metric ${JSON.stringify(name)} is ambiguous; qualify it with its package name`, { code: "METRIC_AMBIGUOUS" });
+  return selected[0]!;
 }
 
 function simpleMetric(metric: MetricDefinition, discovered: DiscoveredProject): ResolvedMetric {
   if (metric.type !== "simple") {
-    throw new DbtError(`Metric ${metric.name} uses ${metric.type}; this query planner currently supports simple metrics`, { code: "UNSUPPORTED_METRIC_TYPE", filePath: metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.name} uses ${metric.type}; this query planner currently supports simple metrics`, {
+      code: "UNSUPPORTED_METRIC_TYPE",
+      filePath: metric.originalFilePath,
+    });
   }
   const definition = metric.definition;
   const params = mapping(definition.type_params);
@@ -253,13 +313,20 @@ function simpleMetric(metric: MetricDefinition, discovered: DiscoveredProject): 
   let measureName = measureReference.name ?? metric.name;
 
   if (measureReference.name) {
-    const candidates = relatedModels.flatMap((model) => model.measures
-      .filter((entry) => text(entry.name) === measureReference.name)
-      .map((entry) => ({ model, measure: entry })));
+    const candidates = relatedModels.flatMap((model) =>
+      model.measures.filter((entry) => text(entry.name) === measureReference.name).map((entry) => ({ model, measure: entry })),
+    );
     if (candidates.length === 0) {
-      throw new DbtError(`Metric ${metric.name} references measure ${JSON.stringify(measureReference.name)} which is not declared by its semantic models`, { code: "METRIC_MEASURE_NOT_FOUND", filePath: metric.originalFilePath });
+      throw new DbtError(`Metric ${metric.name} references measure ${JSON.stringify(measureReference.name)} which is not declared by its semantic models`, {
+        code: "METRIC_MEASURE_NOT_FOUND",
+        filePath: metric.originalFilePath,
+      });
     }
-    if (candidates.length > 1) throw new DbtError(`Metric ${metric.name} measure ${JSON.stringify(measureReference.name)} is ambiguous`, { code: "METRIC_MEASURE_AMBIGUOUS", filePath: metric.originalFilePath });
+    if (candidates.length > 1)
+      throw new DbtError(`Metric ${metric.name} measure ${JSON.stringify(measureReference.name)} is ambiguous`, {
+        code: "METRIC_MEASURE_AMBIGUOUS",
+        filePath: metric.originalFilePath,
+      });
     semanticModel = candidates[0]!.model;
     measure = candidates[0]!.measure;
   } else if (metric.semanticModelName && relatedModels.length === 1) {
@@ -269,16 +336,27 @@ function simpleMetric(metric: MetricDefinition, discovered: DiscoveredProject): 
     measure = semanticModel.measures.find((entry) => text(entry.name) === metric.name);
     if (measure) measureName = metric.name;
   } else if (relatedModels.length === 0) {
-    throw new DbtError(`Metric ${metric.name} does not resolve to a semantic model`, { code: "METRIC_SEMANTIC_MODEL_NOT_FOUND", filePath: metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.name} does not resolve to a semantic model`, {
+      code: "METRIC_SEMANTIC_MODEL_NOT_FOUND",
+      filePath: metric.originalFilePath,
+    });
   } else {
-    throw new DbtError(`Metric ${metric.name} resolves to multiple semantic models`, { code: "METRIC_SEMANTIC_MODEL_AMBIGUOUS", filePath: metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.name} resolves to multiple semantic models`, {
+      code: "METRIC_SEMANTIC_MODEL_AMBIGUOUS",
+      filePath: metric.originalFilePath,
+    });
   }
 
-  if (!semanticModel) throw new DbtError(`Metric ${metric.name} does not resolve to a semantic model`, { code: "METRIC_SEMANTIC_MODEL_NOT_FOUND", filePath: metric.originalFilePath });
+  if (!semanticModel)
+    throw new DbtError(`Metric ${metric.name} does not resolve to a semantic model`, {
+      code: "METRIC_SEMANTIC_MODEL_NOT_FOUND",
+      filePath: metric.originalFilePath,
+    });
   const aggregation = text(definition.agg) ?? text(params.agg) ?? text(measure?.agg);
   if (!aggregation) throw new DbtError(`Metric ${metric.name} has no aggregation`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
   const percentile = aggregation.toLowerCase() === "percentile" ? percentileConfiguration(metric, params, measure) : undefined;
-  const expression = text(definition.expr) ?? text(params.expr) ?? text(measure?.expr) ?? (aggregation === "count" && !measureReference.name ? "*" : measureName);
+  const expression =
+    text(definition.expr) ?? text(params.expr) ?? text(measure?.expr) ?? (aggregation === "count" && !measureReference.name ? "*" : measureName);
   const measureFilter = text(measure?.filter) ?? measureReference.filter;
   const metricFilter = text(definition.filter) ?? text(params.filter);
   const measureFill = definition.fill_nulls_with ?? params.fill_nulls_with ?? mapping(params.measure).fill_nulls_with ?? measureReference.fillNullsWith;
@@ -288,13 +366,19 @@ function simpleMetric(metric: MetricDefinition, discovered: DiscoveredProject): 
     throw new DbtError(`Metric ${metric.name} join_to_timespine must be a boolean`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
   }
   const joinToTimeSpine = rawJoinToTimeSpine === true;
-  const aggTimeDimension = text(definition.agg_time_dimension) ?? text(params.agg_time_dimension) ?? text(measure?.agg_time_dimension) ?? metric.aggTimeDimension ?? semanticModel.aggTimeDimension;
+  const aggTimeDimension =
+    text(definition.agg_time_dimension) ??
+    text(params.agg_time_dimension) ??
+    text(measure?.agg_time_dimension) ??
+    metric.aggTimeDimension ??
+    semanticModel.aggTimeDimension;
   const metricAggregationParams = mapping(params.metric_aggregation_params);
-  const rawNonAdditiveDimension = definition.non_additive_dimension
-    ?? params.non_additive_dimension
-    ?? metricAggregationParams.non_additive_dimension
-    ?? mapping(params.measure).non_additive_dimension
-    ?? measure?.non_additive_dimension;
+  const rawNonAdditiveDimension =
+    definition.non_additive_dimension ??
+    params.non_additive_dimension ??
+    metricAggregationParams.non_additive_dimension ??
+    mapping(params.measure).non_additive_dimension ??
+    measure?.non_additive_dimension;
   let nonAdditiveDimension: ResolvedMetric["nonAdditiveDimension"];
   if (rawNonAdditiveDimension !== undefined && rawNonAdditiveDimension !== null) {
     const nonAdditive = mapping(rawNonAdditiveDimension);
@@ -302,24 +386,39 @@ function simpleMetric(metric: MetricDefinition, discovered: DiscoveredProject): 
     const windowChoiceValue = text(nonAdditive.window_choice ?? nonAdditive.window_agg)?.toLowerCase();
     const rawWindowGroupings = nonAdditive.window_groupings ?? nonAdditive.group_by ?? [];
     if (!name || (windowChoiceValue !== "min" && windowChoiceValue !== "max") || !Array.isArray(rawWindowGroupings)) {
-      throw new DbtError(`Metric ${metric.name} has an invalid non_additive_dimension; provide a time dimension, min/max window_choice, and a list of window_groupings`, { code: "INVALID_NON_ADDITIVE_DIMENSION", filePath: metric.originalFilePath });
+      throw new DbtError(
+        `Metric ${metric.name} has an invalid non_additive_dimension; provide a time dimension, min/max window_choice, and a list of window_groupings`,
+        { code: "INVALID_NON_ADDITIVE_DIMENSION", filePath: metric.originalFilePath },
+      );
     }
     const nonAdditiveTimeDimension = semanticModel.dimensions.find((dimension) => text(dimension.name) === name);
     if (!nonAdditiveTimeDimension || text(nonAdditiveTimeDimension.type)?.toLowerCase() !== "time") {
-      throw new DbtError(`Metric ${metric.name} non_additive_dimension ${JSON.stringify(name)} must reference a time dimension in semantic model ${semanticModel.name}`, { code: "INVALID_NON_ADDITIVE_DIMENSION", filePath: metric.originalFilePath });
+      throw new DbtError(
+        `Metric ${metric.name} non_additive_dimension ${JSON.stringify(name)} must reference a time dimension in semantic model ${semanticModel.name}`,
+        { code: "INVALID_NON_ADDITIVE_DIMENSION", filePath: metric.originalFilePath },
+      );
     }
     const nonAdditiveTimeGrain = text(nonAdditiveTimeDimension.time_granularity) ?? text(mapping(nonAdditiveTimeDimension.type_params).time_granularity);
     if (nonAdditiveTimeGrain && !TIME_GRAINS.has(nonAdditiveTimeGrain.toLowerCase())) {
-      throw new DbtError(`Metric ${metric.name} non_additive_dimension ${JSON.stringify(name)} must use a standard time grain`, { code: "INVALID_NON_ADDITIVE_DIMENSION", filePath: metric.originalFilePath });
+      throw new DbtError(`Metric ${metric.name} non_additive_dimension ${JSON.stringify(name)} must use a standard time grain`, {
+        code: "INVALID_NON_ADDITIVE_DIMENSION",
+        filePath: metric.originalFilePath,
+      });
     }
     const windowGroupings = rawWindowGroupings.map((value) => text(value));
     if (windowGroupings.some((value) => !value)) {
-      throw new DbtError(`Metric ${metric.name} non_additive_dimension window_groupings must contain entity names`, { code: "INVALID_NON_ADDITIVE_DIMENSION", filePath: metric.originalFilePath });
+      throw new DbtError(`Metric ${metric.name} non_additive_dimension window_groupings must contain entity names`, {
+        code: "INVALID_NON_ADDITIVE_DIMENSION",
+        filePath: metric.originalFilePath,
+      });
     }
     const normalizedWindowGroupings = windowGroupings as string[];
     for (const grouping of normalizedWindowGroupings) {
       if (!semanticModel.entities.some((entity) => text(entity.name) === grouping)) {
-        throw new DbtError(`Metric ${metric.name} non_additive_dimension window grouping ${JSON.stringify(grouping)} is not an entity in semantic model ${semanticModel.name}`, { code: "INVALID_NON_ADDITIVE_DIMENSION", filePath: metric.originalFilePath });
+        throw new DbtError(
+          `Metric ${metric.name} non_additive_dimension window grouping ${JSON.stringify(grouping)} is not an entity in semantic model ${semanticModel.name}`,
+          { code: "INVALID_NON_ADDITIVE_DIMENSION", filePath: metric.originalFilePath },
+        );
       }
     }
     nonAdditiveDimension = { name, windowChoice: windowChoiceValue, windowGroupings: normalizedWindowGroupings };
@@ -336,30 +435,42 @@ function simpleMetric(metric: MetricDefinition, discovered: DiscoveredProject): 
     ...(fillNullsWith === undefined ? {} : { fillNullsWith }),
     ...(joinToTimeSpine ? { joinToTimeSpine } : {}),
     ...(aggTimeDimension ? { aggTimeDimension } : {}),
-    ...(nonAdditiveDimension ? { nonAdditiveDimension } : {})
+    ...(nonAdditiveDimension ? { nonAdditiveDimension } : {}),
   };
 }
 
 function metricInput(value: unknown, metric: MetricDefinition, allowDerivedOffsets = false): MetricInput {
   const reference = mapping(value);
-  const name = typeof value === "string" ? value.trim() : text(reference.name) ?? text(reference.metric) ?? text(reference.measure);
+  const name = typeof value === "string" ? value.trim() : (text(reference.name) ?? text(reference.metric) ?? text(reference.measure));
   if (!name) throw new DbtError("A metric input requires a metric name", { code: "INVALID_METRIC_INPUT" });
   const alias = text(reference.alias) ?? name.split(".").at(-1) ?? name;
   const filter = text(reference.filter);
   if (reference.offset_window !== undefined && !allowDerivedOffsets) {
-    throw new DbtError(`Metric ${metric.name} may only use offset_window on derived metric inputs`, { code: "INVALID_METRIC_WINDOW", filePath: metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.name} may only use offset_window on derived metric inputs`, {
+      code: "INVALID_METRIC_WINDOW",
+      filePath: metric.originalFilePath,
+    });
   }
   if (reference.offset_to_grain !== undefined && !allowDerivedOffsets) {
-    throw new DbtError(`Metric ${metric.name} may only use offset_to_grain on derived metric inputs`, { code: "INVALID_METRIC_WINDOW", filePath: metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.name} may only use offset_to_grain on derived metric inputs`, {
+      code: "INVALID_METRIC_WINDOW",
+      filePath: metric.originalFilePath,
+    });
   }
   const offsetWindow = allowDerivedOffsets ? metricTimeWindow(reference.offset_window, metric, "offset_window") : undefined;
   const rawOffsetToGrain = reference.offset_to_grain;
   const offsetToGrain = rawOffsetToGrain === undefined ? undefined : text(rawOffsetToGrain)?.toLowerCase();
   if (rawOffsetToGrain !== undefined && (!offsetToGrain || !TIME_GRAINS.has(offsetToGrain))) {
-    throw new DbtError(`Metric ${metric.name} offset_to_grain ${JSON.stringify(rawOffsetToGrain)} must be a standard time grain`, { code: "INVALID_METRIC_WINDOW", filePath: metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.name} offset_to_grain ${JSON.stringify(rawOffsetToGrain)} must be a standard time grain`, {
+      code: "INVALID_METRIC_WINDOW",
+      filePath: metric.originalFilePath,
+    });
   }
   if (offsetWindow && offsetToGrain) {
-    throw new DbtError(`Metric ${metric.name} cannot set both offset_window and offset_to_grain on input ${name}`, { code: "INVALID_METRIC_WINDOW", filePath: metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.name} cannot set both offset_window and offset_to_grain on input ${name}`, {
+      code: "INVALID_METRIC_WINDOW",
+      filePath: metric.originalFilePath,
+    });
   }
   return { name, alias, ...(filter ? { filter } : {}), ...(offsetWindow ? { offsetWindow } : {}), ...(offsetToGrain ? { offsetToGrain } : {}) };
 }
@@ -370,7 +481,7 @@ function addMetricFilter(expression: MetricExpression, filter: string): MetricEx
     return {
       ...expression,
       numerator: addMetricFilter(expression.numerator, filter),
-      denominator: addMetricFilter(expression.denominator, filter)
+      denominator: addMetricFilter(expression.denominator, filter),
     };
   }
   if (expression.kind === "cumulative") {
@@ -380,24 +491,30 @@ function addMetricFilter(expression: MetricExpression, filter: string): MetricEx
     return {
       ...expression,
       baseMetric: addMetricFilter(expression.baseMetric, filter),
-      conversionMetric: addMetricFilter(expression.conversionMetric, filter)
+      conversionMetric: addMetricFilter(expression.conversionMetric, filter),
     };
   }
   return {
     ...expression,
-    inputs: expression.inputs.map((input) => ({ ...input, expression: addMetricFilter(input.expression, filter) }))
+    inputs: expression.inputs.map((input) => ({ ...input, expression: addMetricFilter(input.expression, filter) })),
   };
 }
 
 function simpleMetricForMeasure(name: string, owner: MetricDefinition, discovered: DiscoveredProject): MetricExpression {
-  const candidates = metricSemanticModels(owner, discovered).flatMap((semanticModel) => semanticModel.measures
-    .filter((measure) => text(measure.name) === name)
-    .map((measure) => ({ semanticModel, measure })));
+  const candidates = metricSemanticModels(owner, discovered).flatMap((semanticModel) =>
+    semanticModel.measures.filter((measure) => text(measure.name) === name).map((measure) => ({ semanticModel, measure })),
+  );
   if (candidates.length === 0) {
-    throw new DbtError(`Conversion metric ${owner.name} references measure ${JSON.stringify(name)} which is not declared by its semantic models`, { code: "METRIC_MEASURE_NOT_FOUND", filePath: owner.originalFilePath });
+    throw new DbtError(`Conversion metric ${owner.name} references measure ${JSON.stringify(name)} which is not declared by its semantic models`, {
+      code: "METRIC_MEASURE_NOT_FOUND",
+      filePath: owner.originalFilePath,
+    });
   }
   if (candidates.length > 1) {
-    throw new DbtError(`Conversion metric ${owner.name} measure ${JSON.stringify(name)} is ambiguous`, { code: "METRIC_MEASURE_AMBIGUOUS", filePath: owner.originalFilePath });
+    throw new DbtError(`Conversion metric ${owner.name} measure ${JSON.stringify(name)} is ambiguous`, {
+      code: "METRIC_MEASURE_AMBIGUOUS",
+      filePath: owner.originalFilePath,
+    });
   }
   const { semanticModel } = candidates[0]!;
   const metric: MetricDefinition = {
@@ -410,7 +527,7 @@ function simpleMetricForMeasure(name: string, owner: MetricDefinition, discovere
     ...(semanticModel.aggTimeDimension ? { aggTimeDimension: semanticModel.aggTimeDimension } : {}),
     definition: { measure: name },
     dependencyNames: [],
-    dependsOn: [semanticModel.uniqueId]
+    dependsOn: [semanticModel.uniqueId],
   };
   return { kind: "simple", metric, resolved: simpleMetric(metric, discovered), filters: [] };
 }
@@ -428,8 +545,8 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
   if (metric.type === "ratio") {
     const numeratorInput = metricInput(definition.numerator ?? params.numerator, metric);
     const denominatorInput = metricInput(definition.denominator ?? params.denominator, metric);
-    let numerator = buildMetricExpression(resolveMetric(numeratorInput.name, discovered), discovered, nextVisiting);
-    let denominator = buildMetricExpression(resolveMetric(denominatorInput.name, discovered), discovered, nextVisiting);
+    let numerator = buildMetricExpression(resolveMetric(numeratorInput.name, discovered, metric.packageName), discovered, nextVisiting);
+    let denominator = buildMetricExpression(resolveMetric(denominatorInput.name, discovered, metric.packageName), discovered, nextVisiting);
     if (numeratorInput.filter) numerator = addMetricFilter(numerator, numeratorInput.filter);
     if (denominatorInput.filter) denominator = addMetricFilter(denominator, denominatorInput.filter);
     if (topFilter) {
@@ -440,15 +557,22 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
   }
 
   if (metric.type === "derived") {
-    const inputValues = definition.input_metrics ?? params.input_metrics ?? definition.metrics ?? params.metrics;
+    const configuredInputValues = definition.input_metrics ?? params.input_metrics ?? definition.metrics ?? params.metrics;
+    const inputValues =
+      configuredInputValues === undefined
+        ? metric.dependencyNames.filter((dependency) => dependency.kind === "metric").map((dependency) => ({ name: dependency.name, alias: dependency.name }))
+        : configuredInputValues;
     if (!Array.isArray(inputValues) || inputValues.length === 0) {
-      throw new DbtError(`Derived metric ${metric.name} requires input_metrics`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+      throw new DbtError(`Derived metric ${metric.name} must reference at least one metric in expr or input_metrics`, {
+        code: "INVALID_METRIC",
+        filePath: metric.originalFilePath,
+      });
     }
     const expression = text(definition.expr) ?? text(params.expr);
     if (!expression) throw new DbtError(`Derived metric ${metric.name} requires expr`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
     const inputs = inputValues.map((value) => {
       const input = metricInput(value, metric, true);
-      let child = buildMetricExpression(resolveMetric(input.name, discovered), discovered, nextVisiting);
+      let child = buildMetricExpression(resolveMetric(input.name, discovered, metric.packageName), discovered, nextVisiting);
       if (input.filter) child = addMetricFilter(child, input.filter);
       if (topFilter) child = addMetricFilter(child, topFilter);
       return {
@@ -456,12 +580,16 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
         alias: input.alias,
         expression: child,
         ...(input.offsetWindow ? { offsetWindow: input.offsetWindow } : {}),
-        ...(input.offsetToGrain ? { offsetToGrain: input.offsetToGrain } : {})
+        ...(input.offsetToGrain ? { offsetToGrain: input.offsetToGrain } : {}),
       };
     });
     const aliases = new Set<string>();
     for (const input of inputs) {
-      if (aliases.has(input.alias)) throw new DbtError(`Derived metric ${metric.name} defines input alias ${JSON.stringify(input.alias)} more than once`, { code: "DUPLICATE_METRIC_INPUT_ALIAS", filePath: metric.originalFilePath });
+      if (aliases.has(input.alias))
+        throw new DbtError(`Derived metric ${metric.name} defines input alias ${JSON.stringify(input.alias)} more than once`, {
+          code: "DUPLICATE_METRIC_INPUT_ALIAS",
+          filePath: metric.originalFilePath,
+        });
       aliases.add(input.alias);
     }
     return { kind: "derived", metric, expression, inputs };
@@ -470,28 +598,43 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
   if (metric.type === "cumulative") {
     const cumulativeParams = mapping(params.cumulative_type_params ?? params.cumulative);
     const input = metricInput(definition.input_metric ?? params.input_metric ?? cumulativeParams.input_metric ?? cumulativeParams.metric, metric);
-    let inputExpression = buildMetricExpression(resolveMetric(input.name, discovered), discovered, nextVisiting);
+    let inputExpression = buildMetricExpression(resolveMetric(input.name, discovered, metric.packageName), discovered, nextVisiting);
     if (input.filter) inputExpression = addMetricFilter(inputExpression, input.filter);
     if (topFilter) inputExpression = addMetricFilter(inputExpression, topFilter);
     const rawWindow = definition.window ?? params.window ?? cumulativeParams.window;
     const window = metricTimeWindow(rawWindow, metric, "window");
     const rawGrainToDate = definition.grain_to_date ?? params.grain_to_date ?? cumulativeParams.grain_to_date;
     const grainToDate = text(rawGrainToDate);
-    if (rawGrainToDate !== undefined && !grainToDate) throw new DbtError(`Cumulative metric ${metric.name} grain_to_date must be a time grain`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
-    if (grainToDate && !TIME_GRAINS.has(grainToDate)) throw new DbtError(`Cumulative metric ${metric.name} grain_to_date ${JSON.stringify(grainToDate)} is not supported`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
-    if (window && grainToDate) throw new DbtError(`Cumulative metric ${metric.name} cannot define both window and grain_to_date`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+    if (rawGrainToDate !== undefined && !grainToDate)
+      throw new DbtError(`Cumulative metric ${metric.name} grain_to_date must be a time grain`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+    if (grainToDate && !TIME_GRAINS.has(grainToDate))
+      throw new DbtError(`Cumulative metric ${metric.name} grain_to_date ${JSON.stringify(grainToDate)} is not supported`, {
+        code: "INVALID_METRIC",
+        filePath: metric.originalFilePath,
+      });
+    if (window && grainToDate)
+      throw new DbtError(`Cumulative metric ${metric.name} cannot define both window and grain_to_date`, {
+        code: "INVALID_METRIC",
+        filePath: metric.originalFilePath,
+      });
     const rawJoinToTimeSpine = definition.join_to_timespine ?? params.join_to_timespine ?? cumulativeParams.join_to_timespine;
     if (rawJoinToTimeSpine !== undefined && typeof rawJoinToTimeSpine !== "boolean") {
       throw new DbtError(`Cumulative metric ${metric.name} join_to_timespine must be a boolean`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
     }
     const rawPeriodAggregationValue = definition.period_agg ?? params.period_agg ?? cumulativeParams.period_agg;
     if (rawPeriodAggregationValue !== undefined && !text(rawPeriodAggregationValue)) {
-      throw new DbtError(`Cumulative metric ${metric.name} period_agg must be first, last, average, or sum`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+      throw new DbtError(`Cumulative metric ${metric.name} period_agg must be first, last, average, or sum`, {
+        code: "INVALID_METRIC",
+        filePath: metric.originalFilePath,
+      });
     }
     const rawPeriodAggregation = text(rawPeriodAggregationValue) ?? "first";
     const periodAggregation = rawPeriodAggregation.toLowerCase();
     if (periodAggregation !== "first" && periodAggregation !== "last" && periodAggregation !== "average" && periodAggregation !== "sum") {
-      throw new DbtError(`Cumulative metric ${metric.name} period_agg must be first, last, average, or sum`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+      throw new DbtError(`Cumulative metric ${metric.name} period_agg must be first, last, average, or sum`, {
+        code: "INVALID_METRIC",
+        filePath: metric.originalFilePath,
+      });
     }
     return {
       kind: "cumulative",
@@ -500,7 +643,7 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
       ...(window ? { window } : {}),
       ...(grainToDate ? { grainToDate } : {}),
       joinToTimeSpine: rawJoinToTimeSpine ?? false,
-      periodAggregation
+      periodAggregation,
     };
   }
 
@@ -513,16 +656,22 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
     const baseValue = baseMetricValue ?? baseMeasureValue;
     const conversionValue = conversionMetricValue ?? conversionMeasureValue;
     if (baseValue === undefined || conversionValue === undefined) {
-      throw new DbtError(`Conversion metric ${metric.name} requires base_metric and conversion_metric`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+      throw new DbtError(`Conversion metric ${metric.name} requires base_metric and conversion_metric`, {
+        code: "INVALID_METRIC",
+        filePath: metric.originalFilePath,
+      });
     }
 
     const buildInput = (value: unknown, isMeasure: boolean): MetricExpression => {
       const input = metricInput(value, metric);
       const child = isMeasure
         ? simpleMetricForMeasure(input.name, metric, discovered)
-        : buildMetricExpression(resolveMetric(input.name, discovered), discovered, nextVisiting);
+        : buildMetricExpression(resolveMetric(input.name, discovered, metric.packageName), discovered, nextVisiting);
       if (child.kind !== "simple") {
-        throw new DbtError(`Conversion metric ${metric.name} inputs must resolve to simple metrics`, { code: "UNSUPPORTED_CONVERSION_INPUT", filePath: metric.originalFilePath });
+        throw new DbtError(`Conversion metric ${metric.name} inputs must resolve to simple metrics`, {
+          code: "UNSUPPORTED_CONVERSION_INPUT",
+          filePath: metric.originalFilePath,
+        });
       }
       let filtered = input.filter ? addMetricFilter(child, input.filter) : child;
       if (topFilter) filtered = addMetricFilter(filtered, topFilter);
@@ -532,7 +681,10 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
     const rawCalculation = text(definition.calculation ?? params.calculation ?? conversionParams.calculation) ?? "conversion_rate";
     const calculation = rawCalculation.toLowerCase();
     if (calculation !== "conversion_rate" && calculation !== "conversions") {
-      throw new DbtError(`Conversion metric ${metric.name} calculation must be conversion_rate or conversions`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+      throw new DbtError(`Conversion metric ${metric.name} calculation must be conversion_rate or conversions`, {
+        code: "INVALID_METRIC",
+        filePath: metric.originalFilePath,
+      });
     }
     const entity = text(definition.entity ?? params.entity ?? conversionParams.entity);
     if (!entity) throw new DbtError(`Conversion metric ${metric.name} requires an entity`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
@@ -540,12 +692,18 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
     const rawConstantProperties = definition.constant_properties ?? params.constant_properties ?? conversionParams.constant_properties;
     const constantPropertyEntries = Array.isArray(rawConstantProperties)
       ? rawConstantProperties.map(mapping)
-      : Object.entries(mapping(rawConstantProperties)).map(([baseProperty, conversionProperty]) => ({ base_property: baseProperty, conversion_property: conversionProperty }));
+      : Object.entries(mapping(rawConstantProperties)).map(([baseProperty, conversionProperty]) => ({
+          base_property: baseProperty,
+          conversion_property: conversionProperty,
+        }));
     const constantProperties = constantPropertyEntries.map((property, index) => {
       const baseProperty = text(property.base_property);
       const conversionProperty = text(property.conversion_property);
       if (!baseProperty || !conversionProperty) {
-        throw new DbtError(`Conversion metric ${metric.name} constant_properties entry ${index + 1} requires base_property and conversion_property`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+        throw new DbtError(`Conversion metric ${metric.name} constant_properties entry ${index + 1} requires base_property and conversion_property`, {
+          code: "INVALID_METRIC",
+          filePath: metric.originalFilePath,
+        });
       }
       return { baseProperty, conversionProperty };
     });
@@ -558,11 +716,14 @@ function buildMetricExpression(metric: MetricDefinition, discovered: DiscoveredP
       baseMetric: buildInput(baseMetricValue ?? baseMeasureValue, baseMetricValue === undefined),
       conversionMetric: buildInput(conversionMetricValue ?? conversionMeasureValue, conversionMetricValue === undefined),
       ...(window ? { window } : {}),
-      constantProperties
+      constantProperties,
     };
   }
 
-  throw new DbtError(`Metric ${metric.name} uses ${metric.type}; this query planner supports simple, ratio, derived, cumulative, and conversion metrics`, { code: "UNSUPPORTED_METRIC_TYPE", filePath: metric.originalFilePath });
+  throw new DbtError(`Metric ${metric.name} uses ${metric.type}; this query planner supports simple, ratio, derived, cumulative, and conversion metrics`, {
+    code: "UNSUPPORTED_METRIC_TYPE",
+    filePath: metric.originalFilePath,
+  });
 }
 
 function collectSimpleMetrics(expression: MetricExpression, output: ResolvedMetric[] = []): ResolvedMetric[] {
@@ -609,7 +770,7 @@ function metricLeafKey(resolved: ResolvedMetric, filters: string[]): string {
     resolved.expression,
     resolved.measureFilter ?? null,
     resolved.metricFilter ?? null,
-    filters
+    filters,
   ]);
 }
 
@@ -666,8 +827,8 @@ function metricGroupByFromMarker(value: string): MetricGroupByReference | undefi
   if (!value.startsWith(METRIC_GROUP_BY_MARKER)) return undefined;
   try {
     const parsed = JSON.parse(value.slice(METRIC_GROUP_BY_MARKER.length)) as unknown;
-    if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || !Array.isArray(parsed[1])
-      || parsed[1].some((entry) => typeof entry !== "string")) return undefined;
+    if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || !Array.isArray(parsed[1]) || parsed[1].some((entry) => typeof entry !== "string"))
+      return undefined;
     return { name: parsed[0], groupBy: parsed[1] as string[] };
   } catch {
     return undefined;
@@ -682,13 +843,20 @@ function metricGroupByReferencesInFilters(filters: string[]): MetricGroupByRefer
       const name = match[2]?.trim();
       if (!name) continue;
       const rawGroupBy = match[3];
-      const groupBy = rawGroupBy === undefined ? [] : rawGroupBy.slice(1, -1).split(",").map((entry) => {
-        const value = entry.trim().replace(/^(['"])(.*)\1$/, "$2");
-        if (!/^[A-Za-z_][A-Za-z0-9_$]*(?:__[A-Za-z_][A-Za-z0-9_$]*)*$/.test(value)) {
-          throw new DbtError(`Metric filter ${JSON.stringify(name)} group_by entries must be entity names`, { code: "INVALID_METRICFLOW_FILTER" });
-        }
-        return value;
-      }).filter(Boolean);
+      const groupBy =
+        rawGroupBy === undefined
+          ? []
+          : rawGroupBy
+              .slice(1, -1)
+              .split(",")
+              .map((entry) => {
+                const value = entry.trim().replace(/^(['"])(.*)\1$/, "$2");
+                if (!/^[A-Za-z_][A-Za-z0-9_$]*(?:__[A-Za-z_][A-Za-z0-9_$]*)*$/.test(value)) {
+                  throw new DbtError(`Metric filter ${JSON.stringify(name)} group_by entries must be entity names`, { code: "INVALID_METRICFLOW_FILTER" });
+                }
+                return value;
+              })
+              .filter(Boolean);
       const reference = { name, groupBy };
       references.set(metricGroupByKey(reference), reference);
     }
@@ -711,12 +879,14 @@ function safeJoinTarget(entity: Record<string, unknown>): boolean {
 function joinStepsBetween(
   starts: SemanticModelDefinition[],
   target: SemanticModelDefinition,
-  models: SemanticModelDefinition[]
+  models: SemanticModelDefinition[],
 ): SemanticJoinStep[] | undefined {
   if (starts.some((model) => model.modelUniqueId === target.modelUniqueId)) return [];
   const paths: SemanticJoinStep[][] = [];
   for (const start of starts) {
-    const queue: Array<{ model: SemanticModelDefinition; path: SemanticJoinStep[]; visited: Set<string> }> = [{ model: start, path: [], visited: new Set([start.uniqueId]) }];
+    const queue: Array<{ model: SemanticModelDefinition; path: SemanticJoinStep[]; visited: Set<string> }> = [
+      { model: start, path: [], visited: new Set([start.uniqueId]) },
+    ];
     while (queue.length > 0) {
       const current = queue.shift()!;
       if (current.path.length >= 2) continue;
@@ -733,7 +903,13 @@ function joinStepsBetween(
           throw new DbtError(`Semantic models ${current.model.name} and ${next.name} share multiple join entities`, { code: "AMBIGUOUS_SEMANTIC_JOIN" });
         }
         const match = matchingEntities[0]!;
-        const step: SemanticJoinStep = { fromModel: current.model, toModel: next, entityName: match.name, fromEntity: match.fromEntity, toEntity: match.toEntity };
+        const step: SemanticJoinStep = {
+          fromModel: current.model,
+          toModel: next,
+          entityName: match.name,
+          fromEntity: match.fromEntity,
+          toEntity: match.toEntity,
+        };
         const path = [...current.path, step];
         if (next.uniqueId === target.uniqueId) paths.push(path);
         else queue.push({ model: next, path, visited: new Set([...current.visited, next.uniqueId]) });
@@ -750,8 +926,8 @@ function joinStepsBetween(
 
 function dimensionMatchesModel(value: string, model: SemanticModelDefinition): Record<string, unknown> | undefined {
   const reference = splitDimensionReference(value);
-  const name = reference.name === "metric_time" ? model.aggTimeDimension ?? "metric_time" : reference.name;
-  return model.dimensions.find((dimension) => text(dimension.name) === name || reference.name === "metric_time" && text(dimension.name) === "metric_time");
+  const name = reference.name === "metric_time" ? (model.aggTimeDimension ?? "metric_time") : reference.name;
+  return model.dimensions.find((dimension) => text(dimension.name) === name || (reference.name === "metric_time" && text(dimension.name) === "metric_time"));
 }
 
 function entityMatchesModel(value: string, model: SemanticModelDefinition): Record<string, unknown> | undefined {
@@ -777,20 +953,21 @@ function referencePrefixMatches(value: string, model: SemanticModelDefinition, d
   return prefix === model.name || prefix === model.packageName || prefix === semanticPrimaryEntity(model) || entityName === prefix;
 }
 
-function sourceFor(
-  metrics: ResolvedMetric[],
-  discovered: DiscoveredProject,
-  adapter: DbtAdapter,
-  requiredDimensions: string[] = []
-): QuerySource {
-  const metricGroupByReferences = [...new Map(requiredDimensions.flatMap((value) => {
-    const reference = metricGroupByFromMarker(value);
-    return reference ? [[metricGroupByKey(reference), reference] as const] : [];
-  })).values()];
-  const queryDimensions = [...new Set([
-    ...requiredDimensions.filter((value) => !value.startsWith(METRIC_GROUP_BY_MARKER)),
-    ...metricGroupByReferences.flatMap((reference) => reference.groupBy.map((name) => `@entity:${name}`))
-  ])];
+function sourceFor(metrics: ResolvedMetric[], discovered: DiscoveredProject, adapter: DbtAdapter, requiredDimensions: string[] = []): QuerySource {
+  const metricGroupByReferences = [
+    ...new Map(
+      requiredDimensions.flatMap((value) => {
+        const reference = metricGroupByFromMarker(value);
+        return reference ? [[metricGroupByKey(reference), reference] as const] : [];
+      }),
+    ).values(),
+  ];
+  const queryDimensions = [
+    ...new Set([
+      ...requiredDimensions.filter((value) => !value.startsWith(METRIC_GROUP_BY_MARKER)),
+      ...metricGroupByReferences.flatMap((reference) => reference.groupBy.map((name) => `@entity:${name}`)),
+    ]),
+  ];
   const modelIds = new Set(metrics.map((entry) => entry.semanticModel.modelUniqueId));
   if (modelIds.size !== 1) {
     const modelNames = [...new Set(metrics.map((entry) => entry.semanticModel.name))].join(", ");
@@ -811,7 +988,8 @@ function sourceFor(
       const path = joinStepsBetween(rootModels, candidate, discovered.semanticModels);
       return path === undefined ? [] : [{ candidate, path }];
     });
-    if (reachable.length === 0) throw new DbtError(`No safe semantic join path reaches dimension ${JSON.stringify(reference)}`, { code: "DIMENSION_JOIN_NOT_AVAILABLE" });
+    if (reachable.length === 0)
+      throw new DbtError(`No safe semantic join path reaches dimension ${JSON.stringify(reference)}`, { code: "DIMENSION_JOIN_NOT_AVAILABLE" });
     const shortest = Math.min(...reachable.map((candidate) => candidate.path.length));
     const nearest = reachable.filter((candidate) => candidate.path.length === shortest);
     const targetIds = new Set(nearest.map((candidate) => candidate.candidate.uniqueId));
@@ -830,7 +1008,7 @@ function sourceFor(
     relations,
     customTimeSpines: new Map(),
     metricGroupByAliases: new Map(),
-    joins: ""
+    joins: "",
   };
   const joinedModelIds = new Set([modelId]);
   const joinSql: string[] = [];
@@ -851,44 +1029,64 @@ function sourceFor(
   }
   source.semanticModels = discovered.semanticModels.filter((model) => joinedModelIds.has(model.modelUniqueId));
 
-  const customTimeGrains = [...new Set(queryDimensions.flatMap((reference) => {
-    const dimension = splitDimensionReference(reference);
-    return dimension.name === "metric_time" && dimension.grain && !TIME_GRAINS.has(dimension.grain) ? [dimension.grain] : [];
-  }))];
+  const customTimeGrains = [
+    ...new Set(
+      queryDimensions.flatMap((reference) => {
+        const dimension = splitDimensionReference(reference);
+        return dimension.name === "metric_time" && dimension.grain && !TIME_GRAINS.has(dimension.grain) ? [dimension.grain] : [];
+      }),
+    ),
+  ];
   const joinedTimeSpines = new Map<string, { alias: string; node: DbtNode }>();
   for (const grain of customTimeGrains) {
-    const matches = discovered.nodes.flatMap((candidate) => candidate.resourceType === "model" && candidate.timeSpine
-      ? candidate.timeSpine.customGranularities
-        .filter((custom) => custom.name === grain)
-        .map((custom) => ({ node: candidate, custom }))
-      : []);
+    const matches = discovered.nodes.flatMap((candidate) =>
+      candidate.resourceType === "model" && candidate.timeSpine
+        ? candidate.timeSpine.customGranularities.filter((custom) => custom.name === grain).map((custom) => ({ node: candidate, custom }))
+        : [],
+    );
     if (matches.length === 0) {
       throw new DbtError(`Custom time grain ${JSON.stringify(grain)} requires a configured time spine`, { code: "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED" });
     }
     if (matches.length > 1) {
-      throw new DbtError(`Custom time grain ${JSON.stringify(grain)} is configured on multiple time spines`, { code: "TIME_SPINE_CUSTOM_GRANULARITY_AMBIGUOUS" });
+      throw new DbtError(`Custom time grain ${JSON.stringify(grain)} is configured on multiple time spines`, {
+        code: "TIME_SPINE_CUSTOM_GRANULARITY_AMBIGUOUS",
+      });
     }
     const { node: timeSpine, custom } = matches[0]!;
     const standardColumnName = timeSpine.timeSpine!.standardGranularityColumn;
     const standardColumn = timeSpine.columns.find((column) => column.name === standardColumnName);
     const standardGrain = text(standardColumn?.granularity);
     if (!standardColumn || !standardGrain || !TIME_GRAINS.has(standardGrain)) {
-      throw new DbtError(`Time spine ${timeSpine.name} requires a supported standard granularity before it can provide ${grain}`, { code: "INVALID_TIME_SPINE" });
+      throw new DbtError(`Time spine ${timeSpine.name} requires a supported standard granularity before it can provide ${grain}`, {
+        code: "INVALID_TIME_SPINE",
+      });
     }
 
-    const aggTimeDimensions = [...new Set(metrics.map((metric) => metric.aggTimeDimension ?? metric.semanticModel.aggTimeDimension).filter((value): value is string => value !== undefined))];
+    const aggTimeDimensions = [
+      ...new Set(
+        metrics.map((metric) => metric.aggTimeDimension ?? metric.semanticModel.aggTimeDimension).filter((value): value is string => value !== undefined),
+      ),
+    ];
     if (aggTimeDimensions.length !== 1) {
-      throw new DbtError(`Custom time grain ${JSON.stringify(grain)} requires a single aggregation-time dimension`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED" });
+      throw new DbtError(`Custom time grain ${JSON.stringify(grain)} requires a single aggregation-time dimension`, {
+        code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+      });
     }
     const aggTimeDimension = aggTimeDimensions[0]!;
-    const timeDimensionCandidates = source.semanticModels.flatMap((model) => model.dimensions
-      .filter((dimension) => text(dimension.name) === aggTimeDimension || aggTimeDimension === "metric_time" && text(dimension.name) === "metric_time")
-      .map((dimension) => ({ model, dimension })));
+    const timeDimensionCandidates = source.semanticModels.flatMap((model) =>
+      model.dimensions
+        .filter((dimension) => text(dimension.name) === aggTimeDimension || (aggTimeDimension === "metric_time" && text(dimension.name) === "metric_time"))
+        .map((dimension) => ({ model, dimension })),
+    );
     if (timeDimensionCandidates.length === 0) {
-      throw new DbtError(`Aggregation-time dimension ${JSON.stringify(aggTimeDimension)} is not available for custom time grain ${JSON.stringify(grain)}`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED" });
+      throw new DbtError(`Aggregation-time dimension ${JSON.stringify(aggTimeDimension)} is not available for custom time grain ${JSON.stringify(grain)}`, {
+        code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+      });
     }
     if (timeDimensionCandidates.length > 1) {
-      throw new DbtError(`Aggregation-time dimension ${JSON.stringify(aggTimeDimension)} is ambiguous for custom time grain ${JSON.stringify(grain)}`, { code: "METRICFLOW_TIME_DIMENSION_AMBIGUOUS" });
+      throw new DbtError(`Aggregation-time dimension ${JSON.stringify(aggTimeDimension)} is ambiguous for custom time grain ${JSON.stringify(grain)}`, {
+        code: "METRICFLOW_TIME_DIMENSION_AMBIGUOUS",
+      });
     }
     const { model: timeModel, dimension: timeDimension } = timeDimensionCandidates[0]!;
     let joinedTimeSpine = joinedTimeSpines.get(timeSpine.uniqueId);
@@ -900,8 +1098,8 @@ function sourceFor(
       const inputTimeColumnName = /^[A-Za-z_][A-Za-z0-9_$]*$/.test(timeExpressionName) ? timeExpressionName : undefined;
       const timeModelRelation = source.relations.get(timeModel.modelUniqueId);
       const inputTimeType = inputTimeColumnName
-        ? timeModelRelation?.node.columns.find((column) => column.name === inputTimeColumnName)?.dataType
-          ?? timeModelRelation?.node.inferredColumns?.find((column) => column.name === inputTimeColumnName)?.dataType
+        ? (timeModelRelation?.node.columns.find((column) => column.name === inputTimeColumnName)?.dataType ??
+          timeModelRelation?.node.inferredColumns?.find((column) => column.name === inputTimeColumnName)?.dataType)
         : undefined;
       const inputTimeAtSpineGrain = timeExpression(inputTimeExpression, standardGrain, adapter.type, inputTimeType);
       const spineTime = `${adapter.quote(timeAlias)}.${adapter.quote(standardColumnName)}`;
@@ -923,33 +1121,38 @@ function sourceFor(
     activeMetricGroupByPlans.add(cycleKey);
     let plan: MetricFlowQueryPlan;
     try {
-      plan = planMetricFlowQuery({
-        metrics: [`${metric.packageName}.${metric.name}`],
-        groupBy: reference.groupBy.map((name) => `@entity:${name}`),
-        where: [],
-        orderBy: []
-      }, discovered, adapter);
+      plan = planMetricFlowQuery(
+        {
+          metrics: [`${metric.packageName}.${metric.name}`],
+          groupBy: reference.groupBy.map((name) => `@entity:${name}`),
+          where: [],
+          orderBy: [],
+        },
+        discovered,
+        adapter,
+      );
     } finally {
       activeMetricGroupByPlans.delete(cycleKey);
     }
     const metricName = plan.metrics[0];
     if (!metricName) throw new DbtError(`Metric filter ${JSON.stringify(reference.name)} produced no metric column`, { code: "INVALID_METRIC_PLAN" });
     const metricAlias = `mf_group_by_metric_${source.metricGroupByAliases.size}`;
-    const metricRelation = `(${plan.sql.split("\n").map((line) => `  ${line}`).join("\n")}) AS ${adapter.quote(metricAlias)}`;
+    const metricRelation = `(${plan.sql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}) AS ${adapter.quote(metricAlias)}`;
     const joinConditions = reference.groupBy.map((name) => {
       const sourceEntity = entityFor(`@entity:${name}`, source, adapter).expression;
       const metricEntity = `${adapter.quote(metricAlias)}.${adapter.quote(name)}`;
       return `${sourceEntity} = ${metricEntity}`;
     });
-    joinSql.push(joinConditions.length > 0
-      ? `LEFT JOIN ${metricRelation} ON ${joinConditions.join(" AND ")}`
-      : `CROSS JOIN ${metricRelation}`);
+    joinSql.push(joinConditions.length > 0 ? `LEFT JOIN ${metricRelation} ON ${joinConditions.join(" AND ")}` : `CROSS JOIN ${metricRelation}`);
     source.metricGroupByAliases.set(key, { alias: metricAlias, metricName });
   }
 
   source.joins = joinSql.length > 0 ? `\n${joinSql.join("\n")}` : "";
   return {
-    ...source
+    ...source,
   };
 }
 
@@ -957,10 +1160,14 @@ function qualifyExpression(expression: string, source: QuerySource, adapter: Dbt
   const trimmed = expression.trim();
   if (trimmed === "*") return "*";
   const relation = semanticModel ? source.relations.get(semanticModel.modelUniqueId) : source.relations.get(source.node.uniqueId);
-  if (!relation) throw new DbtError(`Semantic model ${semanticModel?.name ?? source.node.name} is not in this query's join plan`, { code: "SEMANTIC_MODEL_NOT_IN_QUERY" });
+  if (!relation)
+    throw new DbtError(`Semantic model ${semanticModel?.name ?? source.node.name} is not in this query's join plan`, { code: "SEMANTIC_MODEL_NOT_IN_QUERY" });
   if (/^[A-Za-z_][A-Za-z0-9_$]*$/.test(trimmed)) return `${adapter.quote(relation.alias)}.${adapter.quote(trimmed)}`;
   if (/^[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)+$/.test(trimmed)) {
-    return trimmed.split(".").map((part) => adapter.quote(part)).join(".");
+    return trimmed
+      .split(".")
+      .map((part) => adapter.quote(part))
+      .join(".");
   }
   const columns = [...relation.node.columns].sort((left, right) => right.name.length - left.name.length);
   let result = trimmed;
@@ -976,15 +1183,28 @@ const TIME_GRAINS = new Set(["nanosecond", "microsecond", "millisecond", "second
 function timeExpression(expression: string, grain: string | undefined, adapterType: string, dataType?: string): string {
   if (!grain) return expression;
   if (!TIME_GRAINS.has(grain)) throw new DbtError(`Time grain ${JSON.stringify(grain)} is not supported`, { code: "INVALID_TIME_GRAIN" });
-  if (grain === "nanosecond" && adapterType !== "snowflake") throw new DbtError("Nanosecond time grain is supported only by Snowflake", { code: "INVALID_TIME_GRAIN" });
-  if (["trino", "starburst", "athena"].includes(adapterType) && grain === "microsecond") throw new DbtError("Trino and Athena time grains support millisecond precision and coarser", { code: "INVALID_TIME_GRAIN" });
+  if (grain === "nanosecond" && adapterType !== "snowflake")
+    throw new DbtError("Nanosecond time grain is supported only by Snowflake", { code: "INVALID_TIME_GRAIN" });
+  if (["trino", "starburst", "athena"].includes(adapterType) && grain === "microsecond")
+    throw new DbtError("Trino and Athena time grains support millisecond precision and coarser", { code: "INVALID_TIME_GRAIN" });
   if (adapterType === "bigquery") {
     const declaredType = dataType?.toLowerCase() ?? "";
     const timeFunction = declaredType.includes("date") && !declaredType.includes("time") ? "DATE_TRUNC" : "TIMESTAMP_TRUNC";
     return `${timeFunction}(${expression}, ${grain.toUpperCase()})`;
   }
   if (adapterType === "clickhouse") {
-    const functions: Record<string, string> = { microsecond: "toStartOfMicrosecond", millisecond: "toStartOfMillisecond", second: "toStartOfSecond", minute: "toStartOfMinute", hour: "toStartOfHour", day: "toStartOfDay", week: "toStartOfWeek", month: "toStartOfMonth", quarter: "toStartOfQuarter", year: "toStartOfYear" };
+    const functions: Record<string, string> = {
+      microsecond: "toStartOfMicrosecond",
+      millisecond: "toStartOfMillisecond",
+      second: "toStartOfSecond",
+      minute: "toStartOfMinute",
+      hour: "toStartOfHour",
+      day: "toStartOfDay",
+      week: "toStartOfWeek",
+      month: "toStartOfMonth",
+      quarter: "toStartOfQuarter",
+      year: "toStartOfYear",
+    };
     return `${functions[grain]}(${expression})`;
   }
   return `DATE_TRUNC('${grain}', ${expression})`;
@@ -1005,28 +1225,42 @@ function splitDimensionReference(value: string): { name: string; prefix?: string
 function dimensionFor(value: string, source: QuerySource, adapter: DbtAdapter): ResolvedDimension {
   if (value.startsWith("@entity:")) return entityFor(value, source, adapter);
   const reference = splitDimensionReference(value);
-  const candidates = source.semanticModels.flatMap((model) => model.dimensions
-    .filter((dimension) => text(dimension.name) === (reference.name === "metric_time" ? model.aggTimeDimension ?? "metric_time" : reference.name)
-      || reference.name === "metric_time" && text(dimension.name) === "metric_time")
-    .filter((_dimension) => {
-      if (!reference.prefix) return true;
-      const dimensionEntity = mapping(_dimension.entity);
-      const dimensionEntityName = typeof _dimension.entity === "string" ? _dimension.entity : text(dimensionEntity.name);
-      return reference.prefix === model.name || reference.prefix === model.packageName || reference.prefix === semanticPrimaryEntity(model) || dimensionEntityName === reference.prefix;
-    })
-    .map((dimension) => ({ model, dimension })));
-  if (candidates.length === 0) throw new DbtError(`Dimension ${JSON.stringify(value)} is not available from the selected metrics`, { code: "DIMENSION_NOT_FOUND" });
-  if (candidates.length > 1) throw new DbtError(`Dimension ${JSON.stringify(value)} is ambiguous; qualify it with its entity name`, { code: "DIMENSION_AMBIGUOUS" });
+  const candidates = source.semanticModels.flatMap((model) =>
+    model.dimensions
+      .filter(
+        (dimension) =>
+          text(dimension.name) === (reference.name === "metric_time" ? (model.aggTimeDimension ?? "metric_time") : reference.name) ||
+          (reference.name === "metric_time" && text(dimension.name) === "metric_time"),
+      )
+      .filter((_dimension) => {
+        if (!reference.prefix) return true;
+        const dimensionEntity = mapping(_dimension.entity);
+        const dimensionEntityName = typeof _dimension.entity === "string" ? _dimension.entity : text(dimensionEntity.name);
+        return (
+          reference.prefix === model.name ||
+          reference.prefix === model.packageName ||
+          reference.prefix === semanticPrimaryEntity(model) ||
+          dimensionEntityName === reference.prefix
+        );
+      })
+      .map((dimension) => ({ model, dimension })),
+  );
+  if (candidates.length === 0)
+    throw new DbtError(`Dimension ${JSON.stringify(value)} is not available from the selected metrics`, { code: "DIMENSION_NOT_FOUND" });
+  if (candidates.length > 1)
+    throw new DbtError(`Dimension ${JSON.stringify(value)} is ambiguous; qualify it with its entity name`, { code: "DIMENSION_AMBIGUOUS" });
   const { model, dimension } = candidates[0]!;
   if (reference.name === "metric_time" && reference.grain && !TIME_GRAINS.has(reference.grain)) {
     const customTimeSpine = source.customTimeSpines.get(reference.grain);
     if (!customTimeSpine) {
-      throw new DbtError(`Custom time grain ${JSON.stringify(reference.grain)} requires a configured time spine`, { code: "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED" });
+      throw new DbtError(`Custom time grain ${JSON.stringify(reference.grain)} requires a configured time spine`, {
+        code: "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED",
+      });
     }
     return {
       expression: `${adapter.quote(customTimeSpine.alias)}.${adapter.quote(customTimeSpine.columnName)}`,
       semanticModel: model,
-      outputName: value.trim()
+      outputName: value.trim(),
     };
   }
   const rawExpression = text(dimension.expr) ?? text(dimension.name) ?? reference.name;
@@ -1037,43 +1271,50 @@ function dimensionFor(value: string, source: QuerySource, adapter: DbtAdapter): 
   const sourceColumnName = /^[A-Za-z_][A-Za-z0-9_$]*$/.test(rawExpression) ? rawExpression : undefined;
   const relation = source.relations.get(model.modelUniqueId);
   const dataType = sourceColumnName
-    ? relation?.node.columns.find((column) => column.name === sourceColumnName)?.dataType
-      ?? relation?.node.inferredColumns?.find((column) => column.name === sourceColumnName)?.dataType
+    ? (relation?.node.columns.find((column) => column.name === sourceColumnName)?.dataType ??
+      relation?.node.inferredColumns?.find((column) => column.name === sourceColumnName)?.dataType)
     : undefined;
   return {
     expression: time ? timeExpression(expression, grain, adapter.type, dataType) : expression,
     semanticModel: model,
-    outputName: value.trim()
+    outputName: value.trim(),
   };
 }
 
 function entityFor(value: string, source: QuerySource, adapter: DbtAdapter): ResolvedDimension {
   const entityReference = value.startsWith("@entity:") ? value.slice("@entity:".length) : value;
   const reference = splitDimensionReference(entityReference);
-  const candidates = source.semanticModels.flatMap((model) => model.entities
-    .filter((entity) => text(entity.name) === reference.name)
-    .filter(() => {
-      if (!reference.prefix) return true;
-      return reference.prefix === model.name || reference.prefix === model.packageName || reference.prefix === semanticPrimaryEntity(model);
-    })
-    .map((entity) => ({ model, entity })));
-  if (candidates.length === 0) throw new DbtError(`Entity ${JSON.stringify(entityReference)} is not available from the selected metrics`, { code: "ENTITY_NOT_FOUND" });
+  const candidates = source.semanticModels.flatMap((model) =>
+    model.entities
+      .filter((entity) => text(entity.name) === reference.name)
+      .filter(() => {
+        if (!reference.prefix) return true;
+        return reference.prefix === model.name || reference.prefix === model.packageName || reference.prefix === semanticPrimaryEntity(model);
+      })
+      .map((entity) => ({ model, entity })),
+  );
+  if (candidates.length === 0)
+    throw new DbtError(`Entity ${JSON.stringify(entityReference)} is not available from the selected metrics`, { code: "ENTITY_NOT_FOUND" });
   if (candidates.length > 1) throw new DbtError(`Entity ${JSON.stringify(entityReference)} is ambiguous`, { code: "ENTITY_AMBIGUOUS" });
   const { model, entity } = candidates[0]!;
   return {
     expression: qualifyExpression(text(entity.expr) ?? text(entity.name) ?? reference.name, source, adapter, model),
     semanticModel: model,
-    outputName: entityReference.trim()
+    outputName: entityReference.trim(),
   };
 }
 
 function conversionPropertyFor(value: string, source: QuerySource, adapter: DbtAdapter): ResolvedDimension {
   const entityReference = value.startsWith("@entity:") ? value.slice("@entity:".length) : value;
   const reference = splitDimensionReference(entityReference);
-  const hasEntity = source.semanticModels.some((model) => model.entities.some((entity) => {
-    if (text(entity.name) !== reference.name) return false;
-    return !reference.prefix || reference.prefix === model.name || reference.prefix === model.packageName || reference.prefix === semanticPrimaryEntity(model);
-  }));
+  const hasEntity = source.semanticModels.some((model) =>
+    model.entities.some((entity) => {
+      if (text(entity.name) !== reference.name) return false;
+      return (
+        !reference.prefix || reference.prefix === model.name || reference.prefix === model.packageName || reference.prefix === semanticPrimaryEntity(model)
+      );
+    }),
+  );
   return hasEntity ? entityFor(entityReference, source, adapter) : dimensionFor(value, source, adapter);
 }
 
@@ -1090,33 +1331,35 @@ function resolveMetricFilterReferences(value: string, source: QuerySource, adapt
 
 function resolveFilterExpression(value: string, source: QuerySource, adapter: DbtAdapter): string {
   const macro = /\{\{\s*(Dimension|TimeDimension|Entity)\s*\(\s*(['"])([^'"]+)\2(?:\s*,\s*(['"])([^'"]+)\4)?\s*\)\s*\}\}/g;
-  const withDimensions = value.replace(macro, (_match, kind: string, _quote: string, name: string, _grainQuote: string | undefined, grain: string | undefined) => {
-    if (kind === "Entity") return entityFor(name, source, adapter).expression;
-    const reference = kind === "TimeDimension" && grain ? `${name}__${grain}` : name;
-    return dimensionFor(reference, source, adapter).expression;
-  });
+  const withDimensions = value.replace(
+    macro,
+    (_match, kind: string, _quote: string, name: string, _grainQuote: string | undefined, grain: string | undefined) => {
+      if (kind === "Entity") return entityFor(name, source, adapter).expression;
+      const reference = kind === "TimeDimension" && grain ? `${name}__${grain}` : name;
+      return dimensionFor(reference, source, adapter).expression;
+    },
+  );
   const result = resolveMetricFilterReferences(withDimensions, source, adapter);
-  if (result.includes("{{") || result.includes("}}")) throw new DbtError(`MetricFlow filter contains an unsupported expression: ${value}`, { code: "INVALID_METRICFLOW_FILTER" });
+  if (result.includes("{{") || result.includes("}}"))
+    throw new DbtError(`MetricFlow filter contains an unsupported expression: ${value}`, { code: "INVALID_METRICFLOW_FILTER" });
   return result.trim();
 }
 
-function resolveCumulativeTimeFilter(
-  value: string,
-  spineTime: string,
-  spineColumnType: string | undefined,
-  source: QuerySource,
-  adapter: DbtAdapter
-): string {
+function resolveCumulativeTimeFilter(value: string, spineTime: string, spineColumnType: string | undefined, source: QuerySource, adapter: DbtAdapter): string {
   const macro = /\{\{\s*(Dimension|TimeDimension|Entity)\s*\(\s*(['"])([^'"]+)\2(?:\s*,\s*(['"])([^'"]+)\4)?\s*\)\s*\}\}/g;
-  const withDimensions = value.replace(macro, (_match, kind: string, _quote: string, name: string, _grainQuote: string | undefined, grain: string | undefined) => {
-    if (kind === "Entity") return entityFor(name, source, adapter).expression;
-    const reference = kind === "TimeDimension" && grain ? `${name}__${grain}` : name;
-    const parsedReference = splitDimensionReference(reference);
-    if (parsedReference.name.toLowerCase() !== "metric_time") return dimensionFor(reference, source, adapter).expression;
-    return timeExpression(spineTime, parsedReference.grain ?? "day", adapter.type, spineColumnType);
-  });
+  const withDimensions = value.replace(
+    macro,
+    (_match, kind: string, _quote: string, name: string, _grainQuote: string | undefined, grain: string | undefined) => {
+      if (kind === "Entity") return entityFor(name, source, adapter).expression;
+      const reference = kind === "TimeDimension" && grain ? `${name}__${grain}` : name;
+      const parsedReference = splitDimensionReference(reference);
+      if (parsedReference.name.toLowerCase() !== "metric_time") return dimensionFor(reference, source, adapter).expression;
+      return timeExpression(spineTime, parsedReference.grain ?? "day", adapter.type, spineColumnType);
+    },
+  );
   const resolved = resolveMetricFilterReferences(withDimensions, source, adapter);
-  if (resolved.includes("{{") || resolved.includes("}}")) throw new DbtError(`MetricFlow filter contains an unsupported expression: ${value}`, { code: "INVALID_METRICFLOW_FILTER" });
+  if (resolved.includes("{{") || resolved.includes("}}"))
+    throw new DbtError(`MetricFlow filter contains an unsupported expression: ${value}`, { code: "INVALID_METRICFLOW_FILTER" });
   return resolved.trim();
 }
 
@@ -1145,16 +1388,22 @@ function percentileFraction(value: number): { numerator: number; denominator: nu
   const lowerDenominator = q0 + multiplier * q1;
   const lowerDistance = Math.abs(value - lowerNumerator / lowerDenominator);
   const upperDistance = Math.abs(value - p1 / q1);
-  return upperDistance <= lowerDistance
-    ? { numerator: p1, denominator: q1 }
-    : { numerator: lowerNumerator, denominator: lowerDenominator };
+  return upperDistance <= lowerDistance ? { numerator: p1, denominator: q1 } : { numerator: lowerNumerator, denominator: lowerDenominator };
 }
 
-function percentileExpression(expression: string, percentile: NonNullable<ResolvedMetric["percentile"]>, metric: MetricDefinition, adapterType: string): string {
+function percentileExpression(
+  expression: string,
+  percentile: NonNullable<ResolvedMetric["percentile"]>,
+  metric: MetricDefinition,
+  adapterType: string,
+): string {
   const { value, type } = percentile;
   const orderedSet = (functionName: string): string => `${functionName}(${value}) WITHIN GROUP (ORDER BY ${expression})`;
   const unsupported = (): never => {
-    throw new DbtError(`Percentile type ${type} for metric ${metric.name} is not supported by the ${adapterType} adapter`, { code: "UNSUPPORTED_PERCENTILE_TYPE", filePath: metric.originalFilePath });
+    throw new DbtError(`Percentile type ${type} for metric ${metric.name} is not supported by the ${adapterType} adapter`, {
+      code: "UNSUPPORTED_PERCENTILE_TYPE",
+      filePath: metric.originalFilePath,
+    });
   };
 
   if (adapterType === "bigquery") {
@@ -1207,24 +1456,41 @@ function percentileExpression(expression: string, percentile: NonNullable<Resolv
   return unsupported();
 }
 
-function aggregationExpression(aggregation: string, expression: string, filter: string | undefined, metric: MetricDefinition, adapterType: string, percentile?: ResolvedMetric["percentile"]): string {
+function aggregationExpression(
+  aggregation: string,
+  expression: string,
+  filter: string | undefined,
+  metric: MetricDefinition,
+  adapterType: string,
+  percentile?: ResolvedMetric["percentile"],
+): string {
   const condition = filter ? `CASE WHEN ${filter} THEN ${expression === "*" ? "1" : expression} ELSE NULL END` : expression;
   const normalized = aggregation.toLowerCase();
   switch (normalized) {
-    case "sum": return `SUM(${condition})`;
-    case "min": return `MIN(${condition})`;
-    case "max": return `MAX(${condition})`;
+    case "sum":
+      return `SUM(${condition})`;
+    case "min":
+      return `MIN(${condition})`;
+    case "max":
+      return `MAX(${condition})`;
     case "average":
-    case "avg": return `AVG(${condition})`;
-    case "count": return filter ? `COUNT(${condition})` : expression === "*" ? "COUNT(*)" : `COUNT(${expression})`;
-    case "count_distinct": return `COUNT(DISTINCT ${condition})`;
-    case "sum_boolean": return `SUM(CASE WHEN ${filter ? `(${filter}) AND ` : ""}${expression} THEN 1 ELSE 0 END)`;
-    case "median": return ["trino", "starburst", "athena"].includes(adapterType) ? `approx_percentile(${condition}, 0.5)` : `MEDIAN(${condition})`;
+    case "avg":
+      return `AVG(${condition})`;
+    case "count":
+      return filter ? `COUNT(${condition})` : expression === "*" ? "COUNT(*)" : `COUNT(${expression})`;
+    case "count_distinct":
+      return `COUNT(DISTINCT ${condition})`;
+    case "sum_boolean":
+      return `SUM(CASE WHEN ${filter ? `(${filter}) AND ` : ""}${expression} THEN 1 ELSE 0 END)`;
+    case "median":
+      return ["trino", "starburst", "athena"].includes(adapterType) ? `approx_percentile(${condition}, 0.5)` : `MEDIAN(${condition})`;
     case "percentile": {
-      if (!percentile) throw new DbtError(`Percentile metric ${metric.name} has no percentile configuration`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
+      if (!percentile)
+        throw new DbtError(`Percentile metric ${metric.name} has no percentile configuration`, { code: "INVALID_METRIC", filePath: metric.originalFilePath });
       return percentileExpression(condition, percentile, metric, adapterType);
     }
-    default: throw new DbtError(`Aggregation ${JSON.stringify(aggregation)} for metric ${metric.name} is not supported`, { code: "UNSUPPORTED_MEASURE_AGGREGATION" });
+    default:
+      throw new DbtError(`Aggregation ${JSON.stringify(aggregation)} for metric ${metric.name} is not supported`, { code: "UNSUPPORTED_MEASURE_AGGREGATION" });
   }
 }
 
@@ -1239,7 +1505,8 @@ function derivedMetricExpression(expression: string, inputs: Array<{ name: strin
   const referenceToken = (name: string, value: string): string => {
     const existing = references.get(name);
     if (existing) {
-      if (existing.value !== value) throw new DbtError(`Derived metric input reference ${JSON.stringify(name)} is ambiguous`, { code: "INVALID_METRIC_EXPRESSION" });
+      if (existing.value !== value)
+        throw new DbtError(`Derived metric input reference ${JSON.stringify(name)} is ambiguous`, { code: "INVALID_METRIC_EXPRESSION" });
       return existing.token;
     }
     const token = `\u0000mf_input_${tokenIndex++}\u0000`;
@@ -1253,7 +1520,10 @@ function derivedMetricExpression(expression: string, inputs: Array<{ name: strin
   }
   let rendered = expression.replace(/\{\{\s*Metric\s*\(\s*(['"])([^'"]+)\1\s*\)\s*\}\}/gi, (_match, _quote: string, name: string) => {
     const reference = references.get(name);
-    if (!reference) throw new DbtError(`Derived metric expression references input ${JSON.stringify(name)} which is not declared in input_metrics`, { code: "INVALID_METRIC_EXPRESSION" });
+    if (!reference)
+      throw new DbtError(`Derived metric expression references input ${JSON.stringify(name)} which is not declared in input_metrics`, {
+        code: "INVALID_METRIC_EXPRESSION",
+      });
     return reference.token;
   });
   const aliases = [...references.keys()].sort((left, right) => right.length - left.length);
@@ -1263,7 +1533,8 @@ function derivedMetricExpression(expression: string, inputs: Array<{ name: strin
     const pattern = new RegExp(`(?<![\\w$])${escapeRegExp(alias)}(?![\\w$])`, "g");
     rendered = rendered.replace(pattern, reference.token);
   }
-  if (rendered.includes("{{") || rendered.includes("}}")) throw new DbtError("Derived metric expression contains an unsupported Metric() reference", { code: "INVALID_METRIC_EXPRESSION" });
+  if (rendered.includes("{{") || rendered.includes("}}"))
+    throw new DbtError("Derived metric expression contains an unsupported Metric() reference", { code: "INVALID_METRIC_EXPRESSION" });
   for (const [token, value] of tokenValues) rendered = rendered.split(token).join(`(${value})`);
   return rendered.trim();
 }
@@ -1280,15 +1551,21 @@ function renderMetricExpressionFromLeaves(expression: MetricExpression, leafRefe
     return `(1.0 * (${numerator})) / NULLIF((${denominator}), 0)`;
   }
   if (expression.kind === "cumulative") {
-    throw new DbtError(`Cumulative metric ${expression.metric.name} requires a time-spine query plan`, { code: "CUMULATIVE_PLAN_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Cumulative metric ${expression.metric.name} requires a time-spine query plan`, {
+      code: "CUMULATIVE_PLAN_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   if (expression.kind === "conversion") {
-    throw new DbtError(`Conversion metric ${expression.metric.name} requires an event-join query plan`, { code: "CONVERSION_PLAN_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Conversion metric ${expression.metric.name} requires an event-join query plan`, {
+      code: "CONVERSION_PLAN_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   const inputs = expression.inputs.map((input) => ({
     name: input.name,
     alias: input.alias,
-    value: renderMetricExpressionFromLeaves(input.expression, leafReferences, adapter)
+    value: renderMetricExpressionFromLeaves(input.expression, leafReferences, adapter),
   }));
   return derivedMetricExpression(expression.expression, inputs);
 }
@@ -1305,7 +1582,7 @@ function renderMetricExpression(expression: MetricExpression, source: QuerySourc
       filters.length > 0 ? filters.join(" AND ") : undefined,
       metric.metric,
       adapter.type,
-      metric.percentile
+      metric.percentile,
     );
     return metric.fillNullsWith === undefined ? aggregate : `COALESCE(${aggregate}, ${metric.fillNullsWith === null ? "NULL" : String(metric.fillNullsWith)})`;
   }
@@ -1315,37 +1592,45 @@ function renderMetricExpression(expression: MetricExpression, source: QuerySourc
     return `(1.0 * (${numerator})) / NULLIF((${denominator}), 0)`;
   }
   if (expression.kind === "cumulative") {
-    throw new DbtError(`Cumulative metric ${expression.metric.name} requires a time-spine query plan`, { code: "CUMULATIVE_PLAN_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Cumulative metric ${expression.metric.name} requires a time-spine query plan`, {
+      code: "CUMULATIVE_PLAN_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   if (expression.kind === "conversion") {
-    throw new DbtError(`Conversion metric ${expression.metric.name} requires an event-join query plan`, { code: "CONVERSION_PLAN_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Conversion metric ${expression.metric.name} requires an event-join query plan`, {
+      code: "CONVERSION_PLAN_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   const inputs = expression.inputs.map((input) => ({
     name: input.name,
     alias: input.alias,
-    value: renderMetricExpression(input.expression, source, adapter)
+    value: renderMetricExpression(input.expression, source, adapter),
   }));
   return derivedMetricExpression(expression.expression, inputs);
 }
 
 function resolveOrderBy(values: string[], groupBy: string[], metrics: string[], adapter: DbtAdapter): string[] {
   const available = new Set([...groupBy, ...metrics]);
-  return values.map((entry) => {
-    let value = entry.trim();
-    if (!value) return "";
-    let direction = "ASC";
-    if (value.startsWith("-")) {
-      direction = "DESC";
-      value = value.slice(1);
-    }
-    const suffix = /\s+(asc|desc)$/i.exec(value);
-    if (suffix) {
-      direction = suffix[1]!.toUpperCase();
-      value = value.slice(0, suffix.index).trim();
-    }
-    if (!available.has(value)) throw new DbtError(`Order-by field ${JSON.stringify(value)} is not selected`, { code: "INVALID_ORDER_BY" });
-    return `${adapter.quote(value)} ${direction}`;
-  }).filter(Boolean);
+  return values
+    .map((entry) => {
+      let value = entry.trim();
+      if (!value) return "";
+      let direction = "ASC";
+      if (value.startsWith("-")) {
+        direction = "DESC";
+        value = value.slice(1);
+      }
+      const suffix = /\s+(asc|desc)$/i.exec(value);
+      if (suffix) {
+        direction = suffix[1]!.toUpperCase();
+        value = value.slice(0, suffix.index).trim();
+      }
+      if (!available.has(value)) throw new DbtError(`Order-by field ${JSON.stringify(value)} is not selected`, { code: "INVALID_ORDER_BY" });
+      return `${adapter.quote(value)} ${direction}`;
+    })
+    .filter(Boolean);
 }
 
 function quoteString(value: string): string {
@@ -1361,8 +1646,10 @@ function timeGrainRank(grain: string): number | undefined {
 
 function windowStartExpression(expression: string, window: { count: number; unit: string }, adapterType: string, dataType?: string): string {
   const { count, unit } = window;
-  if (unit === "nanosecond" && adapterType !== "snowflake") throw new DbtError("Nanosecond time windows are supported only by Snowflake", { code: "UNSUPPORTED_TIME_WINDOW" });
-  if (["trino", "starburst", "athena"].includes(adapterType) && unit === "microsecond") throw new DbtError("Trino and Athena time windows support millisecond precision and coarser", { code: "UNSUPPORTED_TIME_WINDOW" });
+  if (unit === "nanosecond" && adapterType !== "snowflake")
+    throw new DbtError("Nanosecond time windows are supported only by Snowflake", { code: "UNSUPPORTED_TIME_WINDOW" });
+  if (["trino", "starburst", "athena"].includes(adapterType) && unit === "microsecond")
+    throw new DbtError("Trino and Athena time windows support millisecond precision and coarser", { code: "UNSUPPORTED_TIME_WINDOW" });
   const dateOnly = (dataType ?? "").toLowerCase().includes("date") && !(dataType ?? "").toLowerCase().includes("time");
   if (adapterType === "bigquery") {
     const calendarUnit = ["month", "quarter", "year"].includes(unit);
@@ -1373,8 +1660,17 @@ function windowStartExpression(expression: string, window: { count: number; unit
   }
   if (adapterType === "clickhouse") {
     const functionUnit: Record<string, string> = {
-      nanosecond: "Nanoseconds", microsecond: "Microseconds", millisecond: "Milliseconds", second: "Seconds",
-      minute: "Minutes", hour: "Hours", day: "Days", week: "Weeks", month: "Months", quarter: "Quarters", year: "Years"
+      nanosecond: "Nanoseconds",
+      microsecond: "Microseconds",
+      millisecond: "Milliseconds",
+      second: "Seconds",
+      minute: "Minutes",
+      hour: "Hours",
+      day: "Days",
+      week: "Weeks",
+      month: "Months",
+      quarter: "Quarters",
+      year: "Years",
     };
     return `subtract${functionUnit[unit]}(${expression}, ${count})`;
   }
@@ -1395,7 +1691,8 @@ function containsCumulative(expression: MetricExpression): boolean {
 
 function containsMetricOffset(expression: MetricExpression): boolean {
   if (expression.kind === "ratio") return containsMetricOffset(expression.numerator) || containsMetricOffset(expression.denominator);
-  if (expression.kind === "derived") return expression.inputs.some((input) => input.offsetWindow !== undefined || input.offsetToGrain !== undefined || containsMetricOffset(input.expression));
+  if (expression.kind === "derived")
+    return expression.inputs.some((input) => input.offsetWindow !== undefined || input.offsetToGrain !== undefined || containsMetricOffset(input.expression));
   if (expression.kind === "cumulative") return containsMetricOffset(expression.input);
   if (expression.kind === "conversion") return containsMetricOffset(expression.baseMetric) || containsMetricOffset(expression.conversionMetric);
   return false;
@@ -1473,9 +1770,12 @@ function splitTopLevelAnd(value: string): string[] {
     if (character === "'" || character === '"') quote = character;
     else if (character === "(") depth += 1;
     else if (character === ")") depth -= 1;
-    else if (depth === 0 && input.slice(index, index + 3).toLowerCase() === "and"
-      && (index === 0 || !/[\w$]/.test(input[index - 1]!))
-      && (index + 3 === input.length || !/[\w$]/.test(input[index + 3]!))) {
+    else if (
+      depth === 0 &&
+      input.slice(index, index + 3).toLowerCase() === "and" &&
+      (index === 0 || !/[\w$]/.test(input[index - 1]!)) &&
+      (index + 3 === input.length || !/[\w$]/.test(input[index + 3]!))
+    ) {
       parts.push(input.slice(start, index).trim());
       start = index + 3;
       index += 2;
@@ -1534,18 +1834,28 @@ function planOffsetSimpleMetricQuery(
   offsets: MetricTimeOffset[],
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
-  if (offsets.length === 0) throw new DbtError(`Offset planning for metric ${expression.metric.name} requires at least one time offset`, { code: "INVALID_METRIC_PLAN", filePath: expression.metric.originalFilePath });
+  if (offsets.length === 0)
+    throw new DbtError(`Offset planning for metric ${expression.metric.name} requires at least one time offset`, {
+      code: "INVALID_METRIC_PLAN",
+      filePath: expression.metric.originalFilePath,
+    });
   const simpleMetrics = [expression.resolved];
   const timeDimensionNames = new Set(simpleMetrics.map((entry) => entry.aggTimeDimension).filter((name): name is string => name !== undefined));
   if (timeDimensionNames.size !== 1 || simpleMetrics.some((entry) => !entry.aggTimeDimension)) {
-    throw new DbtError(`Offset metric input ${expression.metric.name} requires one consistent aggregation-time dimension`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Offset metric input ${expression.metric.name} requires one consistent aggregation-time dimension`, {
+      code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   const timeDimensionName = [...timeDimensionNames][0]!;
   const metricTimeDimensions = selectedDimensions.filter((value) => splitDimensionReference(value).name === "metric_time");
   if (metricTimeDimensions.length === 0) {
-    throw new DbtError(`Derived metric ${expression.metric.name} with a time offset requires metric_time in the group-by`, { code: "OFFSET_METRIC_TIME_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Derived metric ${expression.metric.name} with a time offset requires metric_time in the group-by`, {
+      code: "OFFSET_METRIC_TIME_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
 
   const splitFilters = splitOffsetFilters(request.where);
@@ -1553,41 +1863,54 @@ function planOffsetSimpleMetricQuery(
   const requiredDimensions = [
     ...selectedDimensions.filter((value) => splitDimensionReference(value).name !== "metric_time"),
     timeDimensionName,
-    ...(expression.resolved.nonAdditiveDimension ? [expression.resolved.nonAdditiveDimension.name, ...expression.resolved.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)] : []),
-    ...semanticReferencesInFilters([...splitFilters.input, ...splitFilters.outputTime, ...metricFilters])
+    ...(expression.resolved.nonAdditiveDimension
+      ? [expression.resolved.nonAdditiveDimension.name, ...expression.resolved.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)]
+      : []),
+    ...semanticReferencesInFilters([...splitFilters.input, ...splitFilters.outputTime, ...metricFilters]),
   ];
   const source = sourceFor(simpleMetrics, discovered, adapter, requiredDimensions);
   const inputTimeDimension = simpleMetrics[0]!.semanticModel.dimensions.find((dimension) => text(dimension.name) === timeDimensionName);
   const inputTimeColumnName = text(inputTimeDimension?.expr) ?? timeDimensionName;
   const inputRelation = source.relations.get(simpleMetrics[0]!.semanticModel.modelUniqueId);
-  const inputTimeColumn = inputRelation?.node.columns.find((column) => column.name === inputTimeColumnName)
-    ?? inputRelation?.node.inferredColumns?.find((column) => column.name === inputTimeColumnName);
+  const inputTimeColumn =
+    inputRelation?.node.columns.find((column) => column.name === inputTimeColumnName) ??
+    inputRelation?.node.inferredColumns?.find((column) => column.name === inputTimeColumnName);
   const inputGrainValue = text(inputTimeDimension?.time_granularity) ?? text(mapping(inputTimeColumn).granularity);
   const inputGrainRank = inputGrainValue ? timeGrainRank(inputGrainValue) : undefined;
   if (inputGrainValue && inputGrainRank === undefined) {
-    throw new DbtError(`Aggregation-time dimension ${timeDimensionName} declares unsupported grain ${JSON.stringify(inputGrainValue)}`, { code: "INVALID_TIME_GRAIN", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Aggregation-time dimension ${timeDimensionName} declares unsupported grain ${JSON.stringify(inputGrainValue)}`, {
+      code: "INVALID_TIME_GRAIN",
+      filePath: expression.metric.originalFilePath,
+    });
   }
 
-  const requestedGrainRanks = selectedDimensions.flatMap((value) => {
-    const reference = splitDimensionReference(value);
-    return reference.name === "metric_time" ? [timeGrainRank(reference.grain ?? "day")] : [];
-  }).filter((rank): rank is number => rank !== undefined);
+  const requestedGrainRanks = selectedDimensions
+    .flatMap((value) => {
+      const reference = splitDimensionReference(value);
+      return reference.name === "metric_time" ? [timeGrainRank(reference.grain ?? "day")] : [];
+    })
+    .filter((rank): rank is number => rank !== undefined);
   const offsetGrainRanks = offsets.map((offset) => {
     const grain = offset.kind === "window" ? offset.unit : offset.grain;
     const rank = timeGrainRank(grain);
     if (rank === undefined) throw new DbtError(`Offset grain ${JSON.stringify(grain)} is not supported`, { code: "INVALID_TIME_GRAIN" });
     return rank;
   });
-  const outputFilterGrainRanks = splitFilters.outputTime.flatMap((filter) => semanticReferencesInFilters([filter])
-    .flatMap((value) => {
-      const reference = splitDimensionReference(value);
-      return reference.name.toLowerCase() === "metric_time" ? [timeGrainRank(reference.grain ?? "day")] : [];
-    })
-    .filter((rank): rank is number => rank !== undefined));
+  const outputFilterGrainRanks = splitFilters.outputTime.flatMap((filter) =>
+    semanticReferencesInFilters([filter])
+      .flatMap((value) => {
+        const reference = splitDimensionReference(value);
+        return reference.name.toLowerCase() === "metric_time" ? [timeGrainRank(reference.grain ?? "day")] : [];
+      })
+      .filter((rank): rank is number => rank !== undefined),
+  );
   const requiredDataGrainRank = Math.min(...requestedGrainRanks, ...offsetGrainRanks);
   const requiredSpineGrainRank = Math.min(requiredDataGrainRank, ...outputFilterGrainRanks);
   if (inputGrainRank !== undefined && inputGrainRank > requiredDataGrainRank) {
-    throw new DbtError(`Offset metric input ${expression.metric.name} is defined at ${inputGrainValue} grain, which is too coarse for the requested time grain and offset`, { code: "TIME_SPINE_GRAIN_UNAVAILABLE", filePath: expression.metric.originalFilePath });
+    throw new DbtError(
+      `Offset metric input ${expression.metric.name} is defined at ${inputGrainValue} grain, which is too coarse for the requested time grain and offset`,
+      { code: "TIME_SPINE_GRAIN_UNAVAILABLE", filePath: expression.metric.originalFilePath },
+    );
   }
 
   const timeSpines = discovered.nodes.flatMap((node): OffsetTimeSpine[] => {
@@ -1600,7 +1923,10 @@ function planOffsetSimpleMetricQuery(
   });
   const compatibleSpines = timeSpines.filter((spine) => spine.rank <= requiredSpineGrainRank);
   if (compatibleSpines.length === 0) {
-    throw new DbtError(`Offset metric ${expression.metric.name} requires a time spine at ${TIME_GRAIN_ORDER[requiredSpineGrainRank]} grain or finer`, { code: "TIME_SPINE_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Offset metric ${expression.metric.name} requires a time spine at ${TIME_GRAIN_ORDER[requiredSpineGrainRank]} grain or finer`, {
+      code: "TIME_SPINE_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   const timeSpine = compatibleSpines.sort((left, right) => right.rank - left.rank)[0]!;
   const timeSpineRelation = adapter.renderRelation({ database: timeSpine.node.database, schema: timeSpine.node.schema, identifier: timeSpine.node.alias });
@@ -1611,10 +1937,11 @@ function planOffsetSimpleMetricQuery(
   const inputTimeType = inputTimeColumn?.dataType;
   const sourceTime = timeExpression(inputTimeDimensionResolved.expression, timeSpine.grain, adapter.type, inputTimeType);
   const offsetInputTime = offsets.reduce(
-    (time, offset) => offset.kind === "window"
-      ? windowStartExpression(time, offset, adapter.type, spineColumnType)
-      : timeExpression(time, offset.grain, adapter.type, spineColumnType),
-    spineTime
+    (time, offset) =>
+      offset.kind === "window"
+        ? windowStartExpression(time, offset, adapter.type, spineColumnType)
+        : timeExpression(time, offset.grain, adapter.type, spineColumnType),
+    spineTime,
   );
 
   const dimensions = selectedDimensions.map((name) => {
@@ -1628,28 +1955,30 @@ function planOffsetSimpleMetricQuery(
     return {
       expression: timeExpression(spineTime, grain, adapter.type, spineColumnType),
       semanticModel: simpleMetrics[0]!.semanticModel,
-      outputName: name
+      outputName: name,
     };
   });
 
   const resolveOutputTimeFilter = (filter: string, metricTimeExpression: string): string => {
     const macro = /\{\{\s*(Dimension|TimeDimension|Entity)\s*\(\s*(['"])([^'"]+)\2(?:\s*,\s*(['"])([^'"]+)\4)?\s*\)\s*\}\}/g;
-    const withDimensions = filter.replace(macro, (_match, kind: string, _quote: string, name: string, _grainQuote: string | undefined, grain: string | undefined) => {
-      if (name.toLowerCase() === "metric_time" && kind !== "Entity") {
-        return timeExpression(metricTimeExpression, kind === "TimeDimension" && grain ? grain.toLowerCase() : "day", adapter.type, spineColumnType);
-      }
-      if (kind === "Entity") return entityFor(name, source, adapter).expression;
-      return dimensionFor(kind === "TimeDimension" && grain ? `${name}__${grain}` : name, source, adapter).expression;
-    });
+    const withDimensions = filter.replace(
+      macro,
+      (_match, kind: string, _quote: string, name: string, _grainQuote: string | undefined, grain: string | undefined) => {
+        if (name.toLowerCase() === "metric_time" && kind !== "Entity") {
+          return timeExpression(metricTimeExpression, kind === "TimeDimension" && grain ? grain.toLowerCase() : "day", adapter.type, spineColumnType);
+        }
+        if (kind === "Entity") return entityFor(name, source, adapter).expression;
+        return dimensionFor(kind === "TimeDimension" && grain ? `${name}__${grain}` : name, source, adapter).expression;
+      },
+    );
     const resolved = resolveMetricFilterReferences(withDimensions, source, adapter);
-    if (resolved.includes("{{") || resolved.includes("}}")) throw new DbtError(`MetricFlow filter contains an unsupported expression: ${filter}`, { code: "INVALID_METRICFLOW_FILTER" });
+    if (resolved.includes("{{") || resolved.includes("}}"))
+      throw new DbtError(`MetricFlow filter contains an unsupported expression: ${filter}`, { code: "INVALID_METRICFLOW_FILTER" });
     return resolved.trim();
   };
   const outputTimeFilters = splitFilters.outputTime.map((filter) => resolveOutputTimeFilter(filter, spineTime));
 
-  const inputFilters = [...splitFilters.input, ...expression.filters]
-    .map((filter) => resolveFilterExpression(filter, source, adapter))
-    .filter(Boolean);
+  const inputFilters = [...splitFilters.input, ...expression.filters].map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
   const outputFilters = [...outputTimeFilters];
   if (request.startTime !== undefined) outputFilters.push(`${spineTime} >= ${quoteString(request.startTime)}`);
   if (request.endTime !== undefined) outputFilters.push(`${spineTime} <= ${quoteString(request.endTime)}`);
@@ -1660,15 +1989,16 @@ function planOffsetSimpleMetricQuery(
     const nonAdditiveTime = dimensionFor(nonAdditive.name, source, adapter).expression;
     const selectedWindowDimension = selectedDimensions.find((value) => {
       const reference = splitDimensionReference(value);
-      return reference.name === nonAdditive.name || reference.name === "metric_time" && nonAdditive.name === timeDimensionName;
+      return reference.name === nonAdditive.name || (reference.name === "metric_time" && nonAdditive.name === timeDimensionName);
     });
     const latestSpineAlias = adapter.quote("mf_offset_latest_time_spine");
     const latestSpineTime = `${latestSpineAlias}.${adapter.quote(timeSpine.columnName)}`;
     const latestOffsetInputTime = offsets.reduce(
-      (time, offset) => offset.kind === "window"
-        ? windowStartExpression(time, offset, adapter.type, spineColumnType)
-        : timeExpression(time, offset.grain, adapter.type, spineColumnType),
-      latestSpineTime
+      (time, offset) =>
+        offset.kind === "window"
+          ? windowStartExpression(time, offset, adapter.type, spineColumnType)
+          : timeExpression(time, offset.grain, adapter.type, spineColumnType),
+      latestSpineTime,
     );
     const groupingExpressions: Array<{ main: string; latest: string }> = nonAdditive.windowGroupings.map((name) => {
       const entityExpression = entityFor(`@entity:${name}`, source, adapter).expression;
@@ -1677,10 +2007,12 @@ function planOffsetSimpleMetricQuery(
     if (selectedWindowDimension) {
       const reference = splitDimensionReference(selectedWindowDimension);
       const mainDimension = dimensions.find((dimension) => dimension.outputName === selectedWindowDimension);
-      const latestExpression = reference.name === "metric_time"
-        ? timeExpression(latestSpineTime, reference.grain ?? "day", adapter.type, spineColumnType)
-        : dimensionFor(selectedWindowDimension, source, adapter).expression;
-      if (!mainDimension) throw new DbtError(`Non-additive query window ${JSON.stringify(selectedWindowDimension)} is not selected`, { code: "INVALID_METRIC_PLAN" });
+      const latestExpression =
+        reference.name === "metric_time"
+          ? timeExpression(latestSpineTime, reference.grain ?? "day", adapter.type, spineColumnType)
+          : dimensionFor(selectedWindowDimension, source, adapter).expression;
+      if (!mainDimension)
+        throw new DbtError(`Non-additive query window ${JSON.stringify(selectedWindowDimension)} is not selected`, { code: "INVALID_METRIC_PLAN" });
       groupingExpressions.push({ main: mainDimension.expression, latest: latestExpression });
     }
     const latestAlias = adapter.quote("mf_offset_non_additive_latest");
@@ -1688,7 +2020,7 @@ function planOffsetSimpleMetricQuery(
     const latestKeyNames = groupingExpressions.map((_entry, index) => `__mf_window_key_${index}`);
     const latestSelect = [
       ...groupingExpressions.map((entry, index) => `${entry.latest} AS ${adapter.quote(latestKeyNames[index]!)}`),
-      `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime}) AS ${adapter.quote(latestTimeName)}`
+      `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime}) AS ${adapter.quote(latestTimeName)}`,
     ];
     let latestSql = `SELECT\n  ${latestSelect.join(",\n  ")}\nFROM ${timeSpineRelation} AS ${latestSpineAlias}\nINNER JOIN ${source.relation} AS ${adapter.quote(source.alias)} ON ${sourceTime} = ${latestOffsetInputTime}${source.joins}`;
     const latestFilters = [...inputFilters, ...splitFilters.outputTime.map((filter) => resolveOutputTimeFilter(filter, latestSpineTime))];
@@ -1702,7 +2034,10 @@ function planOffsetSimpleMetricQuery(
       const right = `${latestAlias}.${adapter.quote(latestKeyNames[index]!)}`;
       predicates.push(`(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))`);
     }
-    semiAdditiveJoin = `\nINNER JOIN (\n${latestSql.split("\n").map((line) => `  ${line}`).join("\n")}\n) AS ${latestAlias} ON ${predicates.join(" AND ")}`;
+    semiAdditiveJoin = `\nINNER JOIN (\n${latestSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n) AS ${latestAlias} ON ${predicates.join(" AND ")}`;
   }
 
   const select = dimensions.map((dimension) => `${dimension.expression} AS ${adapter.quote(dimension.outputName)}`);
@@ -1727,8 +2062,8 @@ function planOffsetSimpleMetricQuery(
       metric: entry.metric.name,
       semanticModel: entry.semanticModel.name,
       model: entry.semanticModel.modelUniqueId,
-      measure: entry.measureName
-    }))
+      measure: entry.measureName,
+    })),
   };
 }
 
@@ -1744,49 +2079,74 @@ function planOffsetCumulativeMetricQuery(
   offsets: MetricTimeOffset[],
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
-  if (offsets.length === 0) throw new DbtError(`Cumulative metric ${expression.metric.name} reached offset planning without a time offset`, { code: "INVALID_METRIC_PLAN", filePath: expression.metric.originalFilePath });
+  if (offsets.length === 0)
+    throw new DbtError(`Cumulative metric ${expression.metric.name} reached offset planning without a time offset`, {
+      code: "INVALID_METRIC_PLAN",
+      filePath: expression.metric.originalFilePath,
+    });
   const metricTimeDimensions = selectedDimensions.filter((value) => splitDimensionReference(value).name.toLowerCase() === "metric_time");
   if (metricTimeDimensions.length === 0) {
-    throw new DbtError(`Derived metric ${expression.metric.name} with a time offset requires metric_time in the group-by`, { code: "OFFSET_METRIC_TIME_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Derived metric ${expression.metric.name} with a time offset requires metric_time in the group-by`, {
+      code: "OFFSET_METRIC_TIME_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
 
   const requestedGrainRanks = metricTimeDimensions.map((value) => {
     const reference = splitDimensionReference(value);
     const rank = timeGrainRank(reference.grain ?? "day");
-    if (rank === undefined) throw new DbtError(`Offset metric ${expression.metric.name} uses unsupported time grain ${JSON.stringify(reference.grain)}`, { code: "INVALID_TIME_GRAIN", filePath: expression.metric.originalFilePath });
+    if (rank === undefined)
+      throw new DbtError(`Offset metric ${expression.metric.name} uses unsupported time grain ${JSON.stringify(reference.grain)}`, {
+        code: "INVALID_TIME_GRAIN",
+        filePath: expression.metric.originalFilePath,
+      });
     return rank;
   });
   const offsetGrainRanks = offsets.map((offset) => {
     const grain = offset.kind === "window" ? offset.unit : offset.grain;
     const rank = timeGrainRank(grain);
-    if (rank === undefined) throw new DbtError(`Offset grain ${JSON.stringify(grain)} is not supported`, { code: "INVALID_TIME_GRAIN", filePath: expression.metric.originalFilePath });
+    if (rank === undefined)
+      throw new DbtError(`Offset grain ${JSON.stringify(grain)} is not supported`, {
+        code: "INVALID_TIME_GRAIN",
+        filePath: expression.metric.originalFilePath,
+      });
     return rank;
   });
   const baseGrainRank = Math.min(...requestedGrainRanks, ...offsetGrainRanks);
   const baseGrain = TIME_GRAIN_ORDER[baseGrainRank]!;
-  const childGroupBy = [...new Set(selectedDimensions.map((value) => {
-    const reference = splitDimensionReference(value);
-    return reference.name.toLowerCase() === "metric_time" ? `metric_time__${baseGrain}` : value;
-  }))];
+  const childGroupBy = [
+    ...new Set(
+      selectedDimensions.map((value) => {
+        const reference = splitDimensionReference(value);
+        return reference.name.toLowerCase() === "metric_time" ? `metric_time__${baseGrain}` : value;
+      }),
+    ),
+  ];
   const splitFilters = splitCumulativeTimeFilters(request.where);
   const { startTime: _startTime, endTime: _endTime, ...unboundedRequest } = requestWithoutMetricFlowOrdering(request);
   const childRequest: MetricFlowQueryRequest = {
     ...unboundedRequest,
     groupBy: childGroupBy,
-    where: splitFilters.input
+    where: splitFilters.input,
   };
   const childPlan = planCumulativeMetricFlowQuery(childRequest, expression, selectedMetricName, childGroupBy, discovered, adapter);
   const sourceMetric = childPlan.metrics[0];
-  if (!sourceMetric) throw new DbtError(`Cumulative metric ${expression.metric.name} did not produce a metric column`, { code: "METRIC_PLAN_INVALID", filePath: expression.metric.originalFilePath });
+  if (!sourceMetric)
+    throw new DbtError(`Cumulative metric ${expression.metric.name} did not produce a metric column`, {
+      code: "METRIC_PLAN_INVALID",
+      filePath: expression.metric.originalFilePath,
+    });
 
-  const outputFilterGrainRanks = splitFilters.outputTime.flatMap((filter) => semanticReferencesInFilters([filter])
-    .flatMap((value) => {
-      const reference = splitDimensionReference(value);
-      return reference.name.toLowerCase() === "metric_time" ? [timeGrainRank(reference.grain ?? "day")] : [];
-    })
-    .filter((rank): rank is number => rank !== undefined));
+  const outputFilterGrainRanks = splitFilters.outputTime.flatMap((filter) =>
+    semanticReferencesInFilters([filter])
+      .flatMap((value) => {
+        const reference = splitDimensionReference(value);
+        return reference.name.toLowerCase() === "metric_time" ? [timeGrainRank(reference.grain ?? "day")] : [];
+      })
+      .filter((rank): rank is number => rank !== undefined),
+  );
   const requiredSpineGrainRank = Math.min(baseGrainRank, ...outputFilterGrainRanks);
   const timeSpines = discovered.nodes.flatMap((node): OffsetTimeSpine[] => {
     if (node.resourceType !== "model" || !node.timeSpine) return [];
@@ -1798,7 +2158,10 @@ function planOffsetCumulativeMetricQuery(
   });
   const compatibleSpines = timeSpines.filter((spine) => spine.rank <= requiredSpineGrainRank);
   if (compatibleSpines.length === 0) {
-    throw new DbtError(`Offset cumulative metric ${expression.metric.name} requires a time spine at ${TIME_GRAIN_ORDER[requiredSpineGrainRank]} grain or finer`, { code: "TIME_SPINE_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(
+      `Offset cumulative metric ${expression.metric.name} requires a time spine at ${TIME_GRAIN_ORDER[requiredSpineGrainRank]} grain or finer`,
+      { code: "TIME_SPINE_REQUIRED", filePath: expression.metric.originalFilePath },
+    );
   }
   const timeSpine = compatibleSpines.sort((left, right) => right.rank - left.rank)[0]!;
   const timeSpineRelation = adapter.renderRelation({ database: timeSpine.node.database, schema: timeSpine.node.schema, identifier: timeSpine.node.alias });
@@ -1814,7 +2177,8 @@ function planOffsetCumulativeMetricQuery(
       if (reference.name.toLowerCase() !== "metric_time") return _match;
       return timeExpression(rawSpineTime, reference.grain ?? "day", adapter.type, spineColumnType);
     });
-    if (resolved.includes("{{") || resolved.includes("}}")) throw new DbtError(`MetricFlow filter contains an unsupported expression: ${filter}`, { code: "INVALID_METRICFLOW_FILTER" });
+    if (resolved.includes("{{") || resolved.includes("}}"))
+      throw new DbtError(`MetricFlow filter contains an unsupported expression: ${filter}`, { code: "INVALID_METRICFLOW_FILTER" });
     return resolved.trim();
   });
   if (request.startTime !== undefined) outputTimeFilters.push(`${rawSpineTime} >= ${quoteString(request.startTime)}`);
@@ -1824,9 +2188,13 @@ function planOffsetCumulativeMetricQuery(
 
   const timeSpineAlias = adapter.quote("mf_offset_cumulative_spine");
   const offsetOutputTime = `${timeSpineAlias}.${adapter.quote(offsetTimeName)}`;
-  const offsetInputTime = offsets.reduce((time, offset) => offset.kind === "window"
-    ? windowStartExpression(time, offset, adapter.type, spineColumnType)
-    : timeExpression(time, offset.grain, adapter.type, spineColumnType), offsetOutputTime);
+  const offsetInputTime = offsets.reduce(
+    (time, offset) =>
+      offset.kind === "window"
+        ? windowStartExpression(time, offset, adapter.type, spineColumnType)
+        : timeExpression(time, offset.grain, adapter.type, spineColumnType),
+    offsetOutputTime,
+  );
   const sourceAlias = adapter.quote("mf_offset_cumulative_values");
   const sourceTimeName = `metric_time__${baseGrain}`;
   const sourceTime = `${sourceAlias}.${adapter.quote(sourceTimeName)}`;
@@ -1836,7 +2204,7 @@ function planOffsetCumulativeMetricQuery(
     if (reference.name.toLowerCase() === "metric_time") {
       return {
         name,
-        expression: timeExpression(offsetOutputTime, reference.grain ?? "day", adapter.type, spineColumnType)
+        expression: timeExpression(offsetOutputTime, reference.grain ?? "day", adapter.type, spineColumnType),
       };
     }
     return { name, expression: `${sourceAlias}.${adapter.quote(name)}` };
@@ -1857,8 +2225,14 @@ function planOffsetCumulativeMetricQuery(
     select.push(`${sourceMetricExpression} AS ${adapter.quote(selectedMetricName)}`);
   }
   const ctes = [
-    `${adapter.quote("mf_offset_cumulative_source")} AS (\n${childPlan.sql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`,
-    `${adapter.quote("mf_offset_cumulative_time_spine")} AS (\n${outputSpineSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`
+    `${adapter.quote("mf_offset_cumulative_source")} AS (\n${childPlan.sql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
+    `${adapter.quote("mf_offset_cumulative_time_spine")} AS (\n${outputSpineSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
   ];
   let sql = `WITH\n${ctes.join(",\n")}\nSELECT${timeAggregationRequired && !["sum", "average"].includes(expression.periodAggregation) ? " DISTINCT" : ""}\n  ${select.join(",\n  ")}\nFROM ${adapter.quote("mf_offset_cumulative_time_spine")} AS ${timeSpineAlias}\nINNER JOIN ${adapter.quote("mf_offset_cumulative_source")} AS ${sourceAlias} ON ${sourceTime} = ${offsetInputTime}`;
   if (timeAggregationRequired && ["sum", "average"].includes(expression.periodAggregation)) {
@@ -1875,7 +2249,7 @@ function planOffsetCumulativeMetricQuery(
     metrics: [selectedMetricName],
     groupBy: selectedDimensions,
     sourceRelation: [...new Set([childPlan.sourceRelation, timeSpineRelation])].join(", "),
-    dataflow: childPlan.dataflow
+    dataflow: childPlan.dataflow,
   };
 }
 
@@ -1886,36 +2260,47 @@ function planMetricExpressionWithOffsets(
   offsets: MetricTimeOffset[],
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   const childRequest = requestWithoutMetricFlowOrdering(request);
   if (expression.kind === "simple") {
-    if (offsets.length === 0) throw new DbtError(`Metric ${expression.metric.name} reached offset planning without a time offset`, { code: "INVALID_METRIC_PLAN" });
+    if (offsets.length === 0)
+      throw new DbtError(`Metric ${expression.metric.name} reached offset planning without a time offset`, { code: "INVALID_METRIC_PLAN" });
     return planOffsetSimpleMetricQuery(childRequest, expression, selectedMetricName, offsets, selectedDimensions, discovered, adapter);
   }
   if (expression.kind === "cumulative") {
-    if (offsets.length > 0) return planOffsetCumulativeMetricQuery(childRequest, expression, selectedMetricName, offsets, selectedDimensions, discovered, adapter);
-    if (containsMetricOffset(expression)) throw new DbtError(`Cumulative metric ${expression.metric.name} contains an unsupported nested offset`, { code: "UNSUPPORTED_OFFSET_CUMULATIVE_METRIC", filePath: expression.metric.originalFilePath });
+    if (offsets.length > 0)
+      return planOffsetCumulativeMetricQuery(childRequest, expression, selectedMetricName, offsets, selectedDimensions, discovered, adapter);
+    if (containsMetricOffset(expression))
+      throw new DbtError(`Cumulative metric ${expression.metric.name} contains an unsupported nested offset`, {
+        code: "UNSUPPORTED_OFFSET_CUMULATIVE_METRIC",
+        filePath: expression.metric.originalFilePath,
+      });
     return planMetricFlowQuery({ ...childRequest, metrics: [`${expression.metric.packageName}.${expression.metric.name}`] }, discovered, adapter);
   }
   if (expression.kind === "conversion") {
     if (offsets.length > 0 || containsMetricOffset(expression)) {
-      throw new DbtError(`Conversion metric ${expression.metric.name} cannot be shifted as part of an offset metric`, { code: "UNSUPPORTED_CONVERSION_OFFSET", filePath: expression.metric.originalFilePath });
+      throw new DbtError(`Conversion metric ${expression.metric.name} cannot be shifted as part of an offset metric`, {
+        code: "UNSUPPORTED_CONVERSION_OFFSET",
+        filePath: expression.metric.originalFilePath,
+      });
     }
     return planMetricExpressionWithConversions(childRequest, expression, selectedMetricName, selectedDimensions, discovered, adapter);
   }
 
   if (expression.kind === "ratio") {
-    const plans = [expression.numerator, expression.denominator].map((input, index) => offsets.length > 0 || containsMetricOffset(input)
-      ? planMetricExpressionWithOffsets(childRequest, input, `__mf_ratio_${index}`, offsets, selectedDimensions, discovered, adapter)
-      : planMetricFlowExpressions(childRequest, [input], [`__mf_ratio_${index}`], discovered, adapter));
+    const plans = [expression.numerator, expression.denominator].map((input, index) =>
+      offsets.length > 0 || containsMetricOffset(input)
+        ? planMetricExpressionWithOffsets(childRequest, input, `__mf_ratio_${index}`, offsets, selectedDimensions, discovered, adapter)
+        : planMetricFlowExpressions(childRequest, [input], [`__mf_ratio_${index}`], discovered, adapter),
+    );
     return combineMetricFlowPlans(
       request,
       plans,
       selectedDimensions,
       selectedMetricName,
       (valueAt) => `(1.0 * (${valueAt(0)})) / NULLIF((${valueAt(1)}), 0)`,
-      adapter
+      adapter,
     );
   }
 
@@ -1923,7 +2308,7 @@ function planMetricExpressionWithOffsets(
     const branchOffsets: MetricTimeOffset[] = [
       ...offsets,
       ...(input.offsetWindow ? [{ kind: "window" as const, ...input.offsetWindow }] : []),
-      ...(input.offsetToGrain ? [{ kind: "grain" as const, grain: input.offsetToGrain }] : [])
+      ...(input.offsetToGrain ? [{ kind: "grain" as const, grain: input.offsetToGrain }] : []),
     ];
     return branchOffsets.length > 0 || containsMetricOffset(input.expression)
       ? planMetricExpressionWithOffsets(childRequest, input.expression, input.alias, branchOffsets, selectedDimensions, discovered, adapter)
@@ -1934,12 +2319,16 @@ function planMetricExpressionWithOffsets(
     plans,
     selectedDimensions,
     selectedMetricName,
-    (valueAt) => derivedMetricExpression(expression.expression, expression.inputs.map((input, index) => ({
-      name: input.name,
-      alias: input.alias,
-      value: valueAt(index)
-    }))),
-    adapter
+    (valueAt) =>
+      derivedMetricExpression(
+        expression.expression,
+        expression.inputs.map((input, index) => ({
+          name: input.name,
+          alias: input.alias,
+          value: valueAt(index),
+        })),
+      ),
+    adapter,
   );
 }
 
@@ -1949,11 +2338,17 @@ function combineMetricFlowPlans(
   selectedDimensions: string[],
   selectedMetricName: string,
   renderExpression: (valueAt: (index: number) => string) => string,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   if (plans.length === 0) throw new DbtError("A derived metric requires at least one input query", { code: "INVALID_METRIC_PLAN" });
   const aliases = plans.map((_plan, index) => `mf_offset_values_${index}`);
-  const ctes = plans.map((plan, index) => `${adapter.quote(`mf_offset_metric_${index}`)} AS (\n${plan.sql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+  const ctes = plans.map(
+    (plan, index) =>
+      `${adapter.quote(`mf_offset_metric_${index}`)} AS (\n${plan.sql
+        .split("\n")
+        .map((line) => `  ${line}`)
+        .join("\n")}\n)`,
+  );
   let from = `${adapter.quote("mf_offset_metric_0")} AS ${adapter.quote(aliases[0]!)}`;
   const joinedAliases = [aliases[0]!];
   for (let index = 1; index < plans.length; index += 1) {
@@ -1994,7 +2389,7 @@ function combineMetricFlowPlans(
     metrics: [selectedMetricName],
     groupBy: selectedDimensions,
     sourceRelation: [...new Set(plans.map((plan) => plan.sourceRelation))].join(", "),
-    dataflow: plans.flatMap((plan) => plan.dataflow)
+    dataflow: plans.flatMap((plan) => plan.dataflow),
   };
 }
 
@@ -2004,39 +2399,51 @@ function planConversionMetricFlowQuery(
   selectedMetricName: string,
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   if (expression.baseMetric.kind !== "simple" || expression.conversionMetric.kind !== "simple") {
-    throw new DbtError(`Conversion metric ${expression.metric.name} inputs must resolve to simple metrics`, { code: "UNSUPPORTED_CONVERSION_INPUT", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Conversion metric ${expression.metric.name} inputs must resolve to simple metrics`, {
+      code: "UNSUPPORTED_CONVERSION_INPUT",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   const baseInput = expression.baseMetric;
   const conversionInput = expression.conversionMetric;
   const baseTimeDimensionName = baseInput.resolved.aggTimeDimension;
   const conversionTimeDimensionName = conversionInput.resolved.aggTimeDimension;
   if (!baseTimeDimensionName || !conversionTimeDimensionName) {
-    throw new DbtError(`Conversion metric ${expression.metric.name} requires aggregation-time dimensions on both input metrics`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Conversion metric ${expression.metric.name} requires aggregation-time dimensions on both input metrics`, {
+      code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
 
-  const baseFilters = [baseInput.resolved.measureFilter, baseInput.resolved.metricFilter, ...baseInput.filters]
-    .filter((filter): filter is string => filter !== undefined);
-  const conversionFilters = [conversionInput.resolved.measureFilter, conversionInput.resolved.metricFilter, ...conversionInput.filters]
-    .filter((filter): filter is string => filter !== undefined);
+  const baseFilters = [baseInput.resolved.measureFilter, baseInput.resolved.metricFilter, ...baseInput.filters].filter(
+    (filter): filter is string => filter !== undefined,
+  );
+  const conversionFilters = [conversionInput.resolved.measureFilter, conversionInput.resolved.metricFilter, ...conversionInput.filters].filter(
+    (filter): filter is string => filter !== undefined,
+  );
   const baseProperties = expression.constantProperties.map((property) => property.baseProperty);
   const conversionProperties = expression.constantProperties.map((property) => property.conversionProperty);
   const baseRequiredDimensions = [
     ...selectedDimensions,
     baseTimeDimensionName,
     `@entity:${expression.entity}`,
-    ...(baseInput.resolved.nonAdditiveDimension ? [baseInput.resolved.nonAdditiveDimension.name, ...baseInput.resolved.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)] : []),
+    ...(baseInput.resolved.nonAdditiveDimension
+      ? [baseInput.resolved.nonAdditiveDimension.name, ...baseInput.resolved.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)]
+      : []),
     ...baseProperties.flatMap((property) => [property, `@entity:${property}`]),
-    ...semanticReferencesInFilters([...request.where, ...baseFilters])
+    ...semanticReferencesInFilters([...request.where, ...baseFilters]),
   ];
   const conversionRequiredDimensions = [
     conversionTimeDimensionName,
     `@entity:${expression.entity}`,
-    ...(conversionInput.resolved.nonAdditiveDimension ? [conversionInput.resolved.nonAdditiveDimension.name, ...conversionInput.resolved.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)] : []),
+    ...(conversionInput.resolved.nonAdditiveDimension
+      ? [conversionInput.resolved.nonAdditiveDimension.name, ...conversionInput.resolved.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)]
+      : []),
     ...conversionProperties.flatMap((property) => [property, `@entity:${property}`]),
-    ...semanticReferencesInFilters([...request.where, ...conversionFilters])
+    ...semanticReferencesInFilters([...request.where, ...conversionFilters]),
   ];
   const baseSource = sourceFor([baseInput.resolved], discovered, adapter, baseRequiredDimensions);
   const conversionSource = sourceFor([conversionInput.resolved], discovered, adapter, conversionRequiredDimensions);
@@ -2048,20 +2455,22 @@ function planConversionMetricFlowQuery(
   const basePropertyExpressions = baseProperties.map((property) => conversionPropertyFor(property, baseSource, adapter).expression);
   const conversionPropertyExpressions = conversionProperties.map((property) => conversionPropertyFor(property, conversionSource, adapter).expression);
 
-  const baseRowValue = baseInput.resolved.expression === "*"
-    ? "1"
-    : qualifyExpression(baseInput.resolved.expression, baseSource, adapter, baseInput.resolved.semanticModel);
-  const conversionRowValue = conversionInput.resolved.expression === "*"
-    ? "1"
-    : qualifyExpression(conversionInput.resolved.expression, conversionSource, adapter, conversionInput.resolved.semanticModel);
+  const baseRowValue =
+    baseInput.resolved.expression === "*" ? "1" : qualifyExpression(baseInput.resolved.expression, baseSource, adapter, baseInput.resolved.semanticModel);
+  const conversionRowValue =
+    conversionInput.resolved.expression === "*"
+      ? "1"
+      : qualifyExpression(conversionInput.resolved.expression, conversionSource, adapter, conversionInput.resolved.semanticModel);
   const baseNonAdditive = baseInput.resolved.nonAdditiveDimension;
   const baseNonAdditiveTime = baseNonAdditive ? dimensionFor(baseNonAdditive.name, baseSource, adapter).expression : undefined;
   const baseWindowGroupingAliases = baseNonAdditive?.windowGroupings.map((_name, index) => `__mf_base_window_group_${index}`) ?? [];
   const baseWindowGroupingExpressions = baseNonAdditive?.windowGroupings.map((name) => entityFor(`@entity:${name}`, baseSource, adapter).expression) ?? [];
-  const baseSelectedWindowDimension = baseNonAdditive ? selectedDimensions.find((value) => {
-    const reference = splitDimensionReference(value);
-    return reference.name === baseNonAdditive.name || reference.name === "metric_time" && baseNonAdditive.name === baseTimeDimensionName;
-  }) : undefined;
+  const baseSelectedWindowDimension = baseNonAdditive
+    ? selectedDimensions.find((value) => {
+        const reference = splitDimensionReference(value);
+        return reference.name === baseNonAdditive.name || (reference.name === "metric_time" && baseNonAdditive.name === baseTimeDimensionName);
+      })
+    : undefined;
   const baseSelectedWindowIndex = baseSelectedWindowDimension ? selectedDimensions.indexOf(baseSelectedWindowDimension) : -1;
   const dimensionAliases = outputDimensions.map((_dimension, index) => `__mf_dim_${index}`);
   const constantPropertyAliases = expression.constantProperties.map((_property, index) => `__mf_constant_${index}`);
@@ -2072,11 +2481,11 @@ function planConversionMetricFlowQuery(
     ...baseWindowGroupingExpressions.map((grouping, index) => `${grouping} AS ${adapter.quote(baseWindowGroupingAliases[index]!)}`),
     `${baseEntity} AS ${adapter.quote("__mf_entity")}`,
     ...basePropertyExpressions.map((property, index) => `${property} AS ${adapter.quote(`${constantPropertyAliases[index]!}_base`)}`),
-    `${baseRowValue} AS ${adapter.quote("__mf_base_value")}`
+    `${baseRowValue} AS ${adapter.quote("__mf_base_value")}`,
   ];
   const baseEventFilters = [
     ...baseFilters.map((filter) => resolveFilterExpression(filter, baseSource, adapter)),
-    ...request.where.map((filter) => resolveFilterExpression(filter, baseSource, adapter))
+    ...request.where.map((filter) => resolveFilterExpression(filter, baseSource, adapter)),
   ].filter(Boolean);
   if (request.startTime !== undefined) baseEventFilters.push(`${baseTime} >= ${quoteString(request.startTime)}`);
   if (request.endTime !== undefined) baseEventFilters.push(`${baseTime} <= ${quoteString(request.endTime)}`);
@@ -2091,11 +2500,11 @@ function planConversionMetricFlowQuery(
     const latestKeyNames = baseWindowGroupingAliases.map((_name, index) => `__mf_base_window_key_${index}`);
     const groupingColumns = [
       ...baseWindowGroupingAliases.map((name) => `${sourceAlias}.${adapter.quote(name)}`),
-      ...(baseSelectedWindowIndex >= 0 ? [`${sourceAlias}.${adapter.quote(dimensionAliases[baseSelectedWindowIndex]!)}`] : [])
+      ...(baseSelectedWindowIndex >= 0 ? [`${sourceAlias}.${adapter.quote(dimensionAliases[baseSelectedWindowIndex]!)}`] : []),
     ];
     const latestSelect = [
       ...groupingColumns.map((column, index) => `${column} AS ${adapter.quote(latestKeyNames[index] ?? `__mf_base_selected_window_${index}`)}`),
-      `${baseNonAdditive.windowChoice.toUpperCase()}(${sourceAlias}.${adapter.quote("__mf_base_non_additive_time")}) AS ${adapter.quote("__mf_latest_time")}`
+      `${baseNonAdditive.windowChoice.toUpperCase()}(${sourceAlias}.${adapter.quote("__mf_base_non_additive_time")}) AS ${adapter.quote("__mf_latest_time")}`,
     ];
     let latestSql = `SELECT\n  ${latestSelect.join(",\n  ")}\nFROM ${adapter.quote("mf_base_events")} AS ${sourceAlias}`;
     if (groupingColumns.length > 0) latestSql += `\nGROUP BY ${groupingColumns.map((_column, index) => String(index + 1)).join(", ")}`;
@@ -2105,9 +2514,18 @@ function planConversionMetricFlowQuery(
       const right = `${latestAlias}.${adapter.quote(latestKeyNames[index] ?? `__mf_base_selected_window_${index}`)}`;
       predicates.push(`(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))`);
     }
-    const latestCte = `${adapter.quote("mf_base_opportunity_latest")} AS (\n${latestSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`;
+    const latestCte = `${adapter.quote("mf_base_opportunity_latest")} AS (\n${latestSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`;
     const filteredRowsSql = `SELECT ${sourceAlias}.*\nFROM ${adapter.quote("mf_base_events")} AS ${sourceAlias}\nINNER JOIN ${latestAlias} ON ${predicates.join(" AND ")}`;
-    baseSemiAdditiveCtes.push(latestCte, `${adapter.quote(baseOpportunityRowsName)} AS (\n${filteredRowsSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+    baseSemiAdditiveCtes.push(
+      latestCte,
+      `${adapter.quote(baseOpportunityRowsName)} AS (\n${filteredRowsSql
+        .split("\n")
+        .map((line) => `  ${line}`)
+        .join("\n")}\n)`,
+    );
   }
 
   const baseMetricAggregateRaw = aggregationExpression(
@@ -2116,37 +2534,41 @@ function planConversionMetricFlowQuery(
     undefined,
     baseInput.resolved.metric,
     adapter.type,
-    baseInput.resolved.percentile
+    baseInput.resolved.percentile,
   );
-  const baseMetricAggregate = baseInput.resolved.fillNullsWith === undefined
-    ? baseMetricAggregateRaw
-    : `COALESCE(${baseMetricAggregateRaw}, ${baseInput.resolved.fillNullsWith === null ? "NULL" : String(baseInput.resolved.fillNullsWith)})`;
-  const baseAggregateSelect = [
-    ...dimensionAliases.map((alias) => `${adapter.quote(alias)}`),
-    `${baseMetricAggregate} AS ${adapter.quote("__mf_base_metric")}`
-  ];
+  const baseMetricAggregate =
+    baseInput.resolved.fillNullsWith === undefined
+      ? baseMetricAggregateRaw
+      : `COALESCE(${baseMetricAggregateRaw}, ${baseInput.resolved.fillNullsWith === null ? "NULL" : String(baseInput.resolved.fillNullsWith)})`;
+  const baseAggregateSelect = [...dimensionAliases.map((alias) => `${adapter.quote(alias)}`), `${baseMetricAggregate} AS ${adapter.quote("__mf_base_metric")}`];
   let baseOpportunitiesSql = `SELECT\n  ${baseAggregateSelect.join(",\n  ")}\nFROM ${adapter.quote(baseOpportunityRowsName)}`;
   if (dimensionAliases.length > 0) {
     baseOpportunitiesSql += `\nGROUP BY ${dimensionAliases.map((_alias, index) => String(index + 1)).join(", ")}`;
   }
 
-  const conversionRelationTimeDimension = conversionInput.resolved.semanticModel.dimensions
-    .find((dimension) => text(dimension.name) === conversionTimeDimensionName);
+  const conversionRelationTimeDimension = conversionInput.resolved.semanticModel.dimensions.find(
+    (dimension) => text(dimension.name) === conversionTimeDimensionName,
+  );
   const conversionTimeExpressionName = text(conversionRelationTimeDimension?.expr) ?? conversionTimeDimensionName;
   const conversionTimeColumnName = /^[A-Za-z_][A-Za-z0-9_$]*$/.test(conversionTimeExpressionName) ? conversionTimeExpressionName : undefined;
   const conversionTimeRelation = conversionSource.relations.get(conversionInput.resolved.semanticModel.modelUniqueId);
   const conversionTimeType = conversionTimeColumnName
-    ? conversionTimeRelation?.node.columns.find((column) => column.name === conversionTimeColumnName)?.dataType
-      ?? conversionTimeRelation?.node.inferredColumns?.find((column) => column.name === conversionTimeColumnName)?.dataType
+    ? (conversionTimeRelation?.node.columns.find((column) => column.name === conversionTimeColumnName)?.dataType ??
+      conversionTimeRelation?.node.inferredColumns?.find((column) => column.name === conversionTimeColumnName)?.dataType)
     : undefined;
   const conversionNonAdditive = conversionInput.resolved.nonAdditiveDimension;
   const conversionNonAdditiveTime = conversionNonAdditive ? dimensionFor(conversionNonAdditive.name, conversionSource, adapter).expression : undefined;
   const conversionWindowGroupingAliases = conversionNonAdditive?.windowGroupings.map((_name, index) => `__mf_conversion_window_group_${index}`) ?? [];
-  const conversionWindowGroupingExpressions = conversionNonAdditive?.windowGroupings.map((name) => entityFor(`@entity:${name}`, conversionSource, adapter).expression) ?? [];
-  const conversionSelectedWindowDimension = conversionNonAdditive ? selectedDimensions.find((value) => {
-    const reference = splitDimensionReference(value);
-    return reference.name === conversionNonAdditive.name || reference.name === "metric_time" && conversionNonAdditive.name === conversionTimeDimensionName;
-  }) : undefined;
+  const conversionWindowGroupingExpressions =
+    conversionNonAdditive?.windowGroupings.map((name) => entityFor(`@entity:${name}`, conversionSource, adapter).expression) ?? [];
+  const conversionSelectedWindowDimension = conversionNonAdditive
+    ? selectedDimensions.find((value) => {
+        const reference = splitDimensionReference(value);
+        return (
+          reference.name === conversionNonAdditive.name || (reference.name === "metric_time" && conversionNonAdditive.name === conversionTimeDimensionName)
+        );
+      })
+    : undefined;
   const conversionSelectedWindowIndex = conversionSelectedWindowDimension ? selectedDimensions.indexOf(conversionSelectedWindowDimension) : -1;
   const conversionEventSelect = [
     `${conversionTime} AS ${adapter.quote("__mf_conversion_time")}`,
@@ -2155,7 +2577,7 @@ function planConversionMetricFlowQuery(
     `${conversionEntity} AS ${adapter.quote("__mf_entity")}`,
     ...conversionPropertyExpressions.map((property, index) => `${property} AS ${adapter.quote(`${constantPropertyAliases[index]!}_conversion`)}`),
     `${conversionRowValue} AS ${adapter.quote("__mf_conversion_value")}`,
-    `ROW_NUMBER() OVER () AS ${adapter.quote("__mf_conversion_id")}`
+    `ROW_NUMBER() OVER () AS ${adapter.quote("__mf_conversion_id")}`,
   ];
   const conversionEventFilters = [...conversionFilters, ...request.where]
     .map((filter) => resolveFilterExpression(filter, conversionSource, adapter))
@@ -2167,10 +2589,15 @@ function planConversionMetricFlowQuery(
   const conversionEventAlias = adapter.quote("mf_conversion_event");
   const conversionJoinConditions = [
     `${baseEventAlias}.${adapter.quote("__mf_entity")} = ${conversionEventAlias}.${adapter.quote("__mf_entity")}`,
-    `${baseEventAlias}.${adapter.quote("__mf_base_time")} <= ${conversionEventAlias}.${adapter.quote("__mf_conversion_time")}`
+    `${baseEventAlias}.${adapter.quote("__mf_base_time")} <= ${conversionEventAlias}.${adapter.quote("__mf_conversion_time")}`,
   ];
   if (expression.window) {
-    const windowStart = windowStartExpression(`${conversionEventAlias}.${adapter.quote("__mf_conversion_time")}`, expression.window, adapter.type, conversionTimeType);
+    const windowStart = windowStartExpression(
+      `${conversionEventAlias}.${adapter.quote("__mf_conversion_time")}`,
+      expression.window,
+      adapter.type,
+      conversionTimeType,
+    );
     conversionJoinConditions.push(`${baseEventAlias}.${adapter.quote("__mf_base_time")} > ${windowStart}`);
   }
   for (let index = 0; index < constantPropertyAliases.length; index += 1) {
@@ -2181,16 +2608,18 @@ function planConversionMetricFlowQuery(
 
   const matchedSelect = [
     ...dimensionAliases.map((alias) => `${baseEventAlias}.${adapter.quote(alias)} AS ${adapter.quote(alias)}`),
-    ...(conversionNonAdditive ? [`${conversionEventAlias}.${adapter.quote("__mf_conversion_non_additive_time")} AS ${adapter.quote("__mf_conversion_non_additive_time")}`] : []),
+    ...(conversionNonAdditive
+      ? [`${conversionEventAlias}.${adapter.quote("__mf_conversion_non_additive_time")} AS ${adapter.quote("__mf_conversion_non_additive_time")}`]
+      : []),
     ...conversionWindowGroupingAliases.map((alias) => `${conversionEventAlias}.${adapter.quote(alias)} AS ${adapter.quote(alias)}`),
     `${conversionEventAlias}.${adapter.quote("__mf_conversion_value")} AS ${adapter.quote("__mf_conversion_value")}`,
-    `ROW_NUMBER() OVER (PARTITION BY ${conversionEventAlias}.${adapter.quote("__mf_conversion_id")} ORDER BY ${baseEventAlias}.${adapter.quote("__mf_base_time")} DESC) AS ${adapter.quote("__mf_base_event_rank")}`
+    `ROW_NUMBER() OVER (PARTITION BY ${conversionEventAlias}.${adapter.quote("__mf_conversion_id")} ORDER BY ${baseEventAlias}.${adapter.quote("__mf_base_time")} DESC) AS ${adapter.quote("__mf_base_event_rank")}`,
   ];
   const attributedSelect = [
     ...dimensionAliases.map((alias) => adapter.quote(alias)),
     ...(conversionNonAdditive ? [adapter.quote("__mf_conversion_non_additive_time")] : []),
     ...conversionWindowGroupingAliases.map((alias) => adapter.quote(alias)),
-    adapter.quote("__mf_conversion_value")
+    adapter.quote("__mf_conversion_value"),
   ];
   const conversionAggregate = aggregationExpression(
     conversionInput.resolved.aggregation,
@@ -2198,11 +2627,11 @@ function planConversionMetricFlowQuery(
     undefined,
     conversionInput.resolved.metric,
     adapter.type,
-    conversionInput.resolved.percentile
+    conversionInput.resolved.percentile,
   );
   const conversionAggregateSelect = [
     ...dimensionAliases.map((alias) => adapter.quote(alias)),
-    `${conversionAggregate} AS ${adapter.quote("__mf_conversion_metric")}`
+    `${conversionAggregate} AS ${adapter.quote("__mf_conversion_metric")}`,
   ];
   const conversionSemiAdditiveCtes: string[] = [];
   let conversionAggregateSource = "mf_attributed_conversions";
@@ -2212,12 +2641,12 @@ function planConversionMetricFlowQuery(
     const selectedWindowAlias = conversionSelectedWindowIndex >= 0 ? dimensionAliases[conversionSelectedWindowIndex] : undefined;
     const groupingColumns = [
       ...conversionWindowGroupingAliases.map((alias) => `${candidateAlias}.${adapter.quote(alias)}`),
-      ...(selectedWindowAlias ? [`${candidateAlias}.${adapter.quote(selectedWindowAlias)}`] : [])
+      ...(selectedWindowAlias ? [`${candidateAlias}.${adapter.quote(selectedWindowAlias)}`] : []),
     ];
     const latestKeyNames = groupingColumns.map((_column, index) => `__mf_conversion_window_key_${index}`);
     const latestSelect = [
       ...groupingColumns.map((column, index) => `${column} AS ${adapter.quote(latestKeyNames[index]!)}`),
-      `${conversionNonAdditive.windowChoice.toUpperCase()}(${candidateAlias}.${adapter.quote("__mf_conversion_non_additive_time")}) AS ${adapter.quote("__mf_latest_time")}`
+      `${conversionNonAdditive.windowChoice.toUpperCase()}(${candidateAlias}.${adapter.quote("__mf_conversion_non_additive_time")}) AS ${adapter.quote("__mf_latest_time")}`,
     ];
     let latestSql = `SELECT\n  ${latestSelect.join(",\n  ")}\nFROM ${adapter.quote("mf_attributed_conversions")} AS ${candidateAlias}`;
     if (groupingColumns.length > 0) latestSql += `\nGROUP BY ${groupingColumns.map((_column, index) => String(index + 1)).join(", ")}`;
@@ -2227,20 +2656,38 @@ function planConversionMetricFlowQuery(
       const right = `${latestAlias}.${adapter.quote(latestKeyNames[index]!)}`;
       predicates.push(`(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))`);
     }
-    const latestCte = `${adapter.quote("mf_conversion_latest")} AS (\n${latestSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`;
+    const latestCte = `${adapter.quote("mf_conversion_latest")} AS (\n${latestSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`;
     const filteredSql = `SELECT ${candidateAlias}.*\nFROM ${adapter.quote("mf_attributed_conversions")} AS ${candidateAlias}\nINNER JOIN ${latestAlias} ON ${predicates.join(" AND ")}`;
     conversionAggregateSource = "mf_conversion_semi_additive";
-    conversionSemiAdditiveCtes.push(latestCte, `${adapter.quote(conversionAggregateSource)} AS (\n${filteredSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+    conversionSemiAdditiveCtes.push(
+      latestCte,
+      `${adapter.quote(conversionAggregateSource)} AS (\n${filteredSql
+        .split("\n")
+        .map((line) => `  ${line}`)
+        .join("\n")}\n)`,
+    );
   }
   const ctes = [
-    `${adapter.quote("mf_base_events")} AS (\n${baseEventsSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`,
+    `${adapter.quote("mf_base_events")} AS (\n${baseEventsSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
     ...baseSemiAdditiveCtes,
-    `${adapter.quote("mf_base_opportunities")} AS (\n${baseOpportunitiesSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`,
-    `${adapter.quote("mf_conversion_events")} AS (\n${conversionEventsSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`,
+    `${adapter.quote("mf_base_opportunities")} AS (\n${baseOpportunitiesSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
+    `${adapter.quote("mf_conversion_events")} AS (\n${conversionEventsSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
     `${adapter.quote("mf_conversion_matches")} AS (\n  SELECT\n    ${matchedSelect.join(",\n    ")}\n  FROM ${adapter.quote("mf_base_events")} AS ${baseEventAlias}\n  INNER JOIN ${adapter.quote("mf_conversion_events")} AS ${conversionEventAlias} ON ${conversionJoinConditions.join(" AND ")}\n)`,
     `${adapter.quote("mf_attributed_conversions")} AS (\n  SELECT\n    ${attributedSelect.join(",\n    ")}\n  FROM ${adapter.quote("mf_conversion_matches")}\n  WHERE ${adapter.quote("__mf_base_event_rank")} = 1\n)`,
     ...conversionSemiAdditiveCtes,
-    `${adapter.quote("mf_conversion_aggregates")} AS (\n  SELECT\n    ${conversionAggregateSelect.join(",\n    ")}\n  FROM ${adapter.quote(conversionAggregateSource)} AS ${adapter.quote("mf_attributed_conversion")}${dimensionAliases.length > 0 ? `\n  GROUP BY ${dimensionAliases.map((_alias, index) => String(index + 1)).join(", ")}` : ""}\n)`
+    `${adapter.quote("mf_conversion_aggregates")} AS (\n  SELECT\n    ${conversionAggregateSelect.join(",\n    ")}\n  FROM ${adapter.quote(conversionAggregateSource)} AS ${adapter.quote("mf_attributed_conversion")}${dimensionAliases.length > 0 ? `\n  GROUP BY ${dimensionAliases.map((_alias, index) => String(index + 1)).join(", ")}` : ""}\n)`,
   ];
 
   const baseAlias = adapter.quote("mf_base_opportunity");
@@ -2253,24 +2700,19 @@ function planConversionMetricFlowQuery(
   });
   const conversionMetricValue = `${conversionAlias}.${adapter.quote("__mf_conversion_metric")}`;
   const inputFill = conversionInput.resolved.fillNullsWith;
-  const filledConversionValue = inputFill === undefined
-    ? conversionMetricValue
-    : `COALESCE(${conversionMetricValue}, ${inputFill === null ? "NULL" : String(inputFill)})`;
+  const filledConversionValue =
+    inputFill === undefined ? conversionMetricValue : `COALESCE(${conversionMetricValue}, ${inputFill === null ? "NULL" : String(inputFill)})`;
   const baseMetricValue = `${baseAlias}.${adapter.quote("__mf_base_metric")}`;
   const metricFill = expression.metric.definition.fill_nulls_with ?? mapping(expression.metric.definition.type_params).fill_nulls_with;
-  let metricValue = expression.calculation === "conversions"
-    ? filledConversionValue
-    : `(1.0 * (${filledConversionValue})) / NULLIF(${baseMetricValue}, 0)`;
+  let metricValue = expression.calculation === "conversions" ? filledConversionValue : `(1.0 * (${filledConversionValue})) / NULLIF(${baseMetricValue}, 0)`;
   if (typeof metricFill === "number" || metricFill === null) {
     metricValue = `COALESCE(${metricValue}, ${metricFill === null ? "NULL" : String(metricFill)})`;
   }
-  const finalSelect = [
-    ...finalDimensions,
-    `${metricValue} AS ${adapter.quote(selectedMetricName)}`
-  ];
-  const from = dimensionAliases.length === 0
-    ? `${adapter.quote("mf_base_opportunities")} AS ${baseAlias}\nCROSS JOIN ${adapter.quote("mf_conversion_aggregates")} AS ${conversionAlias}`
-    : `${adapter.quote("mf_base_opportunities")} AS ${baseAlias}\nLEFT JOIN ${adapter.quote("mf_conversion_aggregates")} AS ${conversionAlias} ON ${joinConditions.join(" AND ")}`;
+  const finalSelect = [...finalDimensions, `${metricValue} AS ${adapter.quote(selectedMetricName)}`];
+  const from =
+    dimensionAliases.length === 0
+      ? `${adapter.quote("mf_base_opportunities")} AS ${baseAlias}\nCROSS JOIN ${adapter.quote("mf_conversion_aggregates")} AS ${conversionAlias}`
+      : `${adapter.quote("mf_base_opportunities")} AS ${baseAlias}\nLEFT JOIN ${adapter.quote("mf_conversion_aggregates")} AS ${conversionAlias} ON ${joinConditions.join(" AND ")}`;
   let sql = `WITH\n${ctes.join(",\n")}\nSELECT\n  ${finalSelect.join(",\n  ")}\nFROM ${from}`;
   const orderBy = resolveOrderBy(request.orderBy, selectedDimensions, [selectedMetricName], adapter);
   if (orderBy.length > 0) sql += `\nORDER BY ${orderBy.join(", ")}`;
@@ -2288,8 +2730,8 @@ function planConversionMetricFlowQuery(
       metric: input.metric.name,
       semanticModel: input.semanticModel.name,
       model: input.semanticModel.modelUniqueId,
-      measure: input.measureName
-    }))
+      measure: input.measureName,
+    })),
   };
 }
 
@@ -2299,7 +2741,7 @@ function planMetricExpressionWithConversions(
   selectedMetricName: string,
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   const childRequest = requestWithoutMetricFlowOrdering(request);
   if (expression.kind === "conversion") {
@@ -2309,35 +2751,51 @@ function planMetricExpressionWithConversions(
     return planMetricFlowExpressions(childRequest, [expression], [selectedMetricName], discovered, adapter);
   }
   if (expression.kind === "cumulative") {
-    throw new DbtError(`Conversion metrics cannot be nested inside cumulative metric ${expression.metric.name}`, { code: "UNSUPPORTED_CONVERSION_QUERY_SHAPE", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Conversion metrics cannot be nested inside cumulative metric ${expression.metric.name}`, {
+      code: "UNSUPPORTED_CONVERSION_QUERY_SHAPE",
+      filePath: expression.metric.originalFilePath,
+    });
   }
 
   if (expression.kind === "ratio") {
-    const plans = [expression.numerator, expression.denominator].map((input, index) => containsConversion(input)
-      ? planMetricExpressionWithConversions(childRequest, input, `__mf_ratio_${index}`, selectedDimensions, discovered, adapter)
-      : planMetricFlowExpressions(childRequest, [input], [`__mf_ratio_${index}`], discovered, adapter));
+    const plans = [expression.numerator, expression.denominator].map((input, index) =>
+      containsConversion(input)
+        ? planMetricExpressionWithConversions(childRequest, input, `__mf_ratio_${index}`, selectedDimensions, discovered, adapter)
+        : planMetricFlowExpressions(childRequest, [input], [`__mf_ratio_${index}`], discovered, adapter),
+    );
     return combineMetricFlowPlans(
       request,
       plans,
       selectedDimensions,
       selectedMetricName,
       (valueAt) => `(1.0 * (${valueAt(0)})) / NULLIF((${valueAt(1)}), 0)`,
-      adapter
+      adapter,
     );
   }
 
   const plans = expression.inputs.map((input) => {
     if (containsConversion(input.expression)) {
       if (input.offsetWindow || input.offsetToGrain || containsMetricOffset(input.expression)) {
-        throw new DbtError(`Conversion metric ${input.name} cannot use a time offset`, { code: "UNSUPPORTED_CONVERSION_OFFSET", filePath: expression.metric.originalFilePath });
+        throw new DbtError(`Conversion metric ${input.name} cannot use a time offset`, {
+          code: "UNSUPPORTED_CONVERSION_OFFSET",
+          filePath: expression.metric.originalFilePath,
+        });
       }
       return planMetricExpressionWithConversions(childRequest, input.expression, input.alias, selectedDimensions, discovered, adapter);
     }
     return input.offsetWindow || input.offsetToGrain || containsMetricOffset(input.expression)
-      ? planMetricExpressionWithOffsets(childRequest, input.expression, input.alias, [
-        ...(input.offsetWindow ? [{ kind: "window" as const, ...input.offsetWindow }] : []),
-        ...(input.offsetToGrain ? [{ kind: "grain" as const, grain: input.offsetToGrain }] : [])
-      ], selectedDimensions, discovered, adapter)
+      ? planMetricExpressionWithOffsets(
+          childRequest,
+          input.expression,
+          input.alias,
+          [
+            ...(input.offsetWindow ? [{ kind: "window" as const, ...input.offsetWindow }] : []),
+            ...(input.offsetToGrain ? [{ kind: "grain" as const, grain: input.offsetToGrain }] : []),
+          ],
+          selectedDimensions,
+          discovered,
+          adapter,
+        )
       : planMetricFlowExpressions(childRequest, [input.expression], [input.alias], discovered, adapter);
   });
   return combineMetricFlowPlans(
@@ -2345,12 +2803,16 @@ function planMetricExpressionWithConversions(
     plans,
     selectedDimensions,
     selectedMetricName,
-    (valueAt) => derivedMetricExpression(expression.expression, expression.inputs.map((input, index) => ({
-      name: input.name,
-      alias: input.alias,
-      value: valueAt(index)
-    }))),
-    adapter
+    (valueAt) =>
+      derivedMetricExpression(
+        expression.expression,
+        expression.inputs.map((input, index) => ({
+          name: input.name,
+          alias: input.alias,
+          value: valueAt(index),
+        })),
+      ),
+    adapter,
   );
 }
 
@@ -2360,15 +2822,22 @@ function planCumulativeMetricFlowQuery(
   selectedMetricName: string,
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   if (expression.input.kind !== "simple") {
-    throw new DbtError(`Cumulative metric ${expression.metric.name} currently requires a simple input metric`, { code: "UNSUPPORTED_CUMULATIVE_INPUT", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Cumulative metric ${expression.metric.name} currently requires a simple input metric`, {
+      code: "UNSUPPORTED_CUMULATIVE_INPUT",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   const input = expression.input;
   const inputMetric = input.resolved;
   const timeDimensionName = inputMetric.aggTimeDimension;
-  if (!timeDimensionName) throw new DbtError(`Cumulative metric ${expression.metric.name} requires an aggregation-time dimension`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED", filePath: expression.metric.originalFilePath });
+  if (!timeDimensionName)
+    throw new DbtError(`Cumulative metric ${expression.metric.name} requires an aggregation-time dimension`, {
+      code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
 
   const splitFilters = splitCumulativeTimeFilters(request.where);
   const metricTimeDimensions = selectedDimensions.filter((value) => splitDimensionReference(value).name === "metric_time");
@@ -2380,10 +2849,13 @@ function planCumulativeMetricFlowQuery(
     ...semanticReferencesInFilters(splitFilters.outputTime).flatMap((value) => {
       const reference = splitDimensionReference(value);
       return reference.name.toLowerCase() === "metric_time" && reference.grain ? [reference.grain] : [];
-    })
+    }),
   ];
   if ((expression.window || expression.grainToDate) && metricTimeDimensions.length === 0) {
-    throw new DbtError(`Cumulative metric ${expression.metric.name} with a window or grain_to_date requires metric_time in the group-by`, { code: "CUMULATIVE_METRIC_TIME_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Cumulative metric ${expression.metric.name} with a window or grain_to_date requires metric_time in the group-by`, {
+      code: "CUMULATIVE_METRIC_TIME_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
 
   const timeSpines = discovered.nodes.flatMap((node) => {
@@ -2393,22 +2865,27 @@ function planCumulativeMetricFlowQuery(
     const rank = grain ? timeGrainRank(grain) : undefined;
     return rank === undefined ? [] : [{ node, columnName: node.timeSpine.standardGranularityColumn, grain: grain!, rank }];
   });
-  if (timeSpines.length === 0) throw new DbtError("Cumulative metrics require an enabled time spine with a supported standard granularity", { code: "TIME_SPINE_REQUIRED", filePath: expression.metric.originalFilePath });
+  if (timeSpines.length === 0)
+    throw new DbtError("Cumulative metrics require an enabled time spine with a supported standard granularity", {
+      code: "TIME_SPINE_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   const inputTimeDimension = inputMetric.semanticModel.dimensions.find((dimension) => text(dimension.name) === timeDimensionName);
   const inputColumnName = text(inputTimeDimension?.expr) ?? timeDimensionName;
   const inputColumnGrain = input.resolved.semanticModel.modelUniqueId
     ? [...discovered.nodes, ...discovered.disabledNodes]
-      .find((node) => node.uniqueId === input.resolved.semanticModel.modelUniqueId)?.columns
-      .find((column) => column.name === inputColumnName)?.granularity
+        .find((node) => node.uniqueId === input.resolved.semanticModel.modelUniqueId)
+        ?.columns.find((column) => column.name === inputColumnName)?.granularity
     : undefined;
   const inputGrain = text(inputTimeDimension?.time_granularity) ?? inputColumnGrain;
-  const desiredGrains = [...requestedTimeGrains, ...(inputGrain ? [inputGrain] : [])]
-    .map(timeGrainRank)
-    .filter((rank): rank is number => rank !== undefined);
+  const desiredGrains = [...requestedTimeGrains, ...(inputGrain ? [inputGrain] : [])].map(timeGrainRank).filter((rank): rank is number => rank !== undefined);
   const maximumRank = desiredGrains.length > 0 ? Math.min(...desiredGrains) : Math.min(...timeSpines.map((spine) => spine.rank));
   const compatibleSpines = timeSpines.filter((spine) => spine.rank <= maximumRank);
   if (compatibleSpines.length === 0) {
-    throw new DbtError(`No configured time spine is fine enough for cumulative metric ${expression.metric.name}`, { code: "TIME_SPINE_GRAIN_UNAVAILABLE", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`No configured time spine is fine enough for cumulative metric ${expression.metric.name}`, {
+      code: "TIME_SPINE_GRAIN_UNAVAILABLE",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   const timeSpine = compatibleSpines.sort((left, right) => left.rank - right.rank)[0]!;
   const timeSpineRelation = adapter.renderRelation({ database: timeSpine.node.database, schema: timeSpine.node.schema, identifier: timeSpine.node.alias });
@@ -2419,25 +2896,25 @@ function planCumulativeMetricFlowQuery(
   const requiredDimensions = [
     ...nonTimeNames,
     timeDimensionName,
-    ...(inputMetric.nonAdditiveDimension ? [inputMetric.nonAdditiveDimension.name, ...inputMetric.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)] : []),
-    ...semanticReferencesInFilters([...splitFilters.input, ...collectMetricFilters(input)])
+    ...(inputMetric.nonAdditiveDimension
+      ? [inputMetric.nonAdditiveDimension.name, ...inputMetric.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)]
+      : []),
+    ...semanticReferencesInFilters([...splitFilters.input, ...collectMetricFilters(input)]),
   ];
   const source = sourceFor([inputMetric], discovered, adapter, requiredDimensions);
   const inputTimeDimensionResolved = dimensionFor(timeDimensionName, source, adapter);
   const inputRelation = source.relations.get(inputTimeDimensionResolved.semanticModel.modelUniqueId);
   const inputTimeColumnName = text(inputTimeDimension?.expr) ?? timeDimensionName;
-  const inputTimeType = inputRelation?.node.columns.find((column) => column.name === inputTimeColumnName)?.dataType
-    ?? inputRelation?.node.inferredColumns?.find((column) => column.name === inputTimeColumnName)?.dataType;
+  const inputTimeType =
+    inputRelation?.node.columns.find((column) => column.name === inputTimeColumnName)?.dataType ??
+    inputRelation?.node.inferredColumns?.find((column) => column.name === inputTimeColumnName)?.dataType;
   const inputTimeAtSpineGrain = timeExpression(inputTimeDimensionResolved.expression, timeSpine.grain, adapter.type, inputTimeType);
   const nonTimeDimensions = nonTimeNames.map((name) => dimensionFor(name, source, adapter));
   const dimensionAliases = nonTimeNames.map((_name, index) => `__mf_dim_${index}`);
   const inputValue = qualifyExpression(inputMetric.expression, source, adapter, inputMetric.semanticModel);
   const inputRowValue = inputMetric.expression === "*" ? "1" : inputValue;
-  const inputFilters = [inputMetric.measureFilter, inputMetric.metricFilter, ...input.filters]
-    .filter((filter): filter is string => filter !== undefined);
-  const filters = [...inputFilters, ...splitFilters.input]
-    .map((filter) => resolveFilterExpression(filter, source, adapter))
-    .filter(Boolean);
+  const inputFilters = [inputMetric.measureFilter, inputMetric.metricFilter, ...input.filters].filter((filter): filter is string => filter !== undefined);
+  const filters = [...inputFilters, ...splitFilters.input].map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
   const spineFilters = splitFilters.outputTime.map((filter) => resolveCumulativeTimeFilter(filter, spineTime, spineColumnType, source, adapter));
   if (request.startTime !== undefined) spineFilters.push(`${spineTime} >= ${quoteString(request.startTime)}`);
   if (request.endTime !== undefined) spineFilters.push(`${spineTime} <= ${quoteString(request.endTime)}`);
@@ -2445,7 +2922,7 @@ function planCumulativeMetricFlowQuery(
   const inputSelect = [
     ...nonTimeDimensions.map((dimension, index) => `${dimension.expression} AS ${adapter.quote(dimensionAliases[index]!)}`),
     `${inputTimeAtSpineGrain} AS ${adapter.quote("__mf_time")}`,
-    `${inputRowValue} AS ${adapter.quote("__mf_value")}`
+    `${inputRowValue} AS ${adapter.quote("__mf_value")}`,
   ];
   let inputRowsSql = `SELECT\n  ${inputSelect.join(",\n  ")}\nFROM ${source.relation} AS ${adapter.quote(source.alias)}${source.joins}`;
   const nonAdditive = inputMetric.nonAdditiveDimension;
@@ -2453,14 +2930,15 @@ function planCumulativeMetricFlowQuery(
     const nonAdditiveTime = dimensionFor(nonAdditive.name, source, adapter).expression;
     const selectedWindowDimension = selectedDimensions.find((value) => {
       const reference = splitDimensionReference(value);
-      return reference.name === nonAdditive.name || reference.name === "metric_time" && nonAdditive.name === timeDimensionName;
+      return reference.name === nonAdditive.name || (reference.name === "metric_time" && nonAdditive.name === timeDimensionName);
     });
     const groupingExpressions: string[] = nonAdditive.windowGroupings.map((name) => entityFor(`@entity:${name}`, source, adapter).expression);
     if (selectedWindowDimension) {
       const reference = splitDimensionReference(selectedWindowDimension);
-      const inputWindowDimension = reference.name === "metric_time"
-        ? timeExpression(inputTimeDimensionResolved.expression, reference.grain ?? timeSpine.grain, adapter.type, inputTimeType)
-        : dimensionFor(selectedWindowDimension, source, adapter).expression;
+      const inputWindowDimension =
+        reference.name === "metric_time"
+          ? timeExpression(inputTimeDimensionResolved.expression, reference.grain ?? timeSpine.grain, adapter.type, inputTimeType)
+          : dimensionFor(selectedWindowDimension, source, adapter).expression;
       groupingExpressions.push(inputWindowDimension);
     }
     const latestAlias = adapter.quote("mf_cumulative_non_additive_latest");
@@ -2468,7 +2946,7 @@ function planCumulativeMetricFlowQuery(
     const latestKeyNames = groupingExpressions.map((_entry, index) => `__mf_window_key_${index}`);
     const latestSelect = [
       ...groupingExpressions.map((entry, index) => `${entry} AS ${adapter.quote(latestKeyNames[index]!)}`),
-      `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime}) AS ${adapter.quote(latestTimeName)}`
+      `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime}) AS ${adapter.quote(latestTimeName)}`,
     ];
     let latestSql = `SELECT\n  ${latestSelect.join(",\n  ")}\nFROM ${source.relation} AS ${adapter.quote(source.alias)}${source.joins}`;
     if (filters.length > 0) latestSql += `\nWHERE ${filters.map((filter) => `(${filter})`).join(" AND ")}`;
@@ -2479,7 +2957,10 @@ function planCumulativeMetricFlowQuery(
       const right = `${latestAlias}.${adapter.quote(latestKeyNames[index]!)}`;
       predicates.push(`(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))`);
     }
-    inputRowsSql += `\nINNER JOIN (\n${latestSql.split("\n").map((line) => `  ${line}`).join("\n")}\n) AS ${latestAlias} ON ${predicates.join(" AND ")}`;
+    inputRowsSql += `\nINNER JOIN (\n${latestSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n) AS ${latestAlias} ON ${predicates.join(" AND ")}`;
   }
   if (filters.length > 0) inputRowsSql += `\nWHERE ${filters.map((filter) => `(${filter})`).join(" AND ")}`;
 
@@ -2488,10 +2969,20 @@ function planCumulativeMetricFlowQuery(
   if (spineFilters.length > 0) {
     const filteredTimeSpineName = "mf_filtered_time_spine";
     const filteredTimeSpineSql = `SELECT ${spineTime} AS ${adapter.quote(timeSpine.columnName)}\nFROM ${timeSpineRelation} AS ${spineAlias}\nWHERE ${spineFilters.map((filter) => `(${filter})`).join(" AND ")}`;
-    ctes.push(`${adapter.quote(filteredTimeSpineName)} AS (\n${filteredTimeSpineSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+    ctes.push(
+      `${adapter.quote(filteredTimeSpineName)} AS (\n${filteredTimeSpineSql
+        .split("\n")
+        .map((line) => `  ${line}`)
+        .join("\n")}\n)`,
+    );
     timeSpineInput = `${adapter.quote(filteredTimeSpineName)} AS ${spineAlias}`;
   }
-  ctes.push(`${adapter.quote("mf_input_rows")} AS (\n${inputRowsSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+  ctes.push(
+    `${adapter.quote("mf_input_rows")} AS (\n${inputRowsSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
+  );
   if (expression.joinToTimeSpine && dimensionAliases.length > 0) {
     const dimensionColumns = dimensionAliases.map((alias) => adapter.quote(alias)).join(", ");
     ctes.push(`${adapter.quote("mf_dimension_values")} AS (\n  SELECT DISTINCT ${dimensionColumns}\n  FROM ${adapter.quote("mf_input_rows")}\n)`);
@@ -2518,9 +3009,16 @@ function planCumulativeMetricFlowQuery(
   }
   const cumulativeSelect = [
     `${spineTime} AS ${adapter.quote("__mf_time")}`,
-    ...selectedDimensionsForInput.map((dimension, index) => `${dimension} AS ${adapter.quote(dimensionAliases[index]!)}`)
+    ...selectedDimensionsForInput.map((dimension, index) => `${dimension} AS ${adapter.quote(dimensionAliases[index]!)}`),
   ];
-  let aggregate = aggregationExpression(inputMetric.aggregation, `${adapter.quote("mf_input")}.${adapter.quote("__mf_value")}`, undefined, inputMetric.metric, adapter.type, inputMetric.percentile);
+  let aggregate = aggregationExpression(
+    inputMetric.aggregation,
+    `${adapter.quote("mf_input")}.${adapter.quote("__mf_value")}`,
+    undefined,
+    inputMetric.metric,
+    adapter.type,
+    inputMetric.percentile,
+  );
   if (inputMetric.fillNullsWith !== undefined) {
     aggregate = `COALESCE(${aggregate}, ${inputMetric.fillNullsWith === null ? "NULL" : String(inputMetric.fillNullsWith)})`;
   }
@@ -2530,8 +3028,16 @@ function planCumulativeMetricFlowQuery(
   if (expression.joinToTimeSpine && dimensionAliases.length > 0) from += `\nCROSS JOIN ${adapter.quote("mf_dimension_values")}`;
   from += `\n${expression.joinToTimeSpine ? "LEFT JOIN" : "INNER JOIN"} ${adapter.quote("mf_input_rows")} AS ${adapter.quote("mf_input")} ON ${timeConditions.join(" AND ")}`;
   let cumulativeSql = `SELECT\n  ${cumulativeSelect.join(",\n  ")}\nFROM ${from}`;
-  cumulativeSql += `\nGROUP BY ${cumulativeSelect.slice(0, -1).map((_entry, index) => String(index + 1)).join(", ")}`;
-  ctes.push(`${adapter.quote("mf_cumulative_base")} AS (\n${cumulativeSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+  cumulativeSql += `\nGROUP BY ${cumulativeSelect
+    .slice(0, -1)
+    .map((_entry, index) => String(index + 1))
+    .join(", ")}`;
+  ctes.push(
+    `${adapter.quote("mf_cumulative_base")} AS (\n${cumulativeSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
+  );
 
   const baseAlias = adapter.quote("mf_cumulative");
   const baseTime = `${baseAlias}.${adapter.quote("__mf_time")}`;
@@ -2546,7 +3052,7 @@ function planCumulativeMetricFlowQuery(
       return {
         name,
         expression: timeExpression(baseTime, grain, adapter.type, spineColumnType),
-        timeGrain: grain
+        timeGrain: grain,
       };
     }
     const index = nonTimeNames.indexOf(name);
@@ -2584,12 +3090,14 @@ function planCumulativeMetricFlowQuery(
     metrics: [selectedMetricName],
     groupBy: selectedDimensions,
     sourceRelation: `${source.relation}, ${timeSpineRelation}`,
-    dataflow: [{
-      metric: inputMetric.metric.name,
-      semanticModel: inputMetric.semanticModel.name,
-      model: inputMetric.semanticModel.modelUniqueId,
-      measure: inputMetric.measureName
-    }]
+    dataflow: [
+      {
+        metric: inputMetric.metric.name,
+        semanticModel: inputMetric.semanticModel.name,
+        model: inputMetric.semanticModel.modelUniqueId,
+        measure: inputMetric.measureName,
+      },
+    ],
   };
 }
 
@@ -2599,21 +3107,29 @@ function planCumulativeScalarMetricFlowQuery(
   selectedMetricName: string,
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   if (expression.window || expression.grainToDate) {
-    throw new DbtError(`Cumulative metric ${expression.metric.name} with a window or grain_to_date requires metric_time in the group-by`, { code: "CUMULATIVE_METRIC_TIME_REQUIRED", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Cumulative metric ${expression.metric.name} with a window or grain_to_date requires metric_time in the group-by`, {
+      code: "CUMULATIVE_METRIC_TIME_REQUIRED",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   if (expression.input.kind !== "simple") {
-    throw new DbtError(`Cumulative metric ${expression.metric.name} currently requires a simple input metric`, { code: "UNSUPPORTED_CUMULATIVE_INPUT", filePath: expression.metric.originalFilePath });
+    throw new DbtError(`Cumulative metric ${expression.metric.name} currently requires a simple input metric`, {
+      code: "UNSUPPORTED_CUMULATIVE_INPUT",
+      filePath: expression.metric.originalFilePath,
+    });
   }
   const input = expression.input;
   const metricFilters = collectMetricFilters(input);
   const requiredDimensions = [
     ...selectedDimensions,
     ...(request.startTime !== undefined || request.endTime !== undefined ? [input.resolved.aggTimeDimension ?? "metric_time"] : []),
-    ...(input.resolved.nonAdditiveDimension ? [input.resolved.nonAdditiveDimension.name, ...input.resolved.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)] : []),
-    ...semanticReferencesInFilters([...request.where, ...metricFilters])
+    ...(input.resolved.nonAdditiveDimension
+      ? [input.resolved.nonAdditiveDimension.name, ...input.resolved.nonAdditiveDimension.windowGroupings.map((name) => `@entity:${name}`)]
+      : []),
+    ...semanticReferencesInFilters([...request.where, ...metricFilters]),
   ];
   const source = sourceFor([input.resolved], discovered, adapter, requiredDimensions);
   const dimensions = selectedDimensions.map((value) => dimensionFor(value, source, adapter));
@@ -2622,7 +3138,11 @@ function planCumulativeScalarMetricFlowQuery(
   const filters = request.where.map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
   if (request.startTime !== undefined || request.endTime !== undefined) {
     const timeName = input.resolved.aggTimeDimension;
-    if (!timeName) throw new DbtError(`Cumulative metric ${expression.metric.name} requires an aggregation-time dimension`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED", filePath: expression.metric.originalFilePath });
+    if (!timeName)
+      throw new DbtError(`Cumulative metric ${expression.metric.name} requires an aggregation-time dimension`, {
+        code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+        filePath: expression.metric.originalFilePath,
+      });
     const timeDimension = dimensionFor(timeName, source, adapter).expression;
     if (request.startTime !== undefined) filters.push(`${timeDimension} >= ${quoteString(request.startTime)}`);
     if (request.endTime !== undefined) filters.push(`${timeDimension} <= ${quoteString(request.endTime)}`);
@@ -2633,7 +3153,7 @@ function planCumulativeScalarMetricFlowQuery(
     const nonAdditiveTime = dimensionFor(nonAdditive.name, source, adapter).expression;
     const selectedWindowDimension = selectedDimensions.find((value) => {
       const reference = splitDimensionReference(value);
-      return reference.name === nonAdditive.name || reference.name === "metric_time" && nonAdditive.name === input.resolved.aggTimeDimension;
+      return reference.name === nonAdditive.name || (reference.name === "metric_time" && nonAdditive.name === input.resolved.aggTimeDimension);
     });
     const groupingExpressions: string[] = nonAdditive.windowGroupings.map((name) => entityFor(`@entity:${name}`, source, adapter).expression);
     if (selectedWindowDimension) groupingExpressions.push(dimensionFor(selectedWindowDimension, source, adapter).expression);
@@ -2642,11 +3162,9 @@ function planCumulativeScalarMetricFlowQuery(
     const latestKeyNames = groupingExpressions.map((_entry, index) => `__mf_window_key_${index}`);
     const latestSelect = [
       ...groupingExpressions.map((entry, index) => `${entry} AS ${adapter.quote(latestKeyNames[index]!)}`),
-      `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime}) AS ${adapter.quote(latestTimeName)}`
+      `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime}) AS ${adapter.quote(latestTimeName)}`,
     ];
-    const latestFilters = [...filters, ...input.filters]
-      .map((filter) => resolveFilterExpression(filter, source, adapter))
-      .filter(Boolean);
+    const latestFilters = [...filters, ...input.filters].map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
     let latestSql = `SELECT\n  ${latestSelect.join(",\n  ")}\nFROM ${source.relation} AS ${adapter.quote(source.alias)}${source.joins}`;
     if (latestFilters.length > 0) latestSql += `\nWHERE ${latestFilters.map((filter) => `(${filter})`).join(" AND ")}`;
     if (groupingExpressions.length > 0) latestSql += `\nGROUP BY ${groupingExpressions.map((_entry, index) => String(index + 1)).join(", ")}`;
@@ -2656,7 +3174,10 @@ function planCumulativeScalarMetricFlowQuery(
       const right = `${latestAlias}.${adapter.quote(latestKeyNames[index]!)}`;
       predicates.push(`(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))`);
     }
-    sql += `\nINNER JOIN (\n${latestSql.split("\n").map((line) => `  ${line}`).join("\n")}\n) AS ${latestAlias} ON ${predicates.join(" AND ")}`;
+    sql += `\nINNER JOIN (\n${latestSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n) AS ${latestAlias} ON ${predicates.join(" AND ")}`;
   }
   if (filters.length > 0) sql += `\nWHERE ${filters.map((filter) => `(${filter})`).join(" AND ")}`;
   if (dimensions.length > 0) sql += `\nGROUP BY ${dimensions.map((_dimension, index) => String(index + 1)).join(", ")}`;
@@ -2671,12 +3192,14 @@ function planCumulativeScalarMetricFlowQuery(
     metrics: [selectedMetricName],
     groupBy: selectedDimensions,
     sourceRelation: source.relation,
-    dataflow: [{
-      metric: input.resolved.metric.name,
-      semanticModel: input.resolved.semanticModel.name,
-      model: input.resolved.semanticModel.modelUniqueId,
-      measure: input.resolved.measureName
-    }]
+    dataflow: [
+      {
+        metric: input.resolved.metric.name,
+        semanticModel: input.resolved.semanticModel.name,
+        model: input.resolved.semanticModel.modelUniqueId,
+        measure: input.resolved.measureName,
+      },
+    ],
   };
 }
 
@@ -2686,16 +3209,28 @@ function planCombinedMetricFlowQuery(
   selectedDimensions: string[],
   selectedMetricNames: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   const { limit: _limit, ...queryWithoutLimit } = request;
-  const plans = metricNames.map((metric) => planMetricFlowQuery({
-    ...queryWithoutLimit,
-    metrics: [metric],
-    orderBy: []
-  }, discovered, adapter));
+  const plans = metricNames.map((metric) =>
+    planMetricFlowQuery(
+      {
+        ...queryWithoutLimit,
+        metrics: [metric],
+        orderBy: [],
+      },
+      discovered,
+      adapter,
+    ),
+  );
   const aliases = plans.map((_plan, index) => `mf_values_${index}`);
-  const ctes = plans.map((plan, index) => `${adapter.quote(`mf_metric_${index}`)} AS (\n${plan.sql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+  const ctes = plans.map(
+    (plan, index) =>
+      `${adapter.quote(`mf_metric_${index}`)} AS (\n${plan.sql
+        .split("\n")
+        .map((line) => `  ${line}`)
+        .join("\n")}\n)`,
+  );
   let from = `${adapter.quote("mf_metric_0")} AS ${adapter.quote(aliases[0]!)}`;
   const joinedAliases = [aliases[0]!];
   for (let index = 1; index < plans.length; index += 1) {
@@ -2735,7 +3270,7 @@ function planCombinedMetricFlowQuery(
     metrics: selectedMetricNames,
     groupBy: selectedDimensions,
     sourceRelation: [...new Set(plans.map((plan) => plan.sourceRelation))].join(", "),
-    dataflow: plans.flatMap((plan) => plan.dataflow)
+    dataflow: plans.flatMap((plan) => plan.dataflow),
   };
 }
 
@@ -2745,7 +3280,7 @@ function planMetricExpressionWithTimeSpine(
   selectedMetricName: string,
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   const childRequest = requestWithoutMetricFlowOrdering(request);
   if (expression.kind === "simple") {
@@ -2756,23 +3291,25 @@ function planMetricExpressionWithTimeSpine(
   }
   if (expression.kind === "ratio") {
     const inputs = [expression.numerator, expression.denominator];
-    const plans = inputs.map((input, index) => containsSimpleMetricTimeSpineJoin(input)
-      ? planMetricExpressionWithTimeSpine(childRequest, input, `__mf_ratio_${index}`, selectedDimensions, discovered, adapter)
-      : planMetricFlowExpressions(childRequest, [input], [`__mf_ratio_${index}`], discovered, adapter));
+    const plans = inputs.map((input, index) =>
+      containsSimpleMetricTimeSpineJoin(input)
+        ? planMetricExpressionWithTimeSpine(childRequest, input, `__mf_ratio_${index}`, selectedDimensions, discovered, adapter)
+        : planMetricFlowExpressions(childRequest, [input], [`__mf_ratio_${index}`], discovered, adapter),
+    );
     return combineMetricFlowPlans(
       request,
       plans,
       selectedDimensions,
       selectedMetricName,
       (valueAt) => `(1.0 * (${valueAt(0)})) / NULLIF((${valueAt(1)}), 0)`,
-      adapter
+      adapter,
     );
   }
   if (expression.kind === "derived") {
     const plans = expression.inputs.map((input) => {
       const branchOffsets: MetricTimeOffset[] = [
         ...(input.offsetWindow ? [{ kind: "window" as const, ...input.offsetWindow }] : []),
-        ...(input.offsetToGrain ? [{ kind: "grain" as const, grain: input.offsetToGrain }] : [])
+        ...(input.offsetToGrain ? [{ kind: "grain" as const, grain: input.offsetToGrain }] : []),
       ];
       if (branchOffsets.length === 0 && containsSimpleMetricTimeSpineJoin(input.expression)) {
         return planMetricExpressionWithTimeSpine(childRequest, input.expression, input.alias, selectedDimensions, discovered, adapter);
@@ -2786,12 +3323,16 @@ function planMetricExpressionWithTimeSpine(
       plans,
       selectedDimensions,
       selectedMetricName,
-      (valueAt) => derivedMetricExpression(expression.expression, expression.inputs.map((input, index) => ({
-        name: input.name,
-        alias: input.alias,
-        value: valueAt(index)
-      }))),
-      adapter
+      (valueAt) =>
+        derivedMetricExpression(
+          expression.expression,
+          expression.inputs.map((input, index) => ({
+            name: input.name,
+            alias: input.alias,
+            value: valueAt(index),
+          })),
+        ),
+      adapter,
     );
   }
   return planMetricFlowExpressions(childRequest, [expression], [selectedMetricName], discovered, adapter);
@@ -2803,12 +3344,15 @@ function planSimpleMetricWithTimeSpine(
   selectedMetricName: string,
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   const metric = expression.resolved;
   const timeDimensionName = metric.aggTimeDimension;
   if (!timeDimensionName) {
-    throw new DbtError(`Metric ${metric.metric.name} requires an aggregation-time dimension to join to the time spine`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED", filePath: metric.metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.metric.name} requires an aggregation-time dimension to join to the time spine`, {
+      code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+      filePath: metric.metric.originalFilePath,
+    });
   }
   const normalizedTimeDimensionName = timeDimensionName.toLowerCase();
   const isMetricTimeReference = (value: string): boolean => {
@@ -2834,14 +3378,12 @@ function planSimpleMetricWithTimeSpine(
     return { input, outputTime };
   };
   const filterParts = splitFilters(request.where);
-  const inputNode = [...discovered.nodes, ...discovered.disabledNodes]
-    .find((node) => node.uniqueId === metric.semanticModel.modelUniqueId);
+  const inputNode = [...discovered.nodes, ...discovered.disabledNodes].find((node) => node.uniqueId === metric.semanticModel.modelUniqueId);
   const semanticTimeDimension = metric.semanticModel.dimensions.find((dimension) => text(dimension.name)?.toLowerCase() === normalizedTimeDimensionName);
   const inputTimeColumnName = text(semanticTimeDimension?.expr) ?? timeDimensionName;
   const inputColumn = inputNode?.columns.find((column) => column.name.toLowerCase() === inputTimeColumnName.toLowerCase());
-  const inputGrain = text(semanticTimeDimension?.time_granularity)
-    ?? text(mapping(semanticTimeDimension?.type_params).time_granularity)
-    ?? text(inputColumn?.granularity);
+  const inputGrain =
+    text(semanticTimeDimension?.time_granularity) ?? text(mapping(semanticTimeDimension?.type_params).time_granularity) ?? text(inputColumn?.granularity);
 
   type ConfiguredSpine = { node: DbtNode; columnName: string; grain: string; rank: number };
   type ConfiguredCustomSpine = { node: DbtNode; columnName: string; standardColumnName: string; standardGrain: string; standardRank: number };
@@ -2853,21 +3395,22 @@ function planSimpleMetricWithTimeSpine(
     return rank === undefined ? [] : [{ node, columnName, grain: grain!, rank }];
   });
   if (timeSpines.length === 0) {
-    throw new DbtError("Metrics with join_to_timespine require a configured time spine", { code: "TIME_SPINE_REQUIRED", filePath: metric.metric.originalFilePath });
+    throw new DbtError("Metrics with join_to_timespine require a configured time spine", {
+      code: "TIME_SPINE_REQUIRED",
+      filePath: metric.metric.originalFilePath,
+    });
   }
-  const customSpinesFor = (grain: string): ConfiguredCustomSpine[] => discovered.nodes.flatMap((node) => {
-    if (node.resourceType !== "model" || !node.timeSpine) return [];
-    const custom = node.timeSpine.customGranularities.find((entry) => entry.name.toLowerCase() === grain.toLowerCase());
-    if (!custom) return [];
-    const standardColumnName = node.timeSpine.standardGranularityColumn;
-    const standardGrain = text(node.columns.find((column) => column.name === standardColumnName)?.granularity);
-    const standardRank = standardGrain ? timeGrainRank(standardGrain) : undefined;
-    return standardRank === undefined ? [] : [{ node, columnName: custom.columnName, standardColumnName, standardGrain: standardGrain!, standardRank }];
-  });
-  const requestedTimeReferences = [
-    ...selectedTimeDimensions,
-    ...filterParts.outputTime.flatMap((filter) => semanticReferencesInFilters([filter]))
-  ];
+  const customSpinesFor = (grain: string): ConfiguredCustomSpine[] =>
+    discovered.nodes.flatMap((node) => {
+      if (node.resourceType !== "model" || !node.timeSpine) return [];
+      const custom = node.timeSpine.customGranularities.find((entry) => entry.name.toLowerCase() === grain.toLowerCase());
+      if (!custom) return [];
+      const standardColumnName = node.timeSpine.standardGranularityColumn;
+      const standardGrain = text(node.columns.find((column) => column.name === standardColumnName)?.granularity);
+      const standardRank = standardGrain ? timeGrainRank(standardGrain) : undefined;
+      return standardRank === undefined ? [] : [{ node, columnName: custom.columnName, standardColumnName, standardGrain: standardGrain!, standardRank }];
+    });
+  const requestedTimeReferences = [...selectedTimeDimensions, ...filterParts.outputTime.flatMap((filter) => semanticReferencesInFilters([filter]))];
   const customSpines = new Map<string, ConfiguredCustomSpine>();
   const standardGrainRanks: number[] = [];
   for (const value of requestedTimeReferences) {
@@ -2890,7 +3433,9 @@ function planSimpleMetricWithTimeSpine(
       throw new DbtError(`Custom time grain ${JSON.stringify(grain)} requires a configured time spine`, { code: "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED" });
     }
     if (candidates.length > 1) {
-      throw new DbtError(`Custom time grain ${JSON.stringify(grain)} is configured on multiple time spines`, { code: "TIME_SPINE_CUSTOM_GRANULARITY_AMBIGUOUS" });
+      throw new DbtError(`Custom time grain ${JSON.stringify(grain)} is configured on multiple time spines`, {
+        code: "TIME_SPINE_CUSTOM_GRANULARITY_AMBIGUOUS",
+      });
     }
     customSpines.set(grain.toLowerCase(), candidates[0]!);
     standardGrainRanks.push(candidates[0]!.standardRank);
@@ -2898,7 +3443,10 @@ function planSimpleMetricWithTimeSpine(
   const requiredSpineRank = standardGrainRanks.length > 0 ? Math.min(...standardGrainRanks) : Math.min(...timeSpines.map((spine) => spine.rank));
   const compatibleSpines = timeSpines.filter((spine) => spine.rank <= requiredSpineRank);
   if (compatibleSpines.length === 0) {
-    throw new DbtError(`Metric ${metric.metric.name} requires a time spine at ${TIME_GRAIN_ORDER[requiredSpineRank]} grain or finer`, { code: "TIME_SPINE_GRAIN_UNAVAILABLE", filePath: metric.metric.originalFilePath });
+    throw new DbtError(`Metric ${metric.metric.name} requires a time spine at ${TIME_GRAIN_ORDER[requiredSpineRank]} grain or finer`, {
+      code: "TIME_SPINE_GRAIN_UNAVAILABLE",
+      filePath: metric.metric.originalFilePath,
+    });
   }
   const timeSpine = compatibleSpines.sort((left, right) => right.rank - left.rank)[0]!;
   const timeSpineRelation = adapter.renderRelation({ database: timeSpine.node.database, schema: timeSpine.node.schema, identifier: timeSpine.node.alias });
@@ -2923,19 +3471,29 @@ function planSimpleMetricWithTimeSpine(
     const parsed = splitDimensionReference(grain ? `${name}__${grain}` : name);
     const normalizedName = parsed.name.toLowerCase();
     if (normalizedName !== "metric_time" && normalizedName !== normalizedTimeDimensionName) {
-      throw new DbtError(`Time filter dimension ${JSON.stringify(name)} is not the aggregation-time dimension for metric ${metric.metric.name}`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED", filePath: metric.metric.originalFilePath });
+      throw new DbtError(`Time filter dimension ${JSON.stringify(name)} is not the aggregation-time dimension for metric ${metric.metric.name}`, {
+        code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+        filePath: metric.metric.originalFilePath,
+      });
     }
-    const requestedGrain = parsed.grain ?? (normalizedName === "metric_time" ? "day" : inputGrain ?? timeSpine.grain);
+    const requestedGrain = parsed.grain ?? (normalizedName === "metric_time" ? "day" : (inputGrain ?? timeSpine.grain));
     const rank = timeGrainRank(requestedGrain);
     if (normalizedName === "metric_time" && rank === undefined) {
       const custom = customSpines.get(requestedGrain.toLowerCase());
-      if (!custom) throw new DbtError(`Custom time grain ${JSON.stringify(requestedGrain)} requires a configured time spine`, { code: "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED" });
+      if (!custom)
+        throw new DbtError(`Custom time grain ${JSON.stringify(requestedGrain)} requires a configured time spine`, {
+          code: "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED",
+        });
       const alias = customAliases.get(custom.node.uniqueId);
-      if (!alias) throw new DbtError(`Custom time spine ${JSON.stringify(requestedGrain)} is not part of the query plan`, { code: "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED" });
+      if (!alias)
+        throw new DbtError(`Custom time spine ${JSON.stringify(requestedGrain)} is not part of the query plan`, {
+          code: "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED",
+        });
       return `${alias}.${adapter.quote(custom.columnName)}`;
     }
     if (rank === undefined) throw new DbtError(`Time grain ${JSON.stringify(requestedGrain)} is not supported`, { code: "INVALID_TIME_GRAIN" });
-    if (rank < timeSpine.rank) throw new DbtError(`Time grain ${JSON.stringify(requestedGrain)} is finer than the selected time spine`, { code: "TIME_SPINE_GRAIN_UNAVAILABLE" });
+    if (rank < timeSpine.rank)
+      throw new DbtError(`Time grain ${JSON.stringify(requestedGrain)} is finer than the selected time spine`, { code: "TIME_SPINE_GRAIN_UNAVAILABLE" });
     return timeExpression(timeSpineTime, requestedGrain, adapter.type, timeSpineColumnType);
   };
   const timeDimensionSet = new Set(selectedTimeDimensions);
@@ -2945,18 +3503,19 @@ function planSimpleMetricWithTimeSpine(
     const reference = splitDimensionReference(dimension);
     return timeDimensionExpression(reference.name, reference.grain);
   });
-  const sourceForTimeFilters = sourceFor([metric], discovered, adapter, [
-    ...selectedDimensions,
-    ...semanticReferencesInFilters(filterParts.outputTime)
-  ]);
+  const sourceForTimeFilters = sourceFor([metric], discovered, adapter, [...selectedDimensions, ...semanticReferencesInFilters(filterParts.outputTime)]);
   const outputTimeFilters = filterParts.outputTime.map((filter) => {
     const macro = /\{\{\s*(Dimension|TimeDimension|Entity)\s*\(\s*(['"])([^'"]+)\2(?:\s*,\s*(['"])([^'"]+)\4)?\s*\)\s*\}\}/g;
-    const withDimensions = filter.replace(macro, (_match, kind: string, _quote: string, name: string, _grainQuote: string | undefined, grain: string | undefined) => {
-      if (kind === "Entity") return entityFor(name, sourceForTimeFilters, adapter).expression;
-      return timeDimensionExpression(name, kind === "TimeDimension" ? grain : undefined);
-    });
+    const withDimensions = filter.replace(
+      macro,
+      (_match, kind: string, _quote: string, name: string, _grainQuote: string | undefined, grain: string | undefined) => {
+        if (kind === "Entity") return entityFor(name, sourceForTimeFilters, adapter).expression;
+        return timeDimensionExpression(name, kind === "TimeDimension" ? grain : undefined);
+      },
+    );
     const resolved = resolveMetricFilterReferences(withDimensions, sourceForTimeFilters, adapter);
-    if (resolved.includes("{{") || resolved.includes("}}")) throw new DbtError(`MetricFlow filter contains an unsupported expression: ${filter}`, { code: "INVALID_METRICFLOW_FILTER" });
+    if (resolved.includes("{{") || resolved.includes("}}"))
+      throw new DbtError(`MetricFlow filter contains an unsupported expression: ${filter}`, { code: "INVALID_METRICFLOW_FILTER" });
     return resolved.trim();
   });
   if (request.startTime !== undefined) {
@@ -2971,33 +3530,48 @@ function planSimpleMetricWithTimeSpine(
   const { limit: _inputLimit, ...inputRequestWithoutLimit } = inputRequest;
   const { startTime: _startTime, endTime: _endTime, ...unboundedDimensionRequest } = inputRequestWithoutLimit;
   const valuePlan = planMetricFlowExpressions(inputRequestWithoutLimit, [rawExpression], [selectedMetricName], discovered, adapter);
-  const dimensionPlan = nonTimeDimensions.length > 0
-    ? planMetricFlowExpressions(unboundedDimensionRequest, [rawExpression], [selectedMetricName], discovered, adapter)
-    : undefined;
+  const dimensionPlan =
+    nonTimeDimensions.length > 0 ? planMetricFlowExpressions(unboundedDimensionRequest, [rawExpression], [selectedMetricName], discovered, adapter) : undefined;
   const ctes = [
-    `${adapter.quote("mf_join_to_timespine_values")} AS (\n${valuePlan.sql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`
+    `${adapter.quote("mf_join_to_timespine_values")} AS (\n${valuePlan.sql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
   ];
   if (dimensionPlan && nonTimeDimensions.length > 0) {
     const dimensionSelect = nonTimeDimensions.map((dimension) => adapter.quote(dimension)).join(", ");
-    ctes.push(`${adapter.quote("mf_join_to_timespine_dimensions")} AS (\n  SELECT DISTINCT ${dimensionSelect}\n  FROM (\n${dimensionPlan.sql.split("\n").map((line) => `    ${line}`).join("\n")}\n  ) AS ${adapter.quote("mf_join_to_timespine_dimension_source")}\n)`);
+    ctes.push(
+      `${adapter.quote("mf_join_to_timespine_dimensions")} AS (\n  SELECT DISTINCT ${dimensionSelect}\n  FROM (\n${dimensionPlan.sql
+        .split("\n")
+        .map((line) => `    ${line}`)
+        .join("\n")}\n  ) AS ${adapter.quote("mf_join_to_timespine_dimension_source")}\n)`,
+    );
   }
   const timeSpineSelect = timeExpressions.map((timeExpression, index) => `${timeExpression} AS ${adapter.quote(timeDimensionNames[index]!)}`);
   let timeSpineSql = `SELECT DISTINCT\n  ${timeSpineSelect.join(",\n  ")}\nFROM ${timeSpineRelation} AS ${timeSpineAlias}${additionalSpineJoins.length > 0 ? `\n${additionalSpineJoins.join("\n")}` : ""}`;
   if (outputTimeFilters.length > 0) timeSpineSql += `\nWHERE ${outputTimeFilters.map((filter) => `(${filter})`).join(" AND ")}`;
-  ctes.push(`${adapter.quote("mf_join_to_timespine_dates")} AS (\n${timeSpineSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+  ctes.push(
+    `${adapter.quote("mf_join_to_timespine_dates")} AS (\n${timeSpineSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
+  );
 
   const dimensionAlias = adapter.quote("mf_join_to_timespine_dimensions");
   const dateAlias = adapter.quote("mf_join_to_timespine_dates");
   const gridSelect = selectedDimensions.map((dimension) => {
     const timeIndex = selectedTimeDimensions.indexOf(dimension);
-    const value = timeIndex >= 0
-      ? `${dateAlias}.${adapter.quote(timeDimensionNames[timeIndex]!)}`
-      : `${dimensionAlias}.${adapter.quote(dimension)}`;
+    const value = timeIndex >= 0 ? `${dateAlias}.${adapter.quote(timeDimensionNames[timeIndex]!)}` : `${dimensionAlias}.${adapter.quote(dimension)}`;
     return `${value} AS ${adapter.quote(dimension)}`;
   });
   let gridSql = `SELECT\n  ${gridSelect.join(",\n  ")}\nFROM ${adapter.quote("mf_join_to_timespine_dates")} AS ${dateAlias}`;
   if (nonTimeDimensions.length > 0) gridSql += `\nCROSS JOIN ${adapter.quote("mf_join_to_timespine_dimensions")} AS ${dimensionAlias}`;
-  ctes.push(`${adapter.quote("mf_join_to_timespine_grid")} AS (\n${gridSql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+  ctes.push(
+    `${adapter.quote("mf_join_to_timespine_grid")} AS (\n${gridSql
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n")}\n)`,
+  );
 
   const gridAlias = adapter.quote("mf_join_to_timespine_grid");
   const valuesAlias = adapter.quote("mf_join_to_timespine_values");
@@ -3007,12 +3581,11 @@ function planSimpleMetricWithTimeSpine(
     return `(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))`;
   });
   const metricValue = `${valuesAlias}.${adapter.quote(selectedMetricName)}`;
-  const filledMetricValue = metric.fillNullsWith === undefined
-    ? metricValue
-    : `COALESCE(${metricValue}, ${metric.fillNullsWith === null ? "NULL" : String(metric.fillNullsWith)})`;
+  const filledMetricValue =
+    metric.fillNullsWith === undefined ? metricValue : `COALESCE(${metricValue}, ${metric.fillNullsWith === null ? "NULL" : String(metric.fillNullsWith)})`;
   const finalSelect = [
     ...selectedDimensions.map((dimension) => `${gridAlias}.${adapter.quote(dimension)} AS ${adapter.quote(dimension)}`),
-    `${filledMetricValue} AS ${adapter.quote(selectedMetricName)}`
+    `${filledMetricValue} AS ${adapter.quote(selectedMetricName)}`,
   ];
   let sql = `WITH\n${ctes.join(",\n")}\nSELECT\n  ${finalSelect.join(",\n  ")}\nFROM ${adapter.quote("mf_join_to_timespine_grid")} AS ${gridAlias}\nLEFT JOIN ${adapter.quote("mf_join_to_timespine_values")} AS ${valuesAlias} ON ${joinConditions.join(" AND ")}`;
   const orderBy = resolveOrderBy(request.orderBy, selectedDimensions, [selectedMetricName], adapter);
@@ -3025,8 +3598,16 @@ function planSimpleMetricWithTimeSpine(
     sql,
     metrics: [selectedMetricName],
     groupBy: selectedDimensions,
-    sourceRelation: [...new Set([valuePlan.sourceRelation, ...[...customSpines.values()].map((spine) => adapter.renderRelation({ database: spine.node.database, schema: spine.node.schema, identifier: spine.node.alias })), timeSpineRelation])].join(", "),
-    dataflow: valuePlan.dataflow
+    sourceRelation: [
+      ...new Set([
+        valuePlan.sourceRelation,
+        ...[...customSpines.values()].map((spine) =>
+          adapter.renderRelation({ database: spine.node.database, schema: spine.node.schema, identifier: spine.node.alias }),
+        ),
+        timeSpineRelation,
+      ]),
+    ].join(", "),
+    dataflow: valuePlan.dataflow,
   };
 }
 
@@ -3038,7 +3619,7 @@ function planMultiModelMetricFlowQuery(
   selectedDimensions: string[],
   selectedMetricNames: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   const leavesByModel = new Map<string, MetricLeaf[]>();
   for (const leaf of leaves) {
@@ -3055,22 +3636,30 @@ function planMultiModelMetricFlowQuery(
   let leafIndex = 0;
 
   for (const [modelIndex, modelLeaves] of [...leavesByModel.values()].entries()) {
-    const metricFilters = modelLeaves.flatMap((leaf) => [leaf.resolved.measureFilter, leaf.resolved.metricFilter, ...leaf.filters]
-      .filter((filter): filter is string => filter !== undefined));
+    const metricFilters = modelLeaves.flatMap((leaf) =>
+      [leaf.resolved.measureFilter, leaf.resolved.metricFilter, ...leaf.filters].filter((filter): filter is string => filter !== undefined),
+    );
     const timeDimensions = new Set(modelLeaves.map((leaf) => leaf.resolved.aggTimeDimension).filter((name): name is string => name !== undefined));
     const requiredDimensions = [
       ...selectedDimensions,
       ...(request.startTime !== undefined || request.endTime !== undefined ? [...timeDimensions] : []),
-      ...semanticReferencesInFilters([...request.where, ...metricFilters])
+      ...semanticReferencesInFilters([...request.where, ...metricFilters]),
     ];
-    const source = sourceFor(modelLeaves.map((leaf) => leaf.resolved), discovered, adapter, requiredDimensions);
+    const source = sourceFor(
+      modelLeaves.map((leaf) => leaf.resolved),
+      discovered,
+      adapter,
+      requiredDimensions,
+    );
     sourceRelations.push(source.relation);
 
     const dimensions = selectedDimensions.map((name) => dimensionFor(name, source, adapter));
     const filters = request.where.map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
     if (request.startTime !== undefined || request.endTime !== undefined) {
       if (timeDimensions.size !== 1) {
-        throw new DbtError(`A single aggregation-time dimension is required for the metrics backed by ${source.node.name}`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED" });
+        throw new DbtError(`A single aggregation-time dimension is required for the metrics backed by ${source.node.name}`, {
+          code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+        });
       }
       const timeExpression = dimensionFor([...timeDimensions][0]!, source, adapter).expression;
       if (request.startTime !== undefined) filters.push(`${timeExpression} >= ${quoteString(request.startTime)}`);
@@ -3083,7 +3672,11 @@ function planMultiModelMetricFlowQuery(
     const select = dimensions.map((dimension) => `${dimension.expression} AS ${adapter.quote(dimension.outputName)}`);
     for (const leaf of modelLeaves) {
       const alias = `__mf_value_${leafIndex++}`;
-      const aggregate = renderMetricExpression({ kind: "simple", metric: leaf.resolved.metric, resolved: leaf.resolved, filters: leaf.filters }, source, adapter);
+      const aggregate = renderMetricExpression(
+        { kind: "simple", metric: leaf.resolved.metric, resolved: leaf.resolved, filters: leaf.filters },
+        source,
+        adapter,
+      );
       select.push(`${aggregate} AS ${adapter.quote(alias)}`);
       leafReferences.set(leaf.key, `${adapter.quote(cteAlias)}.${adapter.quote(alias)}`);
     }
@@ -3091,7 +3684,12 @@ function planMultiModelMetricFlowQuery(
     let sql = `SELECT\n  ${select.join(",\n  ")}\nFROM ${source.relation} AS ${adapter.quote(source.alias)}${source.joins}`;
     if (filters.length > 0) sql += `\nWHERE ${filters.map((filter) => `(${filter})`).join(" AND ")}`;
     if (dimensions.length > 0) sql += `\nGROUP BY ${dimensions.map((_dimension, index) => String(index + 1)).join(", ")}`;
-    ctes.push(`${adapter.quote(cteName)} AS (\n${sql.split("\n").map((line) => `  ${line}`).join("\n")}\n)`);
+    ctes.push(
+      `${adapter.quote(cteName)} AS (\n${sql
+        .split("\n")
+        .map((line) => `  ${line}`)
+        .join("\n")}\n)`,
+    );
   }
 
   const cteAliases = cteNames.map((_name, index) => `mf_values_${index}`);
@@ -3118,7 +3716,9 @@ function planMultiModelMetricFlowQuery(
     const values = cteAliases.map((alias) => `${adapter.quote(alias)}.${adapter.quote(dimension)}`);
     return `${values.length === 1 ? values[0] : `COALESCE(${values.join(", ")})`} AS ${adapter.quote(dimension)}`;
   });
-  const metricSql = expressions.map((expression, index) => `${renderMetricExpressionFromLeaves(expression, leafReferences, adapter)} AS ${adapter.quote(selectedMetricNames[index]!)}`);
+  const metricSql = expressions.map(
+    (expression, index) => `${renderMetricExpressionFromLeaves(expression, leafReferences, adapter)} AS ${adapter.quote(selectedMetricNames[index]!)}`,
+  );
   select.push(...metricSql);
   let sql = `WITH\n${ctes.join(",\n")}\nSELECT\n  ${select.join(",\n  ")}\nFROM ${from}`;
   const orderBy = resolveOrderBy(request.orderBy, selectedDimensions, selectedMetricNames, adapter);
@@ -3137,17 +3737,22 @@ function planMultiModelMetricFlowQuery(
       metric: entry.metric.name,
       semanticModel: entry.semanticModel.name,
       model: entry.semanticModel.modelUniqueId,
-      measure: entry.measureName
-    }))
+      measure: entry.measureName,
+    })),
   };
 }
 
 export function savedQueryRequest(savedQuery: SavedQueryDefinition, overrides: Partial<MetricFlowQueryRequest>): MetricFlowQueryRequest {
   const params = savedQuery.queryParams;
-  const stringList = (value: unknown): string[] => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
-  const where = params.where === undefined ? [] : Array.isArray(params.where)
-    ? params.where.filter((entry): entry is string => typeof entry === "string")
-    : typeof params.where === "string" ? [params.where] : [];
+  const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
+  const where =
+    params.where === undefined
+      ? []
+      : Array.isArray(params.where)
+        ? params.where.filter((entry): entry is string => typeof entry === "string")
+        : typeof params.where === "string"
+          ? [params.where]
+          : [];
   const overrideMetrics = overrides.metrics ?? [];
   const overrideGroupBy = overrides.groupBy ?? [];
   const overrideWhere = overrides.where ?? [];
@@ -3156,15 +3761,30 @@ export function savedQueryRequest(savedQuery: SavedQueryDefinition, overrides: P
   const groupBy = overrideGroupBy.length > 0 ? overrideGroupBy : stringList(params.group_by);
   const queryWhere = [...where, ...overrideWhere];
   const paramsLimit = typeof params.limit === "number" && Number.isSafeInteger(params.limit) && params.limit >= 0 ? params.limit : undefined;
-  const paramsOrderBy = Array.isArray(params.order_by) ? stringList(params.order_by) : typeof params.order_by === "string" ? params.order_by.split(",").map((entry) => entry.trim()).filter(Boolean) : [];
+  const paramsOrderBy = Array.isArray(params.order_by)
+    ? stringList(params.order_by)
+    : typeof params.order_by === "string"
+      ? params.order_by
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+      : [];
   return {
     metrics,
     groupBy,
     where: queryWhere,
-    ...(overrides.startTime === undefined && typeof params.start_time === "string" ? { startTime: params.start_time } : overrides.startTime === undefined ? {} : { startTime: overrides.startTime }),
-    ...(overrides.endTime === undefined && typeof params.end_time === "string" ? { endTime: params.end_time } : overrides.endTime === undefined ? {} : { endTime: overrides.endTime }),
+    ...(overrides.startTime === undefined && typeof params.start_time === "string"
+      ? { startTime: params.start_time }
+      : overrides.startTime === undefined
+        ? {}
+        : { startTime: overrides.startTime }),
+    ...(overrides.endTime === undefined && typeof params.end_time === "string"
+      ? { endTime: params.end_time }
+      : overrides.endTime === undefined
+        ? {}
+        : { endTime: overrides.endTime }),
     ...(overrides.limit === undefined && paramsLimit !== undefined ? { limit: paramsLimit } : overrides.limit === undefined ? {} : { limit: overrides.limit }),
-    orderBy: overrideOrderBy.length > 0 ? overrideOrderBy : paramsOrderBy
+    orderBy: overrideOrderBy.length > 0 ? overrideOrderBy : paramsOrderBy,
   };
 }
 
@@ -3174,7 +3794,8 @@ export function findSavedQuery(name: string, discovered: DiscoveredProject): Sav
   const requestedName = requestedPackage ? name.slice(separator + 1) : name;
   const candidates = discovered.savedQueries.filter((query) => query.name === requestedName && (!requestedPackage || query.packageName === requestedPackage));
   if (candidates.length === 0) throw new DbtError(`Saved query ${JSON.stringify(name)} was not found`, { code: "SAVED_QUERY_NOT_FOUND" });
-  if (candidates.length > 1) throw new DbtError(`Saved query ${JSON.stringify(name)} is ambiguous; qualify it with its package name`, { code: "SAVED_QUERY_AMBIGUOUS" });
+  if (candidates.length > 1)
+    throw new DbtError(`Saved query ${JSON.stringify(name)} is ambiguous; qualify it with its package name`, { code: "SAVED_QUERY_AMBIGUOUS" });
   return candidates[0]!;
 }
 
@@ -3184,26 +3805,31 @@ function planNonAdditiveSimpleMetricQuery(
   selectedMetricName: string,
   selectedDimensions: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   const metric = expression.resolved;
   const nonAdditive = metric.nonAdditiveDimension;
-  if (!nonAdditive) throw new DbtError(`Metric ${metric.metric.name} reached non-additive planning without a non-additive dimension`, { code: "INVALID_METRIC_PLAN" });
+  if (!nonAdditive)
+    throw new DbtError(`Metric ${metric.metric.name} reached non-additive planning without a non-additive dimension`, { code: "INVALID_METRIC_PLAN" });
   const aggTimeDimension = metric.aggTimeDimension;
-  if (!aggTimeDimension) throw new DbtError(`Metric ${metric.metric.name} with a non-additive dimension requires an aggregation-time dimension`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED", filePath: metric.metric.originalFilePath });
+  if (!aggTimeDimension)
+    throw new DbtError(`Metric ${metric.metric.name} with a non-additive dimension requires an aggregation-time dimension`, {
+      code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+      filePath: metric.metric.originalFilePath,
+    });
 
   const requiredDimensions = [
     ...selectedDimensions,
     aggTimeDimension,
     nonAdditive.name,
     ...nonAdditive.windowGroupings.map((name) => `@entity:${name}`),
-    ...semanticReferencesInFilters([...request.where, ...collectMetricFilters(expression)])
+    ...semanticReferencesInFilters([...request.where, ...collectMetricFilters(expression)]),
   ];
   const source = sourceFor([metric], discovered, adapter, requiredDimensions);
   const nonAdditiveTime = dimensionFor(nonAdditive.name, source, adapter);
   const selectedWindowDimension = selectedDimensions.find((value) => {
     const reference = splitDimensionReference(value);
-    return reference.name === nonAdditive.name || reference.name === "metric_time" && nonAdditive.name === aggTimeDimension;
+    return reference.name === nonAdditive.name || (reference.name === "metric_time" && nonAdditive.name === aggTimeDimension);
   });
   const windowGroupExpressions = nonAdditive.windowGroupings.map((name) => entityFor(`@entity:${name}`, source, adapter).expression);
   if (selectedWindowDimension) windowGroupExpressions.push(dimensionFor(selectedWindowDimension, source, adapter).expression);
@@ -3213,11 +3839,9 @@ function planNonAdditiveSimpleMetricQuery(
   const latestKeyNames = windowGroupExpressions.map((_expression, index) => `__mf_window_key_${index}`);
   const latestSelect = [
     ...windowGroupExpressions.map((groupExpression, index) => `${groupExpression} AS ${adapter.quote(latestKeyNames[index]!)}`),
-    `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime.expression}) AS ${adapter.quote(latestTimeName)}`
+    `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime.expression}) AS ${adapter.quote(latestTimeName)}`,
   ];
-  const inputFilters = [...request.where, ...expression.filters]
-    .map((filter) => resolveFilterExpression(filter, source, adapter))
-    .filter(Boolean);
+  const inputFilters = [...request.where, ...expression.filters].map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
   const aggTimeExpression = dimensionFor(aggTimeDimension, source, adapter).expression;
   if (request.startTime !== undefined) inputFilters.push(`${aggTimeExpression} >= ${quoteString(request.startTime)}`);
   if (request.endTime !== undefined) inputFilters.push(`${aggTimeExpression} <= ${quoteString(request.endTime)}`);
@@ -3233,14 +3857,15 @@ function planNonAdditiveSimpleMetricQuery(
     const right = `${latestAlias}.${adapter.quote(latestKeyNames[index]!)}`;
     predicates.push(`(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))`);
   }
-  const semiAdditiveJoin = `\nINNER JOIN (\n${latestSql.split("\n").map((line) => `  ${line}`).join("\n")}\n) AS ${latestAlias} ON ${predicates.join(" AND ")}`;
+  const semiAdditiveJoin = `\nINNER JOIN (\n${latestSql
+    .split("\n")
+    .map((line) => `  ${line}`)
+    .join("\n")}\n) AS ${latestAlias} ON ${predicates.join(" AND ")}`;
 
   const dimensions = selectedDimensions.map((value) => dimensionFor(value, source, adapter));
   const select = dimensions.map((dimension) => `${dimension.expression} AS ${adapter.quote(dimension.outputName)}`);
   select.push(`${renderMetricExpression(expression, source, adapter)} AS ${adapter.quote(selectedMetricName)}`);
-  const where = [...request.where, ...expression.filters]
-    .map((filter) => resolveFilterExpression(filter, source, adapter))
-    .filter(Boolean);
+  const where = [...request.where, ...expression.filters].map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
   if (request.startTime !== undefined) where.push(`${aggTimeExpression} >= ${quoteString(request.startTime)}`);
   if (request.endTime !== undefined) where.push(`${aggTimeExpression} <= ${quoteString(request.endTime)}`);
 
@@ -3258,12 +3883,14 @@ function planNonAdditiveSimpleMetricQuery(
     metrics: [selectedMetricName],
     groupBy: selectedDimensions,
     sourceRelation: source.relation,
-    dataflow: [{
-      metric: metric.metric.name,
-      semanticModel: metric.semanticModel.name,
-      model: metric.semanticModel.modelUniqueId,
-      measure: metric.measureName
-    }]
+    dataflow: [
+      {
+        metric: metric.metric.name,
+        semanticModel: metric.semanticModel.name,
+        model: metric.semanticModel.modelUniqueId,
+        measure: metric.measureName,
+      },
+    ],
   };
 }
 
@@ -3272,28 +3899,50 @@ function planMetricFlowExpressions(
   expressions: MetricExpression[],
   selectedMetricNames: string[],
   discovered: DiscoveredProject,
-  adapter: DbtAdapter
+  adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
   const metrics = expressions.map((expression) => expression.metric);
   const resolvedById = new Map<string, ResolvedMetric>();
   for (const expression of expressions) {
-    for (const resolved of collectSimpleMetrics(expression)) resolvedById.set(`${resolved.metric.uniqueId}:${resolved.semanticModel.uniqueId}:${resolved.measureName}`, resolved);
+    for (const resolved of collectSimpleMetrics(expression))
+      resolvedById.set(`${resolved.metric.uniqueId}:${resolved.semanticModel.uniqueId}:${resolved.measureName}`, resolved);
   }
   const resolved = [...resolvedById.values()];
   const leaves = expressions.flatMap((expression) => collectMetricLeaves(expression));
   const selectedDimensions = [...new Set(request.groupBy.map((value) => value.trim()).filter(Boolean))];
   if (expressions.length > 1 && expressions.some(containsNonAdditiveDimension)) {
-    return planCombinedMetricFlowQuery(request, metrics.map((metric) => `${metric.packageName}.${metric.name}`), selectedDimensions, selectedMetricNames, discovered, adapter);
+    return planCombinedMetricFlowQuery(
+      request,
+      metrics.map((metric) => `${metric.packageName}.${metric.name}`),
+      selectedDimensions,
+      selectedMetricNames,
+      discovered,
+      adapter,
+    );
   }
   if (expressions.some(containsConversion)) {
     if (expressions.length > 1) {
-      return planCombinedMetricFlowQuery(request, metrics.map((metric) => `${metric.packageName}.${metric.name}`), selectedDimensions, selectedMetricNames, discovered, adapter);
+      return planCombinedMetricFlowQuery(
+        request,
+        metrics.map((metric) => `${metric.packageName}.${metric.name}`),
+        selectedDimensions,
+        selectedMetricNames,
+        discovered,
+        adapter,
+      );
     }
     return planMetricExpressionWithConversions(request, expressions[0]!, selectedMetricNames[0]!, selectedDimensions, discovered, adapter);
   }
   if (expressions.some(containsMetricOffset)) {
     if (expressions.length > 1) {
-      return planCombinedMetricFlowQuery(request, metrics.map((metric) => `${metric.packageName}.${metric.name}`), selectedDimensions, selectedMetricNames, discovered, adapter);
+      return planCombinedMetricFlowQuery(
+        request,
+        metrics.map((metric) => `${metric.packageName}.${metric.name}`),
+        selectedDimensions,
+        selectedMetricNames,
+        discovered,
+        adapter,
+      );
     }
     return planMetricExpressionWithOffsets(request, expressions[0]!, selectedMetricNames[0]!, [], selectedDimensions, discovered, adapter);
   }
@@ -3301,30 +3950,39 @@ function planMetricFlowExpressions(
     const nestedCumulative = expressions.some((expression) => containsCumulative(expression) && expression.kind !== "cumulative");
     if (nestedCumulative) {
       if (expressions.length === 1 && expressions[0]?.kind === "derived") {
-        return planMetricExpressionWithOffsets(
-          request,
-          expressions[0],
-          selectedMetricNames[0]!,
-          [],
-          selectedDimensions,
-          discovered,
-          adapter
-        );
+        return planMetricExpressionWithOffsets(request, expressions[0], selectedMetricNames[0]!, [], selectedDimensions, discovered, adapter);
       }
       if (expressions.length > 1) {
-        return planCombinedMetricFlowQuery(request, metrics.map((metric) => `${metric.packageName}.${metric.name}`), selectedDimensions, selectedMetricNames, discovered, adapter);
+        return planCombinedMetricFlowQuery(
+          request,
+          metrics.map((metric) => `${metric.packageName}.${metric.name}`),
+          selectedDimensions,
+          selectedMetricNames,
+          discovered,
+          adapter,
+        );
       }
-      throw new DbtError("Cumulative metrics can be composed inside derived metrics when their input metric is simple", { code: "UNSUPPORTED_CUMULATIVE_QUERY_SHAPE" });
+      throw new DbtError("Cumulative metrics can be composed inside derived metrics when their input metric is simple", {
+        code: "UNSUPPORTED_CUMULATIVE_QUERY_SHAPE",
+      });
     }
     if (expressions.length === 1) {
       const expression = expressions[0]!;
-      if (expression.kind !== "cumulative") throw new DbtError("Cumulative metric planning requires a cumulative root metric", { code: "UNSUPPORTED_CUMULATIVE_QUERY_SHAPE" });
+      if (expression.kind !== "cumulative")
+        throw new DbtError("Cumulative metric planning requires a cumulative root metric", { code: "UNSUPPORTED_CUMULATIVE_QUERY_SHAPE" });
       const hasMetricTime = request.groupBy.some((value) => splitDimensionReference(value).name === "metric_time");
       return hasMetricTime
         ? planCumulativeMetricFlowQuery(request, expression, selectedMetricNames[0]!, selectedDimensions, discovered, adapter)
         : planCumulativeScalarMetricFlowQuery(request, expression, selectedMetricNames[0]!, selectedDimensions, discovered, adapter);
     }
-    return planCombinedMetricFlowQuery(request, metrics.map((metric) => `${metric.packageName}.${metric.name}`), selectedDimensions, selectedMetricNames, discovered, adapter);
+    return planCombinedMetricFlowQuery(
+      request,
+      metrics.map((metric) => `${metric.packageName}.${metric.name}`),
+      selectedDimensions,
+      selectedMetricNames,
+      discovered,
+      adapter,
+    );
   }
   if (expressions.some(containsNonAdditiveDimension)) {
     if (expressions.length !== 1) throw new DbtError("Non-additive metric planning requires separate metric queries", { code: "INVALID_METRIC_PLAN" });
@@ -3336,7 +3994,14 @@ function planMetricFlowExpressions(
   }
   if (expressions.some(containsSimpleMetricTimeSpineJoin)) {
     if (expressions.length > 1) {
-      return planCombinedMetricFlowQuery(request, metrics.map((metric) => `${metric.packageName}.${metric.name}`), selectedDimensions, selectedMetricNames, discovered, adapter);
+      return planCombinedMetricFlowQuery(
+        request,
+        metrics.map((metric) => `${metric.packageName}.${metric.name}`),
+        selectedDimensions,
+        selectedMetricNames,
+        discovered,
+        adapter,
+      );
     }
     return planMetricExpressionWithTimeSpine(request, expressions[0]!, selectedMetricNames[0]!, selectedDimensions, discovered, adapter);
   }
@@ -3345,7 +4010,7 @@ function planMetricFlowExpressions(
   const requiredDimensions = [
     ...selectedDimensions,
     ...(request.startTime !== undefined || request.endTime !== undefined ? timeDimensions : []),
-    ...semanticReferencesInFilters([...request.where, ...metricFilters])
+    ...semanticReferencesInFilters([...request.where, ...metricFilters]),
   ];
   const leafModelIds = new Set(leaves.map((leaf) => leaf.resolved.semanticModel.modelUniqueId));
   if (leafModelIds.size > 1) {
@@ -3354,13 +4019,18 @@ function planMetricFlowExpressions(
   const source = sourceFor(resolved, discovered, adapter, requiredDimensions);
   const dimensions = selectedDimensions.map((value) => dimensionFor(value, source, adapter));
   const select = dimensions.map((dimension) => `${dimension.expression} AS ${adapter.quote(dimension.outputName)}`);
-  const metricSql = expressions.map((expression, index) => `${renderMetricExpression(expression, source, adapter)} AS ${adapter.quote(selectedMetricNames[index]!)}`);
+  const metricSql = expressions.map(
+    (expression, index) => `${renderMetricExpression(expression, source, adapter)} AS ${adapter.quote(selectedMetricNames[index]!)}`,
+  );
   select.push(...metricSql);
 
   const where = request.where.map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
   const timeNames = new Set(timeDimensions);
   if (request.startTime !== undefined || request.endTime !== undefined) {
-    if (timeNames.size !== 1) throw new DbtError("A single, consistent aggregation-time dimension is required for --start-time or --end-time", { code: "METRICFLOW_TIME_DIMENSION_REQUIRED" });
+    if (timeNames.size !== 1)
+      throw new DbtError("A single, consistent aggregation-time dimension is required for --start-time or --end-time", {
+        code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+      });
     const timeName = [...timeNames][0]!;
     const timeDimension = dimensionFor(timeName, source, adapter).expression;
     if (request.startTime !== undefined) where.push(`${timeDimension} >= ${quoteString(request.startTime)}`);
@@ -3386,27 +4056,32 @@ function planMetricFlowExpressions(
       metric: entry.metric.name,
       semanticModel: entry.semanticModel.name,
       model: entry.semanticModel.modelUniqueId,
-      measure: entry.measureName
-    }))
+      measure: entry.measureName,
+    })),
   };
 }
 
 export function planMetricFlowQuery(request: MetricFlowQueryRequest, discovered: DiscoveredProject, adapter: DbtAdapter): MetricFlowQueryPlan {
   if (request.metrics.length === 0) throw new DbtError("MetricFlow query requires at least one metric or --saved-query", { code: "CLI_USAGE" });
   const metricIds = new Set<string>();
-  const metrics = request.metrics.map((name) => resolveMetric(name, discovered)).filter((metric) => {
-    if (metricIds.has(metric.uniqueId)) return false;
-    metricIds.add(metric.uniqueId);
-    return true;
-  });
+  const metrics = request.metrics
+    .map((name) => resolveMetric(name, discovered))
+    .filter((metric) => {
+      if (metricIds.has(metric.uniqueId)) return false;
+      metricIds.add(metric.uniqueId);
+      return true;
+    });
   const expressions = metrics.map((metric) => buildMetricExpression(metric, discovered));
   const metricNameCounts = new Map<string, number>();
   for (const metric of metrics) metricNameCounts.set(metric.name, (metricNameCounts.get(metric.name) ?? 0) + 1);
-  const selectedMetricNames = metrics.map((metric) => metricNameCounts.get(metric.name) === 1 ? metric.name : `${metric.packageName}.${metric.name}`);
+  const selectedMetricNames = metrics.map((metric) => (metricNameCounts.get(metric.name) === 1 ? metric.name : `${metric.packageName}.${metric.name}`));
   return planMetricFlowExpressions(request, expressions, selectedMetricNames, discovered, adapter);
 }
 
-export function metricFlowCatalog(discovered: DiscoveredProject, selectedMetricNames: string[] = []): { metrics: MetricDefinition[]; semanticModels: SemanticModelDefinition[] } {
+export function metricFlowCatalog(
+  discovered: DiscoveredProject,
+  selectedMetricNames: string[] = [],
+): { metrics: MetricDefinition[]; semanticModels: SemanticModelDefinition[] } {
   const selected = selectedMetricNames.length > 0 ? selectedMetricNames.map((name) => resolveMetric(name, discovered)) : discovered.metrics;
   const seenMetrics = new Set<string>();
   const metrics = selected.filter((metric) => {
@@ -3416,14 +4091,19 @@ export function metricFlowCatalog(discovered: DiscoveredProject, selectedMetricN
   });
   const rootModelsById = new Map(metrics.flatMap((metric) => metricSemanticModels(metric, discovered).map((model) => [model.uniqueId, model] as const)));
   const rootModels = [...rootModelsById.values()];
-  const semanticModels = selectedMetricNames.length === 0 ? discovered.semanticModels : discovered.semanticModels.filter((model) => rootModels.some((root) => {
-    try {
-      return joinStepsBetween([root], model, discovered.semanticModels) !== undefined;
-    } catch (error) {
-      if (error instanceof DbtError && error.code === "AMBIGUOUS_SEMANTIC_JOIN") return false;
-      throw error;
-    }
-  }));
+  const semanticModels =
+    selectedMetricNames.length === 0
+      ? discovered.semanticModels
+      : discovered.semanticModels.filter((model) =>
+          rootModels.some((root) => {
+            try {
+              return joinStepsBetween([root], model, discovered.semanticModels) !== undefined;
+            } catch (error) {
+              if (error instanceof DbtError && error.code === "AMBIGUOUS_SEMANTIC_JOIN") return false;
+              throw error;
+            }
+          }),
+        );
   return { metrics, semanticModels };
 }
 
@@ -3433,13 +4113,14 @@ export function planDimensionValuesQuery(
   where: string[],
   discovered: DiscoveredProject,
   adapter: DbtAdapter,
-  options: { startTime?: string; endTime?: string } = {}
+  options: { startTime?: string; endTime?: string } = {},
 ): string {
   if (metrics.length === 0) throw new DbtError("MetricFlow dimension-values requires --metrics", { code: "CLI_USAGE" });
   const expressions = metrics.map((name) => buildMetricExpression(resolveMetric(name, discovered), discovered));
   const resolvedById = new Map<string, ResolvedMetric>();
   for (const expression of expressions) {
-    for (const resolved of collectSimpleMetrics(expression)) resolvedById.set(`${resolved.metric.uniqueId}:${resolved.semanticModel.uniqueId}:${resolved.measureName}`, resolved);
+    for (const resolved of collectSimpleMetrics(expression))
+      resolvedById.set(`${resolved.metric.uniqueId}:${resolved.semanticModel.uniqueId}:${resolved.measureName}`, resolved);
   }
   const resolved = [...resolvedById.values()];
   const leaves = expressions.flatMap((expression) => collectMetricLeaves(expression));
@@ -3451,20 +4132,23 @@ export function planDimensionValuesQuery(
   }
   const queries: string[] = [];
   for (const [modelId, modelMetrics] of metricsByModel) {
-    const metricFilters = leaves.filter((leaf) => leaf.resolved.semanticModel.modelUniqueId === modelId)
-      .flatMap((leaf) => [leaf.resolved.measureFilter, leaf.resolved.metricFilter, ...leaf.filters]
-        .filter((filter): filter is string => filter !== undefined));
+    const metricFilters = leaves
+      .filter((leaf) => leaf.resolved.semanticModel.modelUniqueId === modelId)
+      .flatMap((leaf) => [leaf.resolved.measureFilter, leaf.resolved.metricFilter, ...leaf.filters].filter((filter): filter is string => filter !== undefined));
     const timeDimensions = new Set(modelMetrics.map((entry) => entry.aggTimeDimension).filter((name): name is string => name !== undefined));
     const requiredDimensions = [
       dimensionName,
       ...(options.startTime !== undefined || options.endTime !== undefined ? [...timeDimensions] : []),
-      ...semanticReferencesInFilters([...where, ...metricFilters])
+      ...semanticReferencesInFilters([...where, ...metricFilters]),
     ];
     const source = sourceFor(modelMetrics, discovered, adapter, requiredDimensions);
     const dimension = dimensionFor(dimensionName, source, adapter);
     const filterSql = where.map((filter) => resolveFilterExpression(filter, source, adapter));
     if (options.startTime !== undefined || options.endTime !== undefined) {
-      if (timeDimensions.size !== 1) throw new DbtError(`A single aggregation-time dimension is required for metrics backed by ${source.node.name}`, { code: "METRICFLOW_TIME_DIMENSION_REQUIRED" });
+      if (timeDimensions.size !== 1)
+        throw new DbtError(`A single aggregation-time dimension is required for metrics backed by ${source.node.name}`, {
+          code: "METRICFLOW_TIME_DIMENSION_REQUIRED",
+        });
       const timeDimension = dimensionFor([...timeDimensions][0]!, source, adapter).expression;
       if (options.startTime !== undefined) filterSql.push(`${timeDimension} >= ${quoteString(options.startTime)}`);
       if (options.endTime !== undefined) filterSql.push(`${timeDimension} <= ${quoteString(options.endTime)}`);
@@ -3475,5 +4159,8 @@ export function planDimensionValuesQuery(
   }
   const union = queries.join("\nUNION ALL\n");
   if (queries.length === 1) return `${union}\nORDER BY 1`;
-  return `SELECT DISTINCT ${adapter.quote(dimensionName)}\nFROM (\n${union.split("\n").map((line) => `  ${line}`).join("\n")}\n) AS ${adapter.quote("mf_dimension_values")}\nORDER BY 1`;
+  return `SELECT DISTINCT ${adapter.quote(dimensionName)}\nFROM (\n${union
+    .split("\n")
+    .map((line) => `  ${line}`)
+    .join("\n")}\n) AS ${adapter.quote("mf_dimension_values")}\nORDER BY 1`;
 }

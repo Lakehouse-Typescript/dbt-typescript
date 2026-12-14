@@ -1,11 +1,20 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { format as formatSql, type FormatOptionsWithLanguage, type SqlLanguage } from "sql-formatter";
+import { parse as parseSql, resolveDialect, type Token as SqlToken } from "sqllens";
 import { TemplateRenderer } from "../compiler/renderer.js";
-import { createTemplateSourceTracking, instrumentTemplateSource, stripTemplateSourceMarkers, type RenderedTemplateSourceSpan, type TemplateSourceTracking } from "../compiler/source-map.js";
+import {
+  createTemplateSourceTracking,
+  instrumentTemplateSource,
+  stripTemplateSourceMarkers,
+  type RenderedTemplateSourceSpan,
+  type TemplateSourceTracking,
+} from "../compiler/source-map.js";
 import { DbtError } from "../core/errors.js";
+import { emitDbtWarningOnce } from "../core/warnings.js";
 import type { DbtAdapter, DbtNode, DbtProfile, DbtProject } from "../core/types.js";
 import { isDbtPathIgnored, loadDbtIgnore } from "../project/dbt-ignore.js";
 import type { DbtIgnoreMatcher } from "../project/dbt-ignore.js";
@@ -24,6 +33,9 @@ interface SqlStyleConfig {
   keywordPolicy: string;
   literalPolicy: string;
   functionPolicy: string;
+  identifierPolicy: string;
+  typePolicy: string;
+  unquotedIdentifiersPolicy: "all" | "aliases" | "column_aliases" | "table_aliases";
   jinjaRenderMode: JinjaRenderMode;
   renderVariantLimit: number;
   keywordIgnoreWords: Set<string>;
@@ -32,6 +44,10 @@ interface SqlStyleConfig {
   literalIgnoreWordsRegex?: RegExp;
   functionIgnoreWords: Set<string>;
   functionIgnoreWordsRegex?: RegExp;
+  identifierIgnoreWords: Set<string>;
+  identifierIgnoreWordsRegex?: RegExp;
+  typeIgnoreWords: Set<string>;
+  typeIgnoreWordsRegex?: RegExp;
 }
 
 interface Diagnostic {
@@ -53,16 +69,112 @@ interface ProtectedSql {
   restore(value: string): string;
 }
 
-const DEFAULT_RULES = ["CP01", "CP03", "CP04", "LT01", "LT05", "LT12"];
-const RULE_ALIASES = new Map([["L010", "CP01"], ["L030", "CP03"], ["L040", "CP04"]]);
+const DEFAULT_RULES = ["CP01", "CP03", "CP04", "LT01", "LT02", "LT05", "LT12"];
+const RULE_ALIASES = new Map([
+  ["L001", "LT01"],
+  ["L005", "LT01"],
+  ["L006", "LT01"],
+  ["L008", "LT01"],
+  ["L023", "LT01"],
+  ["L024", "LT01"],
+  ["L039", "LT01"],
+  ["L048", "LT01"],
+  ["L071", "LT01"],
+  ["L002", "LT02"],
+  ["L003", "LT02"],
+  ["L004", "LT02"],
+  ["L016", "LT05"],
+  ["L009", "LT12"],
+  ["L010", "CP01"],
+  ["L014", "CP02"],
+  ["L030", "CP03"],
+  ["L040", "CP04"],
+  ["L063", "CP05"],
+  ["LAYOUT.SPACING", "LT01"],
+  ["LAYOUT.INDENT", "LT02"],
+  ["LAYOUT.LONG_LINES", "LT05"],
+  ["LAYOUT.END_OF_FILE", "LT12"],
+  ["LAYOUT.END-OF-FILE", "LT12"],
+  ["CAPITALISATION.KEYWORDS", "CP01"],
+  ["CAPITALIZATION.KEYWORDS", "CP01"],
+  ["CAPITALISATION.IDENTIFIERS", "CP02"],
+  ["CAPITALIZATION.IDENTIFIERS", "CP02"],
+  ["CAPITALISATION.FUNCTIONS", "CP03"],
+  ["CAPITALIZATION.FUNCTIONS", "CP03"],
+  ["CAPITALISATION.LITERALS", "CP04"],
+  ["CAPITALIZATION.LITERALS", "CP04"],
+  ["CAPITALISATION.TYPES", "CP05"],
+  ["CAPITALIZATION.TYPES", "CP05"],
+  ["DBT.IMPORT_CTES", "DBT01"],
+  ["DBT.JOIN_CONDITION_OR", "DBT02"],
+  ["DBT.FUNCTION_WRAPPED_FILTER_COLUMN", "DBT03"],
+  ["DBT.LEADING_WILDCARD_LIKE", "DBT04"],
+  ["DBT.HARD_CODED_REFERENCE", "DBT05"],
+]);
 const SQL_KEYWORDS = new Set([
-  "all", "alter", "and", "as", "asc", "between", "by", "case", "cast", "cross", "current_date",
-  "current_timestamp", "delete", "desc", "distinct", "drop", "else", "end", "except", "exists",
-  "fetch", "filter", "first", "following", "for", "from", "full", "group", "having", "in", "inner",
-  "insert", "intersect", "into", "is", "join", "left", "like", "limit", "natural", "not", "offset",
-  "on", "or", "order", "outer", "over", "partition", "qualify", "range", "recursive", "right", "rows",
-  "select", "then", "union", "update", "using", "values",
-  "when", "where", "window", "with"
+  "all",
+  "alter",
+  "and",
+  "as",
+  "asc",
+  "between",
+  "by",
+  "case",
+  "cast",
+  "cross",
+  "current_date",
+  "current_timestamp",
+  "delete",
+  "desc",
+  "distinct",
+  "drop",
+  "else",
+  "end",
+  "except",
+  "exists",
+  "fetch",
+  "filter",
+  "first",
+  "following",
+  "for",
+  "from",
+  "full",
+  "group",
+  "having",
+  "in",
+  "inner",
+  "insert",
+  "intersect",
+  "into",
+  "is",
+  "join",
+  "left",
+  "like",
+  "limit",
+  "natural",
+  "not",
+  "offset",
+  "on",
+  "or",
+  "order",
+  "outer",
+  "over",
+  "partition",
+  "qualify",
+  "range",
+  "recursive",
+  "right",
+  "rows",
+  "select",
+  "then",
+  "union",
+  "update",
+  "using",
+  "values",
+  "when",
+  "where",
+  "window",
+  "with",
 ]);
 const SQL_BOOLEAN_NULL_LITERALS = new Set(["false", "null", "true"]);
 
@@ -82,7 +194,10 @@ function parseIni(source: string): Map<string, Map<string, string>> {
     const separator = line.indexOf("=");
     if (separator < 0) continue;
     const key = line.slice(0, separator).trim().toLowerCase();
-    const value = line.slice(separator + 1).trim().replace(/^['"]|['"]$/g, "");
+    const value = line
+      .slice(separator + 1)
+      .trim()
+      .replace(/^['"]|['"]$/g, "");
     sections.get(current)?.set(key, value);
   }
   return sections;
@@ -117,12 +232,22 @@ async function findStyleConfig(project: DbtProject, explicitPath?: string): Prom
 }
 
 function csvValues(value: string | undefined): string[] {
-  return value?.split(/[,\s]+/).map((entry) => entry.trim().toUpperCase()).filter(Boolean) ?? [];
+  return (
+    value
+      ?.split(/[,\s]+/)
+      .map((entry) => entry.trim().toUpperCase())
+      .filter(Boolean) ?? []
+  );
 }
 
 function ignoreWords(value: string | undefined): Set<string> {
   if (!value || value.trim().toLowerCase() === "none") return new Set();
-  return new Set(value.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean));
+  return new Set(
+    value
+      .split(",")
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean),
+  );
 }
 
 function parseIgnoreWordsRegex(value: string | undefined): RegExp | undefined {
@@ -145,9 +270,17 @@ function parseCapitalisationPolicy(value: string, rule: string): string {
 function parseExtendedCapitalisationPolicy(value: string, rule: string): string {
   const policy = value.trim().toLowerCase();
   if (!["consistent", "upper", "lower", "pascal", "capitalise", "snake", "camel"].includes(policy)) {
-    throw new DbtError(`SQL style ${rule} extended_capitalisation_policy must be consistent, upper, lower, pascal, capitalise, snake, or camel`, { code: "SQL_STYLE_CONFIG_INVALID" });
+    throw new DbtError(`SQL style ${rule} extended_capitalisation_policy must be consistent, upper, lower, pascal, capitalise, snake, or camel`, {
+      code: "SQL_STYLE_CONFIG_INVALID",
+    });
   }
   return policy;
+}
+
+function parseUnquotedIdentifiersPolicy(value: string): SqlStyleConfig["unquotedIdentifiersPolicy"] {
+  const policy = value.trim().toLowerCase();
+  if (policy === "all" || policy === "aliases" || policy === "column_aliases" || policy === "table_aliases") return policy;
+  throw new DbtError("SQL style CP02 unquoted_identifiers_policy must be all, aliases, column_aliases, or table_aliases", { code: "SQL_STYLE_CONFIG_INVALID" });
 }
 
 function parseJinjaRenderMode(value: string | undefined): JinjaRenderMode {
@@ -161,28 +294,36 @@ function parseStyleConfig(args: CliArguments, sections: Map<string, Map<string, 
   const dbt = sections.get("dbt");
   const indentation = sections.get("sqlfluff:indentation");
   const comma = sections.get("sqlfluff:layout:type:comma") ?? sections.get("sqlfluff:rules:layout.commas");
-  const capitalization = sections.get("sqlfluff:rules:capitalisation.keywords")
-    ?? sections.get("sqlfluff:rules:capitalization.keywords")
-    ?? sections.get("sqlfluff:rules:l010");
-  const literalCapitalization = sections.get("sqlfluff:rules:capitalisation.literals")
-    ?? sections.get("sqlfluff:rules:capitalization.literals")
-    ?? sections.get("sqlfluff:rules:l040");
-  const functionCapitalization = sections.get("sqlfluff:rules:capitalisation.functions")
-    ?? sections.get("sqlfluff:rules:capitalization.functions")
-    ?? sections.get("sqlfluff:rules:l030");
-  let dialect = general?.get("dialect") ?? "sql";
+  const capitalization =
+    sections.get("sqlfluff:rules:capitalisation.keywords") ?? sections.get("sqlfluff:rules:capitalization.keywords") ?? sections.get("sqlfluff:rules:l010");
+  const literalCapitalization =
+    sections.get("sqlfluff:rules:capitalisation.literals") ?? sections.get("sqlfluff:rules:capitalization.literals") ?? sections.get("sqlfluff:rules:l040");
+  const functionCapitalization =
+    sections.get("sqlfluff:rules:capitalisation.functions") ?? sections.get("sqlfluff:rules:capitalization.functions") ?? sections.get("sqlfluff:rules:l030");
+  const identifierCapitalization =
+    sections.get("sqlfluff:rules:capitalisation.identifiers") ??
+    sections.get("sqlfluff:rules:capitalization.identifiers") ??
+    sections.get("sqlfluff:rules:l014");
+  const typeCapitalization =
+    sections.get("sqlfluff:rules:capitalisation.types") ?? sections.get("sqlfluff:rules:capitalization.types") ?? sections.get("sqlfluff:rules:l063");
+  const generalRules = sections.get("sqlfluff:rules");
+  const dialect = general?.get("dialect") ?? "sql";
   let maxLineLength = Number(general?.get("max_line_length") ?? 80);
-  let indentWidth = Number(indentation?.get("tab_space_size") ?? 2);
+  let indentWidth = Number(indentation?.get("tab_space_size") ?? 4);
   let useTabs = indentation?.get("indent_unit") === "tab";
   let commaPosition: "leading" | "trailing" = comma?.get("line_position") === "leading" ? "leading" : "trailing";
   for (const option of args.layout ?? []) {
     const separator = option.indexOf("=");
     if (separator < 1) throw new DbtError("--layout expects KEY=VALUE", { code: "CLI_USAGE" });
     const key = option.slice(0, separator).trim().toLowerCase();
-    const value = option.slice(separator + 1).trim().toLowerCase();
+    const value = option
+      .slice(separator + 1)
+      .trim()
+      .toLowerCase();
     if (key === "indent") {
       const parsed = Number(value);
-      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 16) throw new DbtError("--layout indent must be an integer from 1 to 16", { code: "CLI_USAGE" });
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 16)
+        throw new DbtError("--layout indent must be an integer from 1 to 16", { code: "CLI_USAGE" });
       indentWidth = parsed;
       useTabs = false;
     } else if (key === "commas") {
@@ -190,28 +331,31 @@ function parseStyleConfig(args: CliArguments, sections: Map<string, Map<string, 
       commaPosition = value;
     } else if (key === "line-length") {
       const parsed = Number(value);
-      if (!Number.isSafeInteger(parsed) || parsed < 20 || parsed > 1000) throw new DbtError("--layout line-length must be an integer from 20 to 1000", { code: "CLI_USAGE" });
+      if (!Number.isSafeInteger(parsed) || parsed < 20 || parsed > 1000)
+        throw new DbtError("--layout line-length must be an integer from 20 to 1000", { code: "CLI_USAGE" });
       maxLineLength = parsed;
     } else {
       throw new DbtError("Unsupported --layout key " + JSON.stringify(key), { code: "CLI_USAGE" });
     }
   }
   if (!Number.isSafeInteger(maxLineLength) || maxLineLength < 20) maxLineLength = 80;
-  if (!Number.isSafeInteger(indentWidth) || indentWidth < 1) indentWidth = 2;
-  const keywordPolicy = capitalization?.get("capitalisation_policy")
-    ?? capitalization?.get("capitalization_policy")
-    ?? "consistent";
-  const literalPolicy = literalCapitalization?.get("capitalisation_policy")
-    ?? literalCapitalization?.get("capitalization_policy")
-    ?? "consistent";
-  const functionPolicy = functionCapitalization?.get("extended_capitalisation_policy")
-    ?? functionCapitalization?.get("extended_capitalization_policy")
-    ?? functionCapitalization?.get("capitalisation_policy")
-    ?? functionCapitalization?.get("capitalization_policy")
-    ?? "consistent";
+  if (!Number.isSafeInteger(indentWidth) || indentWidth < 1) indentWidth = 4;
+  const keywordPolicy = capitalization?.get("capitalisation_policy") ?? capitalization?.get("capitalization_policy") ?? "consistent";
+  const literalPolicy = literalCapitalization?.get("capitalisation_policy") ?? literalCapitalization?.get("capitalization_policy") ?? "consistent";
+  const functionPolicy =
+    functionCapitalization?.get("extended_capitalisation_policy") ??
+    functionCapitalization?.get("extended_capitalization_policy") ??
+    functionCapitalization?.get("capitalisation_policy") ??
+    functionCapitalization?.get("capitalization_policy") ??
+    "consistent";
+  const identifierPolicy =
+    identifierCapitalization?.get("extended_capitalisation_policy") ?? identifierCapitalization?.get("extended_capitalization_policy") ?? "consistent";
+  const typePolicy = typeCapitalization?.get("extended_capitalisation_policy") ?? typeCapitalization?.get("extended_capitalization_policy") ?? "consistent";
   const keywordIgnoreWordsRegex = parseIgnoreWordsRegex(capitalization?.get("ignore_words_regex"));
   const literalIgnoreWordsRegex = parseIgnoreWordsRegex(literalCapitalization?.get("ignore_words_regex"));
   const functionIgnoreWordsRegex = parseIgnoreWordsRegex(functionCapitalization?.get("ignore_words_regex"));
+  const identifierIgnoreWordsRegex = parseIgnoreWordsRegex(identifierCapitalization?.get("ignore_words_regex"));
+  const typeIgnoreWordsRegex = parseIgnoreWordsRegex(typeCapitalization?.get("ignore_words_regex"));
   const renderVariantLimit = Number(general?.get("render_variant_limit") ?? 5);
   if (!Number.isSafeInteger(renderVariantLimit) || renderVariantLimit < 1 || renderVariantLimit > 1000) {
     throw new DbtError("SQL style render_variant_limit must be an integer from 1 to 1000", { code: "SQL_STYLE_CONFIG_INVALID" });
@@ -227,6 +371,11 @@ function parseStyleConfig(args: CliArguments, sections: Map<string, Map<string, 
     keywordPolicy: parseCapitalisationPolicy(keywordPolicy, "CP01"),
     literalPolicy: parseCapitalisationPolicy(literalPolicy, "CP04"),
     functionPolicy: parseExtendedCapitalisationPolicy(functionPolicy, "CP03"),
+    identifierPolicy: parseExtendedCapitalisationPolicy(identifierPolicy, "CP02"),
+    typePolicy: parseExtendedCapitalisationPolicy(typePolicy, "CP05"),
+    unquotedIdentifiersPolicy: parseUnquotedIdentifiersPolicy(
+      identifierCapitalization?.get("unquoted_identifiers_policy") ?? generalRules?.get("unquoted_identifiers_policy") ?? "all",
+    ),
     jinjaRenderMode: parseJinjaRenderMode(args.jinjaRenderMode ?? dbt?.get("jinja_render_mode")),
     renderVariantLimit,
     keywordIgnoreWords: ignoreWords(capitalization?.get("ignore_words")),
@@ -234,13 +383,17 @@ function parseStyleConfig(args: CliArguments, sections: Map<string, Map<string, 
     literalIgnoreWords: ignoreWords(literalCapitalization?.get("ignore_words")),
     ...(literalIgnoreWordsRegex ? { literalIgnoreWordsRegex } : {}),
     functionIgnoreWords: ignoreWords(functionCapitalization?.get("ignore_words")),
-    ...(functionIgnoreWordsRegex ? { functionIgnoreWordsRegex } : {})
+    ...(functionIgnoreWordsRegex ? { functionIgnoreWordsRegex } : {}),
+    identifierIgnoreWords: ignoreWords(identifierCapitalization?.get("ignore_words")),
+    ...(identifierIgnoreWordsRegex ? { identifierIgnoreWordsRegex } : {}),
+    typeIgnoreWords: ignoreWords(typeCapitalization?.get("ignore_words")),
+    ...(typeIgnoreWordsRegex ? { typeIgnoreWordsRegex } : {}),
   };
 }
 
 function insideProject(projectRoot: string, target: string): boolean {
   const relative = path.relative(projectRoot, target);
-  return relative === "" || relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+  return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative));
 }
 
 function globExpression(pattern: string): RegExp {
@@ -283,7 +436,7 @@ function ignoredRelativePath(
   relative: string,
   patterns: Array<{ negate: boolean; expression: RegExp }>,
   dbtIgnore: DbtIgnoreMatcher,
-  directory = false
+  directory = false,
 ): boolean {
   const segments = relative.split("/");
   if (segments.some((segment) => [".git", "target", "dbt_packages", "node_modules", ".venv"].includes(segment))) return true;
@@ -296,8 +449,7 @@ function ignoredRelativePath(
 
 function allowsJinjaFileExtensions(project: DbtProject): boolean {
   const flags = project.config.raw.flags;
-  return typeof flags === "object" && flags !== null && !Array.isArray(flags)
-    && (flags as Record<string, unknown>).allow_jinja_file_extensions === true;
+  return typeof flags === "object" && flags !== null && !Array.isArray(flags) && (flags as Record<string, unknown>).allow_jinja_file_extensions === true;
 }
 
 function isSqlFile(filePath: string, allowJinjaExtensions: boolean): boolean {
@@ -309,7 +461,7 @@ async function collectSqlFiles(
   project: DbtProject,
   requested: string[],
   patterns: Array<{ negate: boolean; expression: RegExp }>,
-  dbtIgnore: DbtIgnoreMatcher
+  dbtIgnore: DbtIgnoreMatcher,
 ): Promise<string[]> {
   const files = new Set<string>();
   const allowJinjaExtensions = allowsJinjaFileExtensions(project);
@@ -332,7 +484,7 @@ async function collectSqlFiles(
     for (const request of requested) {
       const target = path.resolve(project.root, request);
       if (!insideProject(project.root, target)) throw new DbtError("SQL paths must stay inside the project directory", { code: "CLI_USAGE" });
-      let targetStat;
+      let targetStat: Stats;
       try {
         targetStat = await stat(target);
       } catch (error) {
@@ -353,30 +505,34 @@ function changedSqlPaths(projectRoot: string, allowJinjaExtensions: boolean, dbt
   } catch (error) {
     throw new DbtError("--changed requires a Git working tree", { code: "GIT_REQUIRED", cause: error });
   }
-  return output.split(/\r?\n/).filter((line) => line && !line.slice(0, 2).includes("D")).map((line) => {
-    const value = line.slice(3).replace(/^"|"$/g, "");
-    return value.includes(" -> ") ? value.split(" -> ").at(-1) ?? value : value;
-  }).filter((value) => {
-    const absolutePath = path.resolve(projectRoot, value);
-    return isSqlFile(value, allowJinjaExtensions)
-      && existsSync(absolutePath)
-      && !isDbtPathIgnored(projectRoot, absolutePath, dbtIgnore);
-  });
+  return output
+    .split(/\r?\n/)
+    .filter((line) => line && !line.slice(0, 2).includes("D"))
+    .map((line) => {
+      const value = line.slice(3).replace(/^"|"$/g, "");
+      return value.includes(" -> ") ? (value.split(" -> ").at(-1) ?? value) : value;
+    })
+    .filter((value) => {
+      const absolutePath = path.resolve(projectRoot, value);
+      return isSqlFile(value, allowJinjaExtensions) && existsSync(absolutePath) && !isDbtPathIgnored(projectRoot, absolutePath, dbtIgnore);
+    });
 }
 
 function protectJinja(source: string, expressionPlaceholder = false): ProtectedSql {
   const templates: string[] = [];
   const sql = source.replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, (template) => {
     const expression = template.startsWith("{{");
-    const token = expression && expressionPlaceholder
-      ? "__DBT_TEMPLATE_EXPR_" + templates.length + "__"
-      : "/*__DBT_TEMPLATE_" + templates.length + "__*/";
+    const token = expression && expressionPlaceholder ? "__DBT_TEMPLATE_EXPR_" + templates.length + "__" : "/*__DBT_TEMPLATE_" + templates.length + "__*/";
     templates.push(template);
     return token;
   });
   return {
     sql,
-    restore: (formatted) => formatted.replace(/\/\*__DBT_TEMPLATE_(\d+)__\*\/|__DBT_TEMPLATE_EXPR_(\d+)__/g, (token, commentIndex: string | undefined, expressionIndex: string | undefined) => templates[Number(commentIndex ?? expressionIndex)] ?? token)
+    restore: (formatted) =>
+      formatted.replace(
+        /\/\*__DBT_TEMPLATE_(\d+)__\*\/|__DBT_TEMPLATE_EXPR_(\d+)__/g,
+        (token, commentIndex: string | undefined, expressionIndex: string | undefined) => templates[Number(commentIndex ?? expressionIndex)] ?? token,
+      ),
   };
 }
 
@@ -411,7 +567,7 @@ function jinjaIfBlocks(source: string, includeNested = false): JinjaIfBlock[] {
         closeEnd: source.length,
         closed: false,
         topLevel: stack.length === 0,
-        branches: [{ condition: (match[2] ?? "").trim(), start: end, end: source.length }]
+        branches: [{ condition: (match[2] ?? "").trim(), start: end, end: source.length }],
       };
       blocks.push(block);
       stack.push(block);
@@ -518,15 +674,13 @@ function renderedSqlVariants(
   node: DbtNode | undefined,
   config: SqlStyleConfig,
   renderer: TemplateRenderer | undefined,
-  tracking: TemplateSourceTracking
+  tracking: TemplateSourceTracking,
 ): RenderedSqlVariant[] {
   if (config.jinjaRenderMode === "turbo") {
     return turboVariants(source, config.renderVariantLimit).map((variant) => stripTemplateSourceMarkers(variant, tracking));
   }
   if (!node || !renderer) return [stripTemplateSourceMarkers(source, tracking)];
-  const candidates = config.jinjaRenderMode === "symbolic"
-    ? [source, ...symbolicBranchSources(source, config.renderVariantLimit - 1)]
-    : [source];
+  const candidates = config.jinjaRenderMode === "symbolic" ? [source, ...symbolicBranchSources(source, config.renderVariantLimit - 1)] : [source];
   const outputs: RenderedSqlVariant[] = [];
   const seen = new Set<string>();
   for (const candidate of candidates) {
@@ -540,10 +694,14 @@ function renderedSqlVariants(
 
 function languageForDialect(dialect: string): SqlLanguage {
   const normalized = dialect.toLowerCase();
-  const language = normalized === "postgres" || normalized === "postgresql" ? "postgresql"
-    : normalized === "databricks" || normalized === "spark3" ? "spark"
-      : normalized === "starburst" || normalized === "athena" ? "trino"
-      : normalized;
+  const language =
+    normalized === "postgres" || normalized === "postgresql"
+      ? "postgresql"
+      : normalized === "databricks" || normalized === "spark3"
+        ? "spark"
+        : normalized === "starburst" || normalized === "athena"
+          ? "trino"
+          : normalized;
   const supported = new Set<SqlLanguage>(["bigquery", "duckdb", "postgresql", "redshift", "snowflake", "spark", "trino", "sql"]);
   if (!supported.has(language as SqlLanguage)) {
     throw new DbtError("SQL formatting does not support configured dialect " + JSON.stringify(dialect), { code: "SQL_DIALECT_UNSUPPORTED" });
@@ -578,7 +736,7 @@ function formatSource(source: string, config: SqlStyleConfig): string {
     functionCase: "preserve",
     expressionWidth: config.maxLineLength,
     linesBetweenQueries: 1,
-    logicalOperatorNewline: "before"
+    logicalOperatorNewline: "before",
   };
   let formatted: string;
   try {
@@ -586,7 +744,10 @@ function formatSource(source: string, config: SqlStyleConfig): string {
   } catch (error) {
     throw new DbtError("Could not format SQL: " + (error instanceof Error ? error.message : String(error)), { code: "SQL_FORMAT_ERROR", cause: error });
   }
-  formatted = protectedSql.restore(formatted).replace(/[ \t]+\n/g, "\n").trimEnd();
+  formatted = protectedSql
+    .restore(formatted)
+    .replace(/[ \t]+\n/g, "\n")
+    .trimEnd();
   if (config.commaPosition === "leading") formatted = placeLeadingCommas(formatted);
   return formatted.length > 0 ? formatted + "\n" : "";
 }
@@ -630,7 +791,7 @@ function maskNonCode(source: string, preserveStrings = false): string {
       continue;
     }
     const quote = source[index];
-    if (quote === "'" || quote === "\"" || (source.charCodeAt(index) === 96)) {
+    if (quote === "'" || quote === '"' || source.charCodeAt(index) === 96) {
       let endIndex = index + 1;
       while (endIndex < source.length) {
         if (source[endIndex] === quote) {
@@ -653,7 +814,14 @@ function maskNonCode(source: string, preserveStrings = false): string {
   return characters.join("");
 }
 
-function addDiagnostic(source: string, diagnostics: Diagnostic[], code: string, message: string, offset: number, severity: "error" | "warning" = "error"): void {
+function addDiagnostic(
+  source: string,
+  diagnostics: Diagnostic[],
+  code: string,
+  message: string,
+  offset: number,
+  severity: "error" | "warning" = "error",
+): void {
   const position = locationAt(source, offset);
   diagnostics.push({ code, message, line: position.line, column: position.column, severity, offset });
 }
@@ -662,7 +830,7 @@ function mapDiagnosticToSource(
   diagnostic: Diagnostic,
   spans: readonly RenderedTemplateSourceSpan[],
   tracking: TemplateSourceTracking,
-  fallbackFile: string
+  fallbackFile: string,
 ): { filePath: string; diagnostic: Diagnostic } {
   let span = spans.find((candidate) => diagnostic.offset >= candidate.outputStart && diagnostic.offset <= candidate.outputEnd);
   let sourceOffset: number | undefined;
@@ -671,9 +839,7 @@ function mapDiagnosticToSource(
   } else if (spans.length > 0) {
     let distance = Number.POSITIVE_INFINITY;
     for (const candidate of spans) {
-      const candidateDistance = diagnostic.offset < candidate.outputStart
-        ? candidate.outputStart - diagnostic.offset
-        : diagnostic.offset - candidate.outputEnd;
+      const candidateDistance = diagnostic.offset < candidate.outputStart ? candidate.outputStart - diagnostic.offset : diagnostic.offset - candidate.outputEnd;
       if (candidateDistance < distance) {
         span = candidate;
         distance = candidateDistance;
@@ -687,12 +853,15 @@ function mapDiagnosticToSource(
   const position = source === undefined ? { line: 1, column: 1 } : locationAt(source, boundedOffset ?? 0);
   return {
     filePath,
-    diagnostic: { ...diagnostic, line: position.line, column: position.column }
+    diagnostic: { ...diagnostic, line: position.line, column: position.column },
   };
 }
 
 function enabledRules(config: SqlStyleConfig): Set<string> {
-  const canonicalRule = (rule: string): string => RULE_ALIASES.get(rule) ?? rule;
+  const canonicalRule = (rule: string): string => {
+    const normalized = rule.trim().toUpperCase();
+    return RULE_ALIASES.get(normalized) ?? normalized;
+  };
   const enabled = new Set((config.rules.length > 0 ? config.rules : DEFAULT_RULES).map(canonicalRule));
   for (const rule of config.excludeRules) enabled.delete(canonicalRule(rule));
   return enabled;
@@ -723,12 +892,327 @@ function functionMatches(source: string, config: SqlStyleConfig): Array<{ word: 
       const word = match[0] ?? "";
       const index = match.index ?? 0;
       const priorCharacter = code.slice(0, index).trimEnd().at(-1);
-      return priorCharacter !== "."
-        && !SQL_KEYWORDS.has(word.toLowerCase())
-        && !config.functionIgnoreWords.has(word.toLowerCase())
-        && !config.functionIgnoreWordsRegex?.test(word);
+      return (
+        priorCharacter !== "." &&
+        !SQL_KEYWORDS.has(word.toLowerCase()) &&
+        !config.functionIgnoreWords.has(word.toLowerCase()) &&
+        !config.functionIgnoreWordsRegex?.test(word)
+      );
     })
     .map((match) => ({ word: match[0] ?? "", index: match.index ?? 0 }));
+}
+
+type IdentifierAliasKind = "column_alias" | "table_alias";
+
+interface IdentifierTokenMatch {
+  word: string;
+  index: number;
+  aliasKind?: IdentifierAliasKind;
+}
+
+interface IdentifierContextSpan {
+  start?: { start?: number };
+  stop?: { stop?: number };
+}
+
+function identifierAliasKinds(ast: unknown): Map<string, IdentifierAliasKind> {
+  const aliases = new Map<string, IdentifierAliasKind>();
+  const visited = new Set<object>();
+  const tableSourceKinds = new Set(["table", "subquery", "lateral", "graphtable"]);
+  const visit = (value: unknown): void => {
+    if (typeof value !== "object" || value === null || visited.has(value)) return;
+    visited.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    const aliasCst = record.aliasCst as IdentifierContextSpan | undefined;
+    const aliasKind: IdentifierAliasKind | undefined = Object.hasOwn(record, "isStar")
+      ? "column_alias"
+      : typeof record.kind === "string" && tableSourceKinds.has(record.kind)
+        ? "table_alias"
+        : undefined;
+    const start = aliasCst?.start?.start;
+    const stop = aliasCst?.stop?.stop;
+    if (aliasKind && typeof start === "number" && typeof stop === "number") {
+      aliases.set(`${start}:${stop}`, aliasKind);
+    }
+    for (const [key, child] of Object.entries(record)) {
+      if (key === "cst" || key === "aliasCst" || key === "nameCst") continue;
+      visit(child);
+    }
+  };
+  visit(ast);
+  return aliases;
+}
+
+function isQuotedIdentifier(source: string, start: number, end: number, text: string): boolean {
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("`") && text.endsWith("`")) || (text.startsWith("[") && text.endsWith("]")))
+  )
+    return true;
+  const before = source[start - 1];
+  const after = source[end + 1];
+  return (before === "`" && after === "`") || (before === "[" && after === "]");
+}
+
+function identifierTokenText(token: SqlToken): { word: string; index: number } | undefined {
+  const dotPrefix = token.text.startsWith(".") ? 1 : 0;
+  const word = token.text.slice(dotPrefix);
+  if (!/^[\p{L}_][\p{L}\p{N}_$]*$/u.test(word)) return undefined;
+  return { word, index: token.start + dotPrefix };
+}
+
+function lexicalAliasKinds(source: string): Map<string, IdentifierAliasKind> {
+  const code = maskNonCode(source);
+  const aliases = new Map<string, IdentifierAliasKind>();
+  const tableAliasPattern = /\b(?:from|join)\s+[\p{L}_][\p{L}\p{N}_$]*(?:\s*\.\s*[\p{L}_][\p{L}\p{N}_$]*)*\s+(?:as\s+)?([\p{L}_][\p{L}\p{N}_$]*)/giu;
+  for (const match of code.matchAll(tableAliasPattern)) {
+    const word = match[1] ?? "";
+    const start = (match.index ?? 0) + match[0].lastIndexOf(word);
+    if (SQL_KEYWORDS.has(word.toLowerCase())) continue;
+    aliases.set(`${start}:${start + word.length - 1}`, "table_alias");
+  }
+  for (const match of code.matchAll(/\bas\s+([\p{L}_][\p{L}\p{N}_$]*)/giu)) {
+    const word = match[1] ?? "";
+    const start = (match.index ?? 0) + match[0].lastIndexOf(word);
+    const key = `${start}:${start + word.length - 1}`;
+    if (SQL_KEYWORDS.has(word.toLowerCase()) || aliases.has(key) || castTypePosition(code, start)) continue;
+    aliases.set(key, "column_alias");
+  }
+  return aliases;
+}
+
+function lexicalIdentifierMatches(source: string): IdentifierTokenMatch[] {
+  const code = maskNonCode(source);
+  const aliases = lexicalAliasKinds(source);
+  const matches: IdentifierTokenMatch[] = [];
+  for (const match of code.matchAll(/[\p{L}_][\p{L}\p{N}_$]*/gu)) {
+    const word = match[0] ?? "";
+    const index = match.index ?? 0;
+    if (SQL_KEYWORDS.has(word.toLowerCase())) continue;
+    const suffix = code.slice(index + word.length).match(/^\s*(.)/s)?.[1];
+    if (suffix === "(" || isQuotedIdentifier(source, index, index + word.length - 1, word)) continue;
+    const aliasKind = aliases.get(`${index}:${index + word.length - 1}`);
+    matches.push({ word, index, ...(aliasKind ? { aliasKind } : {}) });
+  }
+  return matches;
+}
+
+function applyIdentifierPolicy(matches: IdentifierTokenMatch[], config: SqlStyleConfig): IdentifierTokenMatch[] {
+  return matches.filter((match) => {
+    if (config.identifierIgnoreWords.has(match.word.toLowerCase()) || config.identifierIgnoreWordsRegex?.test(match.word)) return false;
+    switch (config.unquotedIdentifiersPolicy) {
+      case "aliases":
+        return match.aliasKind !== undefined;
+      case "column_aliases":
+        return match.aliasKind === "column_alias";
+      case "table_aliases":
+        return match.aliasKind === "table_alias";
+      default:
+        return true;
+    }
+  });
+}
+
+function identifierMatches(source: string, config: SqlStyleConfig): IdentifierTokenMatch[] {
+  const dialect = resolveDialect(config.dialect);
+  if (!dialect) return applyIdentifierPolicy(lexicalIdentifierMatches(source), config);
+
+  let parsed: ReturnType<typeof parseSql>;
+  try {
+    parsed = parseSql(source, dialect);
+  } catch {
+    return applyIdentifierPolicy(lexicalIdentifierMatches(source), config);
+  }
+  const visibleSource = maskNonCode(source);
+  const aliases = identifierAliasKinds(parsed.ast);
+  const matches: IdentifierTokenMatch[] = [];
+  for (const token of parsed.tokens) {
+    if (token.role !== "identifier" && !(token.role === "keyword" && token.consumedAs === "identifier")) continue;
+    const candidate = identifierTokenText(token);
+    if (!candidate || visibleSource[candidate.index] === " ") continue;
+    const end = candidate.index + candidate.word.length - 1;
+    if (isQuotedIdentifier(source, candidate.index, end, candidate.word)) continue;
+    const aliasKind = aliases.get(`${candidate.index}:${end}`);
+    matches.push({ ...candidate, ...(aliasKind ? { aliasKind } : {}) });
+  }
+  return applyIdentifierPolicy(matches, config);
+}
+
+const SQL_TYPE_WORDS = new Set([
+  "array",
+  "bigint",
+  "bigserial",
+  "binary",
+  "bit",
+  "blob",
+  "bool",
+  "boolean",
+  "bytea",
+  "byteint",
+  "char",
+  "character",
+  "clob",
+  "date",
+  "datetime",
+  "decimal",
+  "double",
+  "enum",
+  "float",
+  "float4",
+  "float8",
+  "geography",
+  "geometry",
+  "image",
+  "int",
+  "int2",
+  "int4",
+  "int8",
+  "int16",
+  "int32",
+  "int64",
+  "integer",
+  "interval",
+  "ipaddress",
+  "ip_prefix",
+  "json",
+  "jsonb",
+  "large",
+  "map",
+  "money",
+  "number",
+  "numeric",
+  "nchar",
+  "ntext",
+  "nvarchar",
+  "object",
+  "precision",
+  "real",
+  "record",
+  "row",
+  "serial",
+  "set",
+  "signed",
+  "smallint",
+  "smallmoney",
+  "smallserial",
+  "string",
+  "struct",
+  "super",
+  "text",
+  "time",
+  "timestamp",
+  "tinyint",
+  "unsigned",
+  "uuid",
+  "varbinary",
+  "variant",
+  "varchar",
+  "varying",
+  "xml",
+  "year",
+]);
+
+function castTypePosition(code: string, index: number): boolean {
+  const prefix = code.slice(0, index);
+  for (const match of prefix.matchAll(/\b(?:cast|safe_cast|try_cast)\s*\(/gi)) {
+    const opening = (match.index ?? 0) + match[0].lastIndexOf("(");
+    let depth = 1;
+    let closing = -1;
+    for (let cursor = opening + 1; cursor < code.length; cursor += 1) {
+      if (code[cursor] === "(") depth += 1;
+      else if (code[cursor] === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          closing = cursor;
+          break;
+        }
+      }
+    }
+    if (closing < index) continue;
+    let innerDepth = 1;
+    let asEnd = -1;
+    for (let cursor = opening + 1; cursor < index; cursor += 1) {
+      if (code[cursor] === "(") innerDepth += 1;
+      else if (code[cursor] === ")") innerDepth -= 1;
+      else if (innerDepth === 1 && /^as\b/i.test(code.slice(cursor, cursor + 3))) {
+        const before = code[cursor - 1] ?? " ";
+        if (!/[\p{L}\p{N}_$]/u.test(before)) asEnd = cursor + 2;
+      }
+    }
+    if (asEnd >= 0 && /^[\s\p{L}\p{N}_$().,<>]*$/u.test(code.slice(asEnd, index))) return true;
+  }
+  return false;
+}
+
+function createTableTypePosition(code: string, index: number): boolean {
+  let opening = -1;
+  for (const match of code.slice(0, index).matchAll(/\bcreate\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?table\b/gi)) {
+    const candidate = code.indexOf("(", (match.index ?? 0) + match[0].length);
+    if (candidate >= 0 && candidate < index) opening = candidate;
+  }
+  if (opening < 0) return false;
+  let depth = 1;
+  let segmentStart = opening + 1;
+  for (let cursor = opening + 1; cursor < index; cursor += 1) {
+    if (code[cursor] === "(") depth += 1;
+    else if (code[cursor] === ")") depth -= 1;
+    else if (code[cursor] === "," && depth === 1) segmentStart = cursor + 1;
+  }
+  if (depth < 1) return false;
+  return /[\p{L}_][\p{L}\p{N}_$]*/u.test(code.slice(segmentStart, index));
+}
+
+function nestedTypePosition(code: string, index: number): boolean {
+  const prefix = code.slice(0, index);
+  return /\b(?:array|map|struct|row|tuple)\s*<[^<>]*$/i.test(prefix);
+}
+
+function knownTypePosition(code: string, index: number, word: string): boolean {
+  if (!SQL_TYPE_WORDS.has(word.toLowerCase())) return false;
+  const prefix = code.slice(0, index);
+  return /::\s*$/.test(prefix) || castTypePosition(code, index) || createTableTypePosition(code, index) || nestedTypePosition(code, index);
+}
+
+function fallbackTypeMatches(source: string, config: SqlStyleConfig): Array<{ word: string; index: number }> {
+  const code = maskNonCode(source);
+  const matches: Array<{ word: string; index: number }> = [];
+  for (const match of code.matchAll(/[\p{L}_][\p{L}\p{N}_$]*/gu)) {
+    const word = match[0] ?? "";
+    const index = match.index ?? 0;
+    if (!knownTypePosition(code, index, word) || isQuotedIdentifier(source, index, index + word.length - 1, word)) continue;
+    if (config.typeIgnoreWords.has(word.toLowerCase()) || config.typeIgnoreWordsRegex?.test(word)) continue;
+    matches.push({ word, index });
+  }
+  return matches;
+}
+
+function typeMatches(source: string, config: SqlStyleConfig): Array<{ word: string; index: number }> {
+  const dialect = resolveDialect(config.dialect);
+  if (!dialect) return fallbackTypeMatches(source, config);
+  let parsed: ReturnType<typeof parseSql>;
+  try {
+    parsed = parseSql(source, dialect);
+  } catch {
+    return fallbackTypeMatches(source, config);
+  }
+  const visibleSource = maskNonCode(source);
+  const matches: Array<{ word: string; index: number }> = [];
+  for (const token of parsed.tokens) {
+    const explicitType = token.consumedAs === "type";
+    const candidate = identifierTokenText(token);
+    if (!candidate || visibleSource[candidate.index] === " ") continue;
+    if (isQuotedIdentifier(source, candidate.index, candidate.index + candidate.word.length - 1, candidate.word)) continue;
+    const knownTypeInContext = knownTypePosition(visibleSource, candidate.index, candidate.word);
+    if (!explicitType && token.role === "keyword" && SQL_KEYWORDS.has(candidate.word.toLowerCase())) continue;
+    if (!explicitType && !knownTypeInContext) continue;
+    if (config.typeIgnoreWords.has(candidate.word.toLowerCase()) || config.typeIgnoreWordsRegex?.test(candidate.word)) continue;
+    matches.push(candidate);
+  }
+  return matches;
 }
 
 type CapitalisationCase = "upper" | "lower" | "capitalise" | "pascal" | "snake" | "camel";
@@ -739,8 +1223,10 @@ function expectedCapitalisation(word: string, policy: string, consistentCase: Ca
   if (effectivePolicy === "lower") return word.toLowerCase();
   if (effectivePolicy === "pascal" || effectivePolicy === "camel") {
     const lowerFirst = effectivePolicy === "camel";
-    return word.replace(/([^a-zA-Z0-9]+|^)([a-zA-Z0-9])([a-zA-Z0-9]*)/g,
-      (_match, separator: string, initial: string, rest: string) => separator + (lowerFirst ? initial.toLowerCase() : initial.toUpperCase()) + rest);
+    return word.replace(
+      /([^a-zA-Z0-9]+|^)([a-zA-Z0-9])([a-zA-Z0-9]*)/g,
+      (_match, separator: string, initial: string, rest: string) => separator + (lowerFirst ? initial.toLowerCase() : initial.toUpperCase()) + rest,
+    );
   }
   if (effectivePolicy === "snake") {
     if (word === word.toUpperCase()) return word.toLowerCase();
@@ -757,16 +1243,44 @@ function consistentCapitalisation(matches: Array<{ word: string; index: number }
   return "upper";
 }
 
+function consistentIdentifierCapitalisation(matches: Array<{ word: string; index: number }>): CapitalisationCase {
+  const counts = new Map<CapitalisationCase, number>();
+  for (const { word } of matches) {
+    const policy: CapitalisationCase | undefined =
+      word === word.toUpperCase()
+        ? "upper"
+        : word === word.toLowerCase()
+          ? "lower"
+          : word === word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+            ? "capitalise"
+            : undefined;
+    if (policy) counts.set(policy, (counts.get(policy) ?? 0) + 1);
+  }
+  let best: CapitalisationCase = "upper";
+  let bestCount = counts.get(best) ?? 0;
+  for (const policy of ["lower", "capitalise"] as const) {
+    const count = counts.get(policy) ?? 0;
+    if (count > bestCount) {
+      best = policy;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
 function fixCapitalisationRules(source: string, config: SqlStyleConfig, rules: Set<string>): string {
   const fixes: Array<{ word: string; index: number; expected: string }> = [];
   const ruleMatches = [
     { rule: "CP01", matches: keywordMatches(source, config), policy: config.keywordPolicy },
+    { rule: "CP02", matches: identifierMatches(source, config), policy: config.identifierPolicy },
     { rule: "CP03", matches: functionMatches(source, config), policy: config.functionPolicy },
-    { rule: "CP04", matches: literalMatches(source, config), policy: config.literalPolicy }
+    { rule: "CP04", matches: literalMatches(source, config), policy: config.literalPolicy },
+    { rule: "CP05", matches: typeMatches(source, config), policy: config.typePolicy },
   ];
   for (const item of ruleMatches) {
     if (!rules.has(item.rule)) continue;
-    const consistentCase = consistentCapitalisation(item.matches);
+    const consistentCase =
+      item.rule === "CP02" || item.rule === "CP05" ? consistentIdentifierCapitalisation(item.matches) : consistentCapitalisation(item.matches);
     for (const match of item.matches) {
       const expected = expectedCapitalisation(match.word, item.policy, consistentCase);
       if (match.word !== expected) fixes.push({ ...match, expected });
@@ -785,17 +1299,61 @@ function lintCapitalisationRule(
   code: string,
   subject: string,
   matches: Array<{ word: string; index: number }>,
-  policy: string
+  policy: string,
 ): void {
-  const consistentCase = consistentCapitalisation(matches);
+  const consistentCase = code === "CP02" || code === "CP05" ? consistentIdentifierCapitalisation(matches) : consistentCapitalisation(matches);
   for (const match of matches) {
     if (match.word === expectedCapitalisation(match.word, policy, consistentCase)) continue;
-    const message = policy === "capitalise"
-      ? subject + " must be capitalised."
-      : ["pascal", "snake", "camel"].includes(policy)
-        ? subject + " must use " + policy + " case."
-      : subject + " must use " + (policy === "consistent" ? "consistent" : policy) + " capitalization.";
+    const message =
+      policy === "capitalise"
+        ? subject + " must be capitalised."
+        : ["pascal", "snake", "camel"].includes(policy)
+          ? subject + " must use " + policy + " case."
+          : subject + " must use " + (policy === "consistent" ? "consistent" : policy) + " capitalization.";
     addDiagnostic(source, diagnostics, code, message, match.index);
+  }
+}
+
+function maskJinjaForSqlParsing(source: string): string {
+  return source.replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, (template) => template.replace(/[^\r\n]/g, " "));
+}
+
+function leadingIndent(source: string, token: SqlToken): string | undefined {
+  const lineStart = source.lastIndexOf("\n", token.start - 1) + 1;
+  const indent = source.slice(lineStart, token.start);
+  return /^[\t ]*$/.test(indent) ? indent : undefined;
+}
+
+function lintIndentationRule(source: string, formatted: string, config: SqlStyleConfig, diagnostics: Diagnostic[]): void {
+  const dialect = resolveDialect(config.dialect) ?? "postgres";
+  let sourceTokens: SqlToken[];
+  let formattedTokens: SqlToken[];
+  try {
+    sourceTokens = parseSql(maskJinjaForSqlParsing(source), dialect).tokens.filter((token) => token.text.trim().length > 0);
+    formattedTokens = parseSql(maskJinjaForSqlParsing(formatted), dialect).tokens.filter((token) => token.text.trim().length > 0);
+  } catch {
+    return;
+  }
+  if (sourceTokens.length !== formattedTokens.length) return;
+  for (let index = 0; index < sourceTokens.length; index += 1) {
+    const sourceToken = sourceTokens[index];
+    const formattedToken = formattedTokens[index];
+    if (!sourceToken || !formattedToken || sourceToken.role !== formattedToken.role || sourceToken.text !== formattedToken.text) return;
+  }
+
+  for (let index = 0; index < sourceTokens.length; index += 1) {
+    const sourceToken = sourceTokens[index];
+    const formattedToken = formattedTokens[index];
+    const previousSourceToken = sourceTokens[index - 1];
+    const previousFormattedToken = formattedTokens[index - 1];
+    if (!sourceToken || !formattedToken) continue;
+    const startsSourceLine = !previousSourceToken || previousSourceToken.line !== sourceToken.line;
+    const startsFormattedLine = !previousFormattedToken || previousFormattedToken.line !== formattedToken.line;
+    if (!startsSourceLine || !startsFormattedLine || sourceToken.line !== formattedToken.line) continue;
+    const sourceIndent = leadingIndent(source, sourceToken);
+    const formattedIndent = leadingIndent(formatted, formattedToken);
+    if (sourceIndent === undefined || formattedIndent === undefined || sourceIndent === formattedIndent) continue;
+    addDiagnostic(source, diagnostics, "LT02", "Indentation differs from the configured layout.", sourceToken.start);
   }
 }
 
@@ -822,9 +1380,13 @@ function lintSource(source: string, formatted: string, config: SqlStyleConfig, r
       addDiagnostic(source, diagnostics, "LT05", "Line exceeds the configured maximum length of " + config.maxLineLength + ".", offset + config.maxLineLength);
     });
   }
+  if (rules.has("LT02")) lintIndentationRule(source, formatted, config, diagnostics);
   if (rules.has("CP01")) lintCapitalisationRule(source, diagnostics, "CP01", "SQL keywords", keywordMatches(source, config), config.keywordPolicy);
+  if (rules.has("CP02"))
+    lintCapitalisationRule(source, diagnostics, "CP02", "Unquoted identifiers", identifierMatches(source, config), config.identifierPolicy);
   if (rules.has("CP03")) lintCapitalisationRule(source, diagnostics, "CP03", "Function names", functionMatches(source, config), config.functionPolicy);
   if (rules.has("CP04")) lintCapitalisationRule(source, diagnostics, "CP04", "Boolean/null literals", literalMatches(source, config), config.literalPolicy);
+  if (rules.has("CP05")) lintCapitalisationRule(source, diagnostics, "CP05", "Data types", typeMatches(source, config), config.typePolicy);
   const dbtRules = ["DBT01", "DBT02", "DBT03", "DBT04", "DBT05"];
   const activeDbtRules = dbtRules.filter((rule) => rules.has(rule));
   if (activeDbtRules.length > 0) lintDbtRules(source, diagnostics, new Set(activeDbtRules));
@@ -862,7 +1424,7 @@ function lintDbtRules(source: string, diagnostics: Diagnostic[], rules: Set<stri
   if (rules.has("DBT02")) {
     const tokens: Array<{ value: string; offset: number; depth: number }> = [];
     let depth = 0;
-    for (let index = 0; index < code.length;) {
+    for (let index = 0; index < code.length; ) {
       const character = code[index] ?? "";
       if (character === "(") {
         depth += 1;
@@ -880,15 +1442,36 @@ function lintDbtRules(source: string, diagnostics: Diagnostic[], rules: Set<stri
         index += (word[0] ?? "").length;
       } else index += 1;
     }
-    const boundaries = new Set(["from", "where", "group", "having", "qualify", "order", "limit", "union", "except", "intersect", "join", "left", "right", "inner", "outer", "full", "cross"]);
+    const boundaries = new Set([
+      "from",
+      "where",
+      "group",
+      "having",
+      "qualify",
+      "order",
+      "limit",
+      "union",
+      "except",
+      "intersect",
+      "join",
+      "left",
+      "right",
+      "inner",
+      "outer",
+      "full",
+      "cross",
+    ]);
     for (let index = 0; index < tokens.length; index += 1) {
       const token = tokens[index]!;
       if (token.value !== "on") continue;
-      const priorJoin = tokens.slice(0, index).reverse().find((candidate) => candidate.depth === token.depth && (candidate.value === "join" || boundaries.has(candidate.value)));
+      const priorJoin = tokens
+        .slice(0, index)
+        .reverse()
+        .find((candidate) => candidate.depth === token.depth && (candidate.value === "join" || boundaries.has(candidate.value)));
       if (priorJoin?.value !== "join") continue;
       for (let next = index + 1; next < tokens.length; next += 1) {
         const candidate = tokens[next]!;
-        if (candidate.depth < token.depth || candidate.depth === token.depth && boundaries.has(candidate.value)) break;
+        if (candidate.depth < token.depth || (candidate.depth === token.depth && boundaries.has(candidate.value))) break;
         if (candidate.depth === token.depth && candidate.value === "or") {
           addDiagnostic(source, diagnostics, "DBT02", "Avoid OR in a JOIN ON condition.", candidate.offset);
           break;
@@ -903,7 +1486,8 @@ function lintDbtRules(source: string, diagnostics: Diagnostic[], rules: Set<stri
   if (rules.has("DBT04")) {
     const visibleStrings = maskNonCode(source, true);
     const pattern = /\b(?:like|ilike)\s+(['"])(?:%|_)[\s\S]*?['"]/gi;
-    for (const match of visibleStrings.matchAll(pattern)) addDiagnostic(source, diagnostics, "DBT04", "Avoid a leading wildcard in LIKE patterns.", match.index ?? 0);
+    for (const match of visibleStrings.matchAll(pattern))
+      addDiagnostic(source, diagnostics, "DBT04", "Avoid a leading wildcard in LIKE patterns.", match.index ?? 0);
   }
   if (rules.has("DBT05")) {
     const pattern = /\b(?:from|join)\s+([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)+)\b/gi;
@@ -916,19 +1500,23 @@ function lintDbtRules(source: string, diagnostics: Diagnostic[], rules: Set<stri
 
 function printLintResults(files: string[], diagnosticsByFile: Map<string, Diagnostic[]>, outputFormat: string): number {
   const orderedFiles = [...new Set([...files, ...diagnosticsByFile.keys()])];
-  const results = orderedFiles.flatMap((file) => (diagnosticsByFile.get(file) ?? []).map((diagnostic) => ({
-    file,
-    code: diagnostic.code,
-    message: diagnostic.message,
-    line: diagnostic.line,
-    column: diagnostic.column,
-    severity: diagnostic.severity
-  })));
+  const results = orderedFiles.flatMap((file) =>
+    (diagnosticsByFile.get(file) ?? []).map((diagnostic) => ({
+      file,
+      code: diagnostic.code,
+      message: diagnostic.message,
+      line: diagnostic.line,
+      column: diagnostic.column,
+      severity: diagnostic.severity,
+    })),
+  );
   if (outputFormat === "json") {
     console.log(JSON.stringify(results, null, 2));
   } else if (outputFormat === "github-annotation") {
     for (const result of results) {
-      console.log("::" + result.severity + " file=" + result.file + ",line=" + result.line + ",col=" + result.column + "::[" + result.code + "] " + result.message);
+      console.log(
+        "::" + result.severity + " file=" + result.file + ",line=" + result.line + ",col=" + result.column + "::[" + result.code + "] " + result.message,
+      );
     }
   } else {
     for (const result of results) {
@@ -944,7 +1532,7 @@ export async function runSqlQualityCommand(
   project: DbtProject,
   discovered?: DiscoveredProject,
   profile?: DbtProfile,
-  adapter?: DbtAdapter
+  adapter?: DbtAdapter,
 ): Promise<number> {
   const isLint = args.command === "lint";
   if (!isLint && args.command !== "format") throw new DbtError("Unknown SQL quality command " + args.command, { code: "CLI_USAGE" });
@@ -960,26 +1548,33 @@ export async function runSqlQualityCommand(
   if (isLint && args.output && !["human", "json", "github-annotation"].includes(args.output)) {
     throw new DbtError("--format must be human, json, or github-annotation for lint", { code: "CLI_USAGE" });
   }
-  const config = parseStyleConfig(args, await findStyleConfig(project, args.configPath));
+  const styleSections = await findStyleConfig(project, args.configPath);
+  const config = parseStyleConfig(args, styleSections);
+  const templater = styleSections.get("sqlfluff")?.get("templater")?.trim() || "jinja";
+  if (templater.toLowerCase() !== "dbt") {
+    const message = `SQLFluff templater '${templater}' is not supported. dbt lint/format only supports SQLFluff templater 'dbt'. Continuing anyway.`;
+    emitDbtWarningOnce("dbt9000", message, `[WARNING][NotSupported (dbt9000)]: ${message}`);
+  }
   const dbtIgnore = await loadDbtIgnore(project.root);
   const requested = args.changed ? [...args.positional, ...changedSqlPaths(project.root, allowsJinjaFileExtensions(project), dbtIgnore)] : args.positional;
   const files = await collectSqlFiles(project, requested, await readIgnorePatterns(project.root), dbtIgnore);
   const nodesByFile = new Map((discovered?.nodes ?? []).map((node) => [path.resolve(node.originalFilePath), node]));
   const sourceTracking = createTemplateSourceTracking();
-  const renderer = isLint && discovered
-    ? new TemplateRenderer({
-        discovered,
-        ...(profile ? { profile } : {}),
-        ...(adapter ? { adapter } : {}),
-        ...(args.vars ? { variables: args.vars } : {}),
-        execute: config.jinjaRenderMode === "symbolic",
-        symbolicIntrospection: config.jinjaRenderMode === "symbolic",
-        emptyIntrospection: config.jinjaRenderMode === "rendered",
-        sourceTracking,
-        contextOverrides: { log: () => "", print: () => "" },
-        which: args.command
-      })
-    : undefined;
+  const renderer =
+    isLint && discovered
+      ? new TemplateRenderer({
+          discovered,
+          ...(profile ? { profile } : {}),
+          ...(adapter ? { adapter } : {}),
+          ...(args.vars ? { variables: args.vars } : {}),
+          execute: config.jinjaRenderMode === "symbolic",
+          symbolicIntrospection: config.jinjaRenderMode === "symbolic",
+          emptyIntrospection: config.jinjaRenderMode === "rendered",
+          sourceTracking,
+          contextOverrides: { log: () => "", print: () => "" },
+          which: args.command,
+        })
+      : undefined;
   if (isLint) {
     const rules = enabledRules(config);
     const sourceRules = new Set([...rules].filter((rule) => rule === "DBT01"));
@@ -993,13 +1588,19 @@ export async function runSqlQualityCommand(
       const node = nodesByFile.get(path.resolve(file));
       const mappedSource = args.fix ? formattedSource : source;
       sourceTracking.sources.set(file, mappedSource);
-      const instrumentedSource = instrumentTemplateSource(mappedSource, [{
-        start: 0,
-        end: mappedSource.length,
-        filePath: file,
-        sourceStart: 0,
-        sourceText: mappedSource
-      }], sourceTracking);
+      const instrumentedSource = instrumentTemplateSource(
+        mappedSource,
+        [
+          {
+            start: 0,
+            end: mappedSource.length,
+            filePath: file,
+            sourceStart: 0,
+            sourceText: mappedSource,
+          },
+        ],
+        sourceTracking,
+      );
       const variants = renderedSqlVariants(instrumentedSource, node, config, renderer, sourceTracking);
       const localDiagnostics: Array<{ filePath: string; diagnostic: Diagnostic }> = [];
       for (const diagnostic of lintSource(mappedSource, formatSource(mappedSource, config), config, sourceRules)) {

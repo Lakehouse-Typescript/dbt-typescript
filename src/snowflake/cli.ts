@@ -40,8 +40,7 @@ interface SnowflakeAnalyticsArguments {
 
 const HELP = `Snowflake Analytics
 
-Usage: snowflake-analytics <command> [options]
-       dbt snowflake analytics <command> [options]
+Usage: dbt-typescript snowflake analytics <command> [options]
 
 Commands:
   warehouse-usage       Summarize warehouse credit usage by period

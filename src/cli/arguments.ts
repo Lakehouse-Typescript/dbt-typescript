@@ -861,9 +861,9 @@ export function parseArguments(args: string[]): CliArguments {
   return output;
 }
 
-export const HELP_TEXT = `dbt
+export const HELP_TEXT = `dbt-typescript
 
-Usage: dbt <command> [options]
+Usage: dbt-typescript <command> [options]
 
 Commands:
   init [<name>]     Create a dbt project and configure an adapter profile
@@ -1243,9 +1243,9 @@ export function commandHelpText(command: string, positional: readonly string[] =
   const description = commandHelpDescription(target);
   const optionSection = [...sharedLines, ...specificLines];
   return [
-    `dbt\n\nUsage: ${usage}\n\n${description}.`,
+    `dbt-typescript\n\nUsage: ${usage.replace(/^dbt /, "dbt-typescript ")}\n\n${description}.`,
     ...(optionSection.length === 0 ? [] : ["\nOptions:", ...optionSection]),
-    "\nUse `dbt --help` to list all commands and shared options."
+    "\nUse `dbt-typescript --help` to list all commands and shared options."
   ].join("\n");
 }
 
@@ -1297,7 +1297,7 @@ _dbt_typescript_completions() {
   fi
   COMPREPLY=( $(compgen -W "$words" -- "$current") )
 }
-complete -F _dbt_typescript_completions dbt dbt-ts dbt-typescript
+complete -F _dbt_typescript_completions dbt-ts dbt-typescript
 `;
 }
 
@@ -1307,7 +1307,7 @@ function zshCompletions(): string {
   const nested = Object.entries(COMPLETION_SUBCOMMANDS)
     .map(([command, values]) => `${command}) candidates=(${shellWords(values, (value) => `'${value}'`)}) ;;`)
     .join("\n      ");
-  return `#compdef dbt dbt-ts dbt-typescript
+  return `#compdef dbt-ts dbt-typescript
 _dbt_typescript_completions() {
   local -a candidates
   if (( CURRENT == 2 )); then
@@ -1324,12 +1324,12 @@ _dbt_typescript_completions() {
     _describe 'dbt option' candidates
   fi
 }
-compdef _dbt_typescript_completions dbt dbt-ts dbt-typescript
+compdef _dbt_typescript_completions dbt-ts dbt-typescript
 `;
 }
 
 function fishCompletions(): string {
-  const programs = ["dbt", "dbt-ts", "dbt-typescript"];
+  const programs = ["dbt-ts", "dbt-typescript"];
   const lines: string[] = ["# dbt shell completions for fish"];
   for (const program of programs) {
     lines.push(`complete -c ${program} -f -n '__fish_use_subcommand' -a '${COMPLETION_COMMANDS.join(" ")}'`);
@@ -1356,7 +1356,7 @@ function powershellCompletions(): string {
     .map(([command, values]) => `    '${command}' { $candidates = @(${values.map((value) => `'${value}'`).join(", ")}) }`)
     .join("\n");
   return `# dbt shell completions for PowerShell
-Register-ArgumentCompleter -Native -CommandName dbt,dbt-ts,dbt-typescript -ScriptBlock {
+Register-ArgumentCompleter -Native -CommandName dbt-ts,dbt-typescript -ScriptBlock {
   param($wordToComplete, $commandAst, $cursorPosition)
   $elements = $commandAst.CommandElements
   $candidates = @(${roots})
@@ -1400,7 +1400,6 @@ ${nested}    } else {
     put ${options}
   }
 }
-set edit:completion:arg-completer[dbt] = $dbt-completer
 set edit:completion:arg-completer[dbt-ts] = $dbt-completer
 set edit:completion:arg-completer[dbt-typescript] = $dbt-completer
 `;
