@@ -267,3 +267,81 @@ test("filters the semantic catalog to metric dependencies", () => {
     ["orders"],
   );
 });
+
+test("normalizes percentage percentile settings before rendering adapter SQL", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  semanticModel.measures[0].agg = "percentile";
+  const p95 = {
+    ...metric,
+    name: "p95_revenue",
+    uniqueId: "metric.analytics.p95_revenue",
+    definition: {
+      type_params: { measure: "net_amount", percentile: 95, percentile_type: "continuous" },
+    },
+  };
+  discovered.metrics = [p95];
+
+  const plan = planMetricFlowQuery({ metrics: ["p95_revenue"], groupBy: [], where: [], orderBy: [] }, discovered, adapter);
+
+  assert.match(plan.sql, /PERCENTILE_CONT\(0\.95\) WITHIN GROUP \(ORDER BY "mf_source"\."net_amount"\) AS "p95_revenue"/);
+});
+
+test("plans cumulative metrics at a coarser requested grain using the configured period aggregation", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  semanticModel.dimensions[1].time_granularity = "day";
+  discovered.nodes[0].columns[2].granularity = "day";
+  discovered.nodes.push({
+    ...discovered.nodes[0],
+    name: "time_spine",
+    uniqueId: "model.analytics.time_spine",
+    alias: "time_spine",
+    timeSpine: { standardGranularityColumn: "date_day", customGranularities: [] },
+    columns: [{ name: "date_day", dataType: "DATE", granularity: "day" }],
+  });
+  discovered.metrics.push({
+    ...metric,
+    name: "month_to_date_revenue",
+    uniqueId: "metric.analytics.month_to_date_revenue",
+    type: "cumulative",
+    definition: {
+      type_params: { input_metric: "revenue", grain_to_date: "month", period_agg: "sum" },
+    },
+    dependencyNames: [{ kind: "metric", name: "revenue" }],
+    dependsOn: [metric.uniqueId],
+  });
+
+  const plan = planMetricFlowQuery({ metrics: ["month_to_date_revenue"], groupBy: ["metric_time__month"], where: [], orderBy: [] }, discovered, adapter);
+
+  assert.match(plan.sql, /SUM\([^\n]*"__mf_cumulative_value"\) OVER \(PARTITION BY DATE_TRUNC\('month'/);
+  assert.match(plan.sql, /"metric_time__month"/);
+  assert.match(plan.sourceRelation, /time_spine/);
+});
+
+test("rejects cumulative windows without metric_time and invalid percentile values", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  discovered.metrics.push({
+    ...metric,
+    name: "rolling_revenue",
+    uniqueId: "metric.analytics.rolling_revenue",
+    type: "cumulative",
+    definition: { type_params: { input_metric: "revenue", window: "7 days" } },
+    dependencyNames: [{ kind: "metric", name: "revenue" }],
+    dependsOn: [metric.uniqueId],
+  });
+  assert.throws(() => planMetricFlowQuery({ metrics: ["rolling_revenue"], groupBy: [], where: [], orderBy: [] }, discovered, adapter), {
+    code: "CUMULATIVE_METRIC_TIME_REQUIRED",
+  });
+
+  semanticModel.measures[0].agg = "percentile";
+  discovered.metrics = [
+    {
+      ...metric,
+      name: "invalid_percentile",
+      uniqueId: "metric.analytics.invalid_percentile",
+      definition: { type_params: { measure: "net_amount", percentile: 101 } },
+    },
+  ];
+  assert.throws(() => planMetricFlowQuery({ metrics: ["invalid_percentile"], groupBy: [], where: [], orderBy: [] }, discovered, adapter), {
+    code: "INVALID_METRIC",
+  });
+});
