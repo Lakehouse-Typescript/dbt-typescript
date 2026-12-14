@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { DbtProject } from "../core/types.js";
 import { DBT_VERSION } from "../core/version.js";
-import { dbtMetadataEnvs } from "../config/environment.js";
+import { dbtMetadataEnvs, redactDbtSecretValues } from "../config/environment.js";
 import { getDbtWarningPolicy } from "../core/warnings.js";
 import { endCliTelemetrySpan, getCliInvocationId, getCliInvocationStartedAt, recordCliAnonymousUsageResource, startCliTelemetrySpan } from "../core/logging.js";
 import type { CatalogArtifact } from "./catalog.js";
@@ -21,7 +21,7 @@ export function makeRunResultTiming(name: string, startedAt: Date, completedAt: 
   return {
     name,
     started_at: startedAt.toISOString(),
-    completed_at: completedAt.toISOString()
+    completed_at: completedAt.toISOString(),
   };
 }
 
@@ -63,14 +63,14 @@ export async function captureRunResults<T>(operation: () => Promise<T>): Promise
       success: true,
       value,
       ...(capture.results === undefined ? {} : { results: capture.results }),
-      ...(capture.catalog === undefined ? {} : { catalog: capture.catalog })
+      ...(capture.catalog === undefined ? {} : { catalog: capture.catalog }),
     };
   } catch (error) {
     return {
       success: false,
       error,
       ...(capture.results === undefined ? {} : { results: capture.results }),
-      ...(capture.catalog === undefined ? {} : { catalog: capture.catalog })
+      ...(capture.catalog === undefined ? {} : { catalog: capture.catalog }),
     };
   }
 }
@@ -91,7 +91,9 @@ export function makeRunResultEntry(options: {
 }): RunResultEntry {
   return {
     status: options.status,
-    timing: options.timings ?? [{ name: options.timingName ?? "execute", started_at: options.startedAt.toISOString(), completed_at: options.completedAt.toISOString() }],
+    timing: options.timings ?? [
+      { name: options.timingName ?? "execute", started_at: options.startedAt.toISOString(), completed_at: options.completedAt.toISOString() },
+    ],
     thread_id: options.threadId ?? "Thread-1",
     execution_time: Math.max(0, (options.completedAt.getTime() - options.startedAt.getTime()) / 1000),
     adapter_response: options.adapterResponse ?? {},
@@ -100,7 +102,7 @@ export function makeRunResultEntry(options: {
     unique_id: options.uniqueId,
     compiled: options.compiledCode === undefined ? null : options.compiledCode !== null,
     compiled_code: options.compiledCode ?? null,
-    relation_name: options.relationName ?? null
+    relation_name: options.relationName ?? null,
   };
 }
 
@@ -149,21 +151,25 @@ export class RunResultsCollector {
     private readonly command: string,
     args: Record<string, unknown> = {},
     private readonly writeJson = true,
-    private readonly adapterType?: string
+    private readonly adapterType?: string,
   ) {
     const capture = runResultCapture.getStore();
     if (capture) capture.results ??= [];
     this.phase = telemetryPhaseForCommand(command);
-    this.telemetryPhaseSpan = startCliTelemetrySpan(this.phase, {
-      command,
-      phase: this.phase,
-      invocation_id: this.invocationId
-    }, { startTime: this.startedAt });
+    this.telemetryPhaseSpan = startCliTelemetrySpan(
+      this.phase,
+      {
+        command,
+        phase: this.phase,
+        invocation_id: this.invocationId,
+      },
+      { startTime: this.startedAt },
+    );
     const warningPolicy = getDbtWarningPolicy();
     this.args = {
       ...(warningPolicy?.warnError ? { warn_error: true } : {}),
       ...(warningPolicy?.warnErrorOptions ? { warn_error_options: warningPolicy.warnErrorOptions } : {}),
-      ...args
+      ...args,
     };
   }
 
@@ -182,7 +188,7 @@ export class RunResultsCollector {
         executionTime: result.execution_time,
         compiledCode: result.compiled_code,
         skipped: nodeOutcome === "skipped",
-        ...(skipReason === undefined ? {} : { skipReason })
+        ...(skipReason === undefined ? {} : { skipReason }),
       });
     }
     const attributes: Record<string, unknown> = {
@@ -191,21 +197,21 @@ export class RunResultsCollector {
       node_outcome: nodeOutcome,
       result_status: result.status,
       ...(testOutcome ? { test_outcome: testOutcome } : {}),
-      ...(skipReason ? { skip_reason: skipReason } : {})
+      ...(skipReason ? { skip_reason: skipReason } : {}),
     };
     const nodeSpan = startCliTelemetrySpan(result.unique_id, attributes, {
       eventType: "v1.public.events.fusion.node.NodeEvaluated",
       ...(this.telemetryPhaseSpan ? { parentSpanId: this.telemetryPhaseSpan.spanId } : {}),
-      startTime: startedAt
+      startTime: startedAt,
     });
     endCliTelemetrySpan(nodeSpan, {
       endTime: completedAt,
       attributes: {
         execution_time: result.execution_time,
         ...(result.failures === null ? {} : { failures: result.failures }),
-        ...(result.relation_name === null ? {} : { relation_name: result.relation_name })
+        ...(result.relation_name === null ? {} : { relation_name: result.relation_name }),
       },
-      outcome: nodeOutcome
+      outcome: nodeOutcome,
     });
   }
 
@@ -221,11 +227,14 @@ export class RunResultsCollector {
         invocation_id: this.invocationId,
         invocation_started_at: this.startedAt.toISOString(),
         env: dbtMetadataEnvs(),
-        ...(this.adapterType === undefined ? {} : { adapter_type: this.adapterType })
+        ...(this.adapterType === undefined ? {} : { adapter_type: this.adapterType }),
       },
-      results: this.results,
+      results: this.results.map((result) => ({
+        ...result,
+        message: result.message === null ? null : redactDbtSecretValues(result.message),
+      })),
       elapsed_time: Math.max(0, (generatedAt.getTime() - this.startedAt.getTime()) / 1000),
-      args: { which: this.command, ...this.args }
+      args: { which: this.command, ...this.args },
     };
     let writeFailed = true;
     try {
@@ -242,7 +251,7 @@ export class RunResultsCollector {
         endCliTelemetrySpan(this.telemetryPhaseSpan, {
           endTime: generatedAt,
           attributes: { result_count: this.results.length },
-          outcome: writeFailed || nodeFailed ? "error" : "success"
+          outcome: writeFailed || nodeFailed ? "error" : "success",
         });
       }
     }

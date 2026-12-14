@@ -66,7 +66,7 @@ function callArguments(expression: string): { name: string; arguments: string[];
 function renderFilterTemplate(template: string): string {
   return template.replace(/\{\{([\s\S]*?)\}\}/g, (whole, rawExpression: string) => {
     const call = callArguments(rawExpression.trim());
-    if (!call || !call.arguments[0]) return whole;
+    if (!call?.arguments[0]) return whole;
     const entityPathMatch = /entity_path\s*=\s*\[([^\]]*)\]/.exec(rawExpression);
     const entityPath = entityPathMatch
       ? [...entityPathMatch[1]!.matchAll(/(['"])(.*?)\1/g)].map((match) => match[2] ?? "")

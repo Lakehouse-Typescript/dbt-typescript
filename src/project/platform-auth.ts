@@ -179,7 +179,7 @@ async function refreshOAuthSession(
   }
   const body = await response.text();
   if (response.status >= 400 && response.status < 500) {
-    throw platformAuthError("dbt Platform credentials have expired; run dbt login to sign in again", "DBT_PLATFORM_AUTH_EXPIRED");
+    throw platformAuthError("dbt Platform credentials have expired; run dbt-typescript login to sign in again", "DBT_PLATFORM_AUTH_EXPIRED");
   }
   if (!response.ok) {
     throw platformAuthError("dbt Platform credential refresh returned HTTP " + response.status + ": " + body.slice(0, 300));
@@ -245,7 +245,7 @@ async function platformCredentialFromSession(environment: NodeJS.ProcessEnv): Pr
   }
   if (firstError !== undefined) throw firstError;
   if (matching.length > 0) {
-    throw platformAuthError("dbt Platform credentials have expired; run dbt login to sign in again", "DBT_PLATFORM_AUTH_EXPIRED");
+    throw platformAuthError("dbt Platform credentials have expired; run dbt-typescript login to sign in again", "DBT_PLATFORM_AUTH_EXPIRED");
   }
   return undefined;
 }
@@ -331,7 +331,7 @@ async function resolvePlatformCredential(environment: NodeJS.ProcessEnv): Promis
 
 function formatExpiry(expiresAt: number): string {
   const remaining = Math.floor((expiresAt - Date.now()) / 1000);
-  if (remaining <= 0) return "expired; run dbt login to sign in again";
+  if (remaining <= 0) return "expired; run dbt-typescript login to sign in again";
   const hours = Math.floor(remaining / 3600);
   const minutes = Math.floor((remaining % 3600) / 60);
   return hours > 0 ? "in " + hours + "h " + minutes + "m" : "in " + minutes + "m";
@@ -357,14 +357,14 @@ export async function showPlatformLoginStatus(environment: NodeJS.ProcessEnv = p
       console.log("Status: unauthenticated");
       console.log("  sources checked (in order):");
       console.log("    1. env vars:       DBT_CLOUD_ACCOUNT_HOST, DBT_CLOUD_TOKEN, DBT_CLOUD_ACCOUNT_ID");
-      console.log("    2. OAuth session:  ~/.dbt/oauth_sessions.json (run dbt login to create one)");
+      console.log("    2. OAuth session:  ~/.dbt/oauth_sessions.json (run dbt-typescript login to create one)");
       console.log("    3. dbt_cloud.yml:  ./dbt_cloud.yml or ~/.dbt/dbt_cloud.yml");
       return 1;
     }
     const message = error instanceof Error ? error.message : String(error);
     if (error instanceof DbtError && error.code === "DBT_PLATFORM_AUTH_EXPIRED") {
       console.log("Status: unauthenticated (credentials expired)");
-      console.log("  run dbt login to re-authenticate");
+      console.log("  run dbt-typescript login to re-authenticate");
     } else {
       console.log("Status: unauthenticated (credential source is invalid: " + message + ")");
     }
@@ -451,7 +451,7 @@ async function authorizationCode(options: {
 }): Promise<{ code: string; accountUrl?: string; redirectUri: string }> {
   console.log("Opening your browser to complete login...");
   console.log(options.authorizationUrl);
-  console.log("If you need to reset your password, complete the reset, then re-run dbt login to finish authenticating.");
+  console.log("If you need to reset your password, complete the reset, then re-run dbt-typescript login to finish authenticating.");
   console.log("\nWaiting for authentication.");
   openBrowser(options.authorizationUrl);
   return new Promise((resolve, reject) => {
@@ -475,7 +475,7 @@ async function authorizationCode(options: {
       const accountUrl = callback.searchParams.get("account_url") ?? undefined;
       if (state !== options.expectedState || !code || options.requireAccountUrl && !accountUrl) {
         response.writeHead(400, { "content-type": "text/html; charset=utf-8" });
-        response.end("<h1>Invalid dbt login response</h1>");
+        response.end("<h1>Invalid dbt-typescript login response</h1>");
         clearTimeout(timer);
         reject(platformAuthError("OAuth callback did not contain a valid state, code, and account URL"));
         return;
@@ -551,14 +551,14 @@ async function saveOAuthSession(session: Record<string, unknown>): Promise<void>
 
 async function runInteractiveLogin(environment: NodeJS.ProcessEnv): Promise<number> {
   if (!process.stdout.isTTY) {
-    throw new DbtError("dbt login requires an interactive terminal", { code: "CLI_USAGE" });
+    throw new DbtError("dbt-typescript login requires an interactive terminal", { code: "CLI_USAGE" });
   }
   const server = createServer();
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(LOOPBACK_PORT, "127.0.0.1", resolve);
   }).catch((error) => {
-    throw platformAuthError("Could not start the dbt login callback on port " + LOOPBACK_PORT, "DBT_PLATFORM_AUTH_FAILED", error);
+    throw platformAuthError("Could not start the dbt-typescript login callback on port " + LOOPBACK_PORT, "DBT_PLATFORM_AUTH_FAILED", error);
   });
   const redirectUri = "http://localhost:" + LOOPBACK_PORT + "/";
   const verifier = randomBytes(32).toString("base64url");

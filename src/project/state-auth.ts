@@ -307,9 +307,7 @@ async function platformCredentialFromSession(config: StateServiceConfig, environ
       await writeFile(filePath, JSON.stringify({ version: 1, sessions: refreshedSessions }), { mode: 0o600 });
       await chmod(filePath, 0o600);
       return { token: accessToken, accountHost: item.accountHost, accountId: item.accountId };
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   return undefined;
 }

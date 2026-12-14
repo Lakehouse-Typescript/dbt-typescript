@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { DbtError } from "../core/errors.js";
@@ -435,7 +436,7 @@ function parseDocument(source: string, filePath: string): Mapping {
 }
 
 async function jsonFiles(directory: string, projectRoot: string, matcher: DbtIgnoreMatcher): Promise<string[]> {
-  let entries;
+  let entries: Dirent[];
   try {
     entries = await readdir(directory, { withFileTypes: true });
   } catch (error) {

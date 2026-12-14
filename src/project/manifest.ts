@@ -4,7 +4,22 @@ import { DbtError } from "../core/errors.js";
 import { escapeRegExp, JINJA_IDENTIFIER_PATTERN } from "../core/jinja-identifiers.js";
 import { toPercentileFraction } from "../core/percentile.js";
 import { DbtRelation } from "../core/relation.js";
-import type { CheckDefinition, DbtAdapter, DbtConstraint, DbtManifest, DbtNode, DbtProject, DbtRef, DbtSourceNode, ExposureDefinition, GroupDefinition, MetricDefinition, ModelConfig, SavedQueryDefinition, SemanticModelDefinition } from "../core/types.js";
+import type {
+  CheckDefinition,
+  DbtAdapter,
+  DbtConstraint,
+  DbtManifest,
+  DbtNode,
+  DbtProject,
+  DbtRef,
+  DbtSourceNode,
+  ExposureDefinition,
+  GroupDefinition,
+  MetricDefinition,
+  ModelConfig,
+  SavedQueryDefinition,
+  SemanticModelDefinition,
+} from "../core/types.js";
 import { DBT_VERSION } from "../core/version.js";
 import { dbtMetadataEnvs } from "../config/environment.js";
 import { projectQuotingPolicyForAdapter } from "../config/project.js";
@@ -20,10 +35,7 @@ export interface ProjectHookReferenceData {
 
 const projectHookReferences = new WeakMap<DiscoveredProject, ReadonlyMap<string, ProjectHookReferenceData>>();
 
-export function setProjectHookReferences(
-  discovered: DiscoveredProject,
-  references: ReadonlyMap<string, ProjectHookReferenceData>
-): void {
+export function setProjectHookReferences(discovered: DiscoveredProject, references: ReadonlyMap<string, ProjectHookReferenceData>): void {
   projectHookReferences.set(discovered, references);
 }
 
@@ -31,12 +43,16 @@ function serializeUnrenderedConfig(config: ModelConfig): Record<string, unknown>
   const specialKeys: Record<string, string> = {
     preHook: "pre-hook",
     postHook: "post-hook",
-    schemaOrigin: "static_analysis_config"
+    schemaOrigin: "static_analysis_config",
   };
-  return Object.fromEntries(Object.entries(config).filter(([key]) => key !== "schemaOriginConfigKey").map(([key, value]) => [
-    specialKeys[key] ?? key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`),
-    key === "schemaOrigin" ? { schema_origin: value } : value
-  ]));
+  return Object.fromEntries(
+    Object.entries(config)
+      .filter(([key]) => key !== "schemaOriginConfigKey")
+      .map(([key, value]) => [
+        specialKeys[key] ?? key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`),
+        key === "schemaOrigin" ? { schema_origin: value } : value,
+      ]),
+  );
 }
 
 function serializeConstraints(constraints: DbtConstraint[] | undefined): Array<Record<string, unknown>> {
@@ -52,15 +68,14 @@ function projectRelationName(
   adapter?: DbtAdapter,
   adapterType?: string | null,
   defaultAdapterType?: string | null,
-  nodeQuoting?: unknown
+  nodeQuoting?: unknown,
 ): string {
   const selectedAdapterType = adapterType ?? adapter?.type ?? defaultAdapterType ?? "duckdb";
   const defaultType = defaultAdapterType ?? adapterType ?? adapter?.type ?? "duckdb";
   const relationAdapter = adapter?.type === selectedAdapterType ? adapter : undefined;
   const projectQuoting = projectQuotingPolicyForAdapter(discovered.project.config, selectedAdapterType, defaultType);
-  const nodeQuotingValue = typeof nodeQuoting === "object" && nodeQuoting !== null && !Array.isArray(nodeQuoting)
-    ? nodeQuoting as Record<string, unknown>
-    : {};
+  const nodeQuotingValue =
+    typeof nodeQuoting === "object" && nodeQuoting !== null && !Array.isArray(nodeQuoting) ? (nodeQuoting as Record<string, unknown>) : {};
   const resolvedQuoting = { ...projectQuoting };
   for (const part of ["database", "schema", "identifier", "snowflake_ignore_case"]) {
     if (typeof nodeQuotingValue[part] === "boolean") resolvedQuoting[part] = nodeQuotingValue[part] as boolean;
@@ -78,8 +93,8 @@ function projectRelationName(
     quotePolicy: {
       database: resolvedQuoting.database ?? quoteByDefault,
       schema: resolvedQuoting.schema ?? quoteByDefault,
-      identifier: resolvedQuoting.identifier ?? quoteByDefault
-    }
+      identifier: resolvedQuoting.identifier ?? quoteByDefault,
+    },
   }).render();
 }
 
@@ -115,7 +130,7 @@ function serializeFunction(node: DbtNode, macroIds: string[], relationName: stri
       name: argument.name,
       data_type: argument.dataType,
       description: argument.description ?? "",
-      default_value: argument.defaultValue ?? null
+      default_value: argument.defaultValue ?? null,
     })),
     returns: { data_type: metadata.returns.dataType, description: metadata.returns.description ?? "" },
     overloads: (node.functionOverloads ?? []).map((overload) => ({
@@ -127,12 +142,12 @@ function serializeFunction(node: DbtNode, macroIds: string[], relationName: stri
         name: argument.name,
         data_type: argument.dataType,
         description: argument.description ?? "",
-        default_value: argument.defaultValue ?? null
+        default_value: argument.defaultValue ?? null,
       })),
       returns: { data_type: overload.metadata.returns.dataType, description: overload.metadata.returns.description ?? "" },
       raw_code: overload.rawCode,
       compiled_code: overload.compiledCode ?? null,
-      compiled_path: overload.compiledCode ? path.join(path.dirname(node.buildPath ?? ""), overload.path).replaceAll("\\", "/") : null
+      compiled_path: overload.compiledCode ? path.join(path.dirname(node.buildPath ?? ""), overload.path).replaceAll("\\", "/") : null,
     })),
     config: {
       enabled: config.enabled ?? true,
@@ -147,7 +162,7 @@ function serializeFunction(node: DbtNode, macroIds: string[], relationName: stri
       volatility: metadata.volatility ?? null,
       tags: node.tags,
       meta: config.meta ?? {},
-      docs: config.docs ?? { show: true, node_color: null }
+      docs: config.docs ?? { show: true, node_color: null },
     },
     tags: node.tags,
     meta: config.meta ?? {},
@@ -155,20 +170,19 @@ function serializeFunction(node: DbtNode, macroIds: string[], relationName: stri
     depends_on: {
       macros: macroIds,
       nodes: node.dependsOn.filter((id) => !id.startsWith("function.")),
-      functions: node.dependsOn.filter((id) => id.startsWith("function."))
+      functions: node.dependsOn.filter((id) => id.startsWith("function.")),
     },
     relation_name: relationName,
-    compiled_path: node.compiledCode ? node.buildPath ?? null : null,
-    created_at: Date.now() / 1000
+    compiled_path: node.compiledCode ? (node.buildPath ?? null) : null,
+    created_at: Date.now() / 1000,
   };
 }
 
 function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknown> {
   const config = node.config;
   const adapter = node.adapter ?? (typeof config.adapter === "string" ? config.adapter : undefined);
-  const contract = typeof config.contract === "object" && config.contract !== null && !Array.isArray(config.contract)
-    ? config.contract as Record<string, unknown>
-    : {};
+  const contract =
+    typeof config.contract === "object" && config.contract !== null && !Array.isArray(config.contract) ? (config.contract as Record<string, unknown>) : {};
   const configForArtifact: Record<string, unknown> = {
     enabled: config.enabled ?? true,
     alias: config.alias ?? node.alias,
@@ -188,7 +202,7 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
     grants: config.grants ?? {},
     persist_docs: config.persistDocs ?? { relation: false, columns: false },
     contract: { ...contract, enforced: contract.enforced === true, alias_types: contract.alias_types !== false },
-    access: config.access ?? "public"
+    access: config.access ?? "protected",
   };
   if (config.schemaOrigin !== undefined) configForArtifact.static_analysis_config = { schema_origin: config.schemaOrigin };
   if (config.sync !== undefined) configForArtifact.sync = config.sync;
@@ -196,25 +210,30 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
     const pointerConfig = config.latestVersionPointer ?? { enabled: true };
     configForArtifact.latest_version_pointer = {
       ...pointerConfig,
-      enabled: pointerConfig.enabled ?? true
+      enabled: pointerConfig.enabled ?? true,
     };
   }
   for (const key of ["error_if", "fail_calc", "limit", "severity", "store_failures", "store_failures_as", "warn_if", "where"]) {
     if (config[key] !== undefined) configForArtifact[key] = config[key];
   }
-  const columns = Object.fromEntries(node.columns.map((column) => [column.name, {
-    name: column.name,
-    description: column.description ?? "",
-    meta: column.meta ?? {},
-    tags: [],
-    quote: column.quote ?? null,
-    ...(column.dataType ? { data_type: column.dataType } : {}),
-    ...(column.codec === undefined ? {} : { codec: column.codec }),
-    ...(column.ttl === undefined ? {} : { ttl: column.ttl }),
-    ...(column.granularity ? { granularity: column.granularity } : {}),
-    constraints: serializeConstraints(column.constraints),
-    config: { meta: column.meta ?? {}, tags: [] }
-  }]));
+  const columns = Object.fromEntries(
+    node.columns.map((column) => [
+      column.name,
+      {
+        name: column.name,
+        description: column.description ?? "",
+        meta: column.meta ?? {},
+        tags: [],
+        quote: column.quote ?? null,
+        ...(column.dataType ? { data_type: column.dataType } : {}),
+        ...(column.codec === undefined ? {} : { codec: column.codec }),
+        ...(column.ttl === undefined ? {} : { ttl: column.ttl }),
+        ...(column.granularity ? { granularity: column.granularity } : {}),
+        constraints: serializeConstraints(column.constraints),
+        config: { meta: column.meta ?? {}, tags: [] },
+      },
+    ]),
+  );
 
   if (node.resourceType === "seed") {
     return {
@@ -249,7 +268,7 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
       doc_blocks: [],
       root_path: node.rootPath,
       depends_on: { macros: macroIds },
-      defer_relation: null
+      defer_relation: null,
     };
   }
 
@@ -263,10 +282,11 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
       target_database: config.target_database ?? config.targetDatabase ?? null,
       updated_at: config.updated_at ?? config.updatedAt ?? null,
       check_cols: config.check_cols ?? config.checkCols ?? null,
-      ...(typeof (config.snapshot_meta_column_names ?? config.snapshotMetaColumnNames) === "object" && (config.snapshot_meta_column_names ?? config.snapshotMetaColumnNames) !== null
+      ...(typeof (config.snapshot_meta_column_names ?? config.snapshotMetaColumnNames) === "object" &&
+      (config.snapshot_meta_column_names ?? config.snapshotMetaColumnNames) !== null
         ? { snapshot_meta_column_names: config.snapshot_meta_column_names ?? config.snapshotMetaColumnNames }
         : {}),
-      dbt_valid_to_current: config.dbt_valid_to_current ?? null
+      dbt_valid_to_current: config.dbt_valid_to_current ?? null,
     };
     return {
       ...(adapter ? { adapter } : {}),
@@ -305,16 +325,16 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
       depends_on: {
         macros: macroIds,
         nodes: node.dependsOn.filter((id) => !id.startsWith("function.")),
-        functions: node.dependsOn.filter((id) => id.startsWith("function."))
+        functions: node.dependsOn.filter((id) => id.startsWith("function.")),
       },
-      compiled_path: node.compiledCode ? node.buildPath ?? null : null,
+      compiled_path: node.compiledCode ? (node.buildPath ?? null) : null,
       compiled: node.compiledCode !== undefined,
       compiled_code: node.compiledCode ?? null,
       extra_ctes_injected: false,
       extra_ctes: [],
       _pre_injected_sql: node.compiledCode ?? node.rawCode,
       contract: { enforced: false, alias_types: true, checksum: null },
-      defer_relation: null
+      defer_relation: null,
     };
   }
 
@@ -352,48 +372,56 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
     depends_on: {
       macros: macroIds,
       nodes: node.dependsOn.filter((id) => !id.startsWith("function.")),
-      functions: node.dependsOn.filter((id) => id.startsWith("function."))
+      functions: node.dependsOn.filter((id) => id.startsWith("function.")),
     },
-    compiled_path: node.compiledCode ? node.buildPath ?? null : null,
+    compiled_path: node.compiledCode ? (node.buildPath ?? null) : null,
     compiled: node.compiledCode !== undefined,
     compiled_code: node.compiledCode ?? null,
     extra_ctes_injected: false,
-    extra_ctes: []
+    extra_ctes: [],
   };
   if (node.resourceType === "test") {
     return {
       ...base,
       patch_path: null,
       _pre_injected_sql: node.compiledCode ?? node.rawCode,
-      ...(node.testMetadata ? {
-        attached_node: node.testMetadata.attachedNode,
-        column_name: node.testMetadata.columnName ?? null,
-        test_metadata: {
-          name: node.testMetadata.name,
-          kwargs: node.testMetadata.kwargs,
-          namespace: node.testMetadata.namespace ?? null
-        }
-      } : {}),
-      contract: { enforced: false, alias_types: true, checksum: null }
+      ...(node.testMetadata
+        ? {
+            attached_node: node.testMetadata.attachedNode,
+            column_name: node.testMetadata.columnName ?? null,
+            test_metadata: {
+              name: node.testMetadata.name,
+              kwargs: node.testMetadata.kwargs,
+              namespace: node.testMetadata.namespace ?? null,
+            },
+          }
+        : {}),
+      contract: { enforced: false, alias_types: true, checksum: null },
     };
   }
   return {
     ...base,
-    contract: { enforced: config.contract && typeof config.contract === "object" ? Boolean((config.contract as Record<string, unknown>).enforced) : false, alias_types: true, checksum: null },
-    access: config.access ?? "public",
+    contract: {
+      enforced: config.contract && typeof config.contract === "object" ? Boolean((config.contract as Record<string, unknown>).enforced) : false,
+      alias_types: true,
+      checksum: null,
+    },
+    access: config.access ?? "protected",
     constraints: serializeConstraints(node.constraints),
     version: node.version ?? null,
     latest_version: node.latestVersion ?? null,
     deprecation_date: node.deprecationDate ?? null,
     defer_relation: null,
     primary_key: [],
-    time_spine: node.timeSpine ? {
-      standard_granularity_column: node.timeSpine.standardGranularityColumn,
-      custom_granularities: node.timeSpine.customGranularities.map((granularity) => ({
-        name: granularity.name,
-        column_name: granularity.columnName
-      }))
-    } : null
+    time_spine: node.timeSpine
+      ? {
+          standard_granularity_column: node.timeSpine.standardGranularityColumn,
+          custom_granularities: node.timeSpine.customGranularities.map((granularity) => ({
+            name: granularity.name,
+            column_name: granularity.columnName,
+          })),
+        }
+      : null,
   };
 }
 
@@ -418,25 +446,30 @@ function serializeSource(source: DbtSourceNode): Record<string, unknown> {
       database: source.quoting?.database ?? null,
       schema: source.quoting?.schema ?? null,
       identifier: source.quoting?.identifier ?? null,
-      column: null
+      column: null,
     },
     loaded_at_field: source.loadedAtField ?? null,
     loaded_at_query: source.loadedAtQuery ?? null,
     freshness: source.freshness ?? null,
     external: source.external ?? null,
     description: source.description,
-    columns: Object.fromEntries(source.columns.map((column) => [column.name, {
-      name: column.name,
-      description: column.description ?? "",
-      meta: column.meta ?? {},
-      tags: [],
-      quote: column.quote ?? null,
-      ...(column.dataType ? { data_type: column.dataType } : {}),
-      ...(column.codec === undefined ? {} : { codec: column.codec }),
-      ...(column.ttl === undefined ? {} : { ttl: column.ttl }),
-      constraints: serializeConstraints(column.constraints),
-      config: { meta: column.meta ?? {}, tags: [] }
-    }])),
+    columns: Object.fromEntries(
+      source.columns.map((column) => [
+        column.name,
+        {
+          name: column.name,
+          description: column.description ?? "",
+          meta: column.meta ?? {},
+          tags: [],
+          quote: column.quote ?? null,
+          ...(column.dataType ? { data_type: column.dataType } : {}),
+          ...(column.codec === undefined ? {} : { codec: column.codec }),
+          ...(column.ttl === undefined ? {} : { ttl: column.ttl }),
+          constraints: serializeConstraints(column.constraints),
+          config: { meta: column.meta ?? {}, tags: [] },
+        },
+      ]),
+    ),
     meta: source.config.meta ?? {},
     source_meta: source.sourceMeta ?? {},
     tags: source.tags,
@@ -450,12 +483,12 @@ function serializeSource(source: DbtSourceNode): Record<string, unknown> {
       meta: source.config.meta ?? {},
       tags: source.tags,
       ...(source.config.schemaOrigin === undefined ? {} : { static_analysis_config: { schema_origin: source.config.schemaOrigin } }),
-      ...(source.config.sync === undefined ? {} : { sync: source.config.sync })
+      ...(source.config.sync === undefined ? {} : { sync: source.config.sync }),
     },
     unrendered_config: serializeUnrenderedConfig(source.unrenderedConfig ?? source.config),
     relation_name: null,
     created_at: Date.now() / 1000,
-    doc_blocks: []
+    doc_blocks: [],
   };
 }
 
@@ -478,7 +511,7 @@ function serializeExposure(exposure: ExposureDefinition): Record<string, unknown
     config: {
       enabled: exposure.config.enabled ?? true,
       tags: exposure.tags,
-      meta: exposure.meta
+      meta: exposure.meta,
     },
     unrendered_config: exposure.config,
     url: exposure.url ?? null,
@@ -486,11 +519,11 @@ function serializeExposure(exposure: ExposureDefinition): Record<string, unknown
     refs: exposure.refs.map((ref) => ({
       name: ref.name,
       package: ref.packageName ?? null,
-      version: ref.version ?? null
+      version: ref.version ?? null,
     })),
     sources: exposure.sources.map((source) => [...source]),
     metrics: exposure.metrics.map((metric) => [...metric]),
-    created_at: Date.now() / 1000
+    created_at: Date.now() / 1000,
   };
 }
 
@@ -504,7 +537,7 @@ function serializeGroup(group: GroupDefinition): Record<string, unknown> {
     unique_id: group.uniqueId,
     owner: group.owner,
     description: group.description ?? null,
-    config: { meta: group.meta }
+    config: { meta: group.meta },
   };
 }
 
@@ -525,7 +558,7 @@ export function serializeCheck(check: CheckDefinition): Record<string, unknown> 
     meta: check.meta,
     raw_code: check.rawCode,
     checksum: check.checksum,
-    created_at: Date.now() / 1000
+    created_at: Date.now() / 1000,
   };
 }
 
@@ -540,12 +573,14 @@ function serializeSemanticModel(semanticModel: SemanticModelDefinition, nodesByI
     unique_id: semanticModel.uniqueId,
     fqn: semanticModel.fqn,
     model: semanticModel.modelUniqueId,
-    node_relation: model ? {
-      alias: model.alias,
-      schema_name: model.schema,
-      database: model.database,
-      relation_name: null
-    } : null,
+    node_relation: model
+      ? {
+          alias: model.alias,
+          schema_name: model.schema,
+          database: model.database,
+          relation_name: null,
+        }
+      : null,
     description: semanticModel.description,
     label: semanticModel.label ?? null,
     defaults: semanticModel.defaults ?? null,
@@ -557,44 +592,85 @@ function serializeSemanticModel(semanticModel: SemanticModelDefinition, nodesByI
     config: {
       enabled: semanticModel.enabled,
       group: semanticModel.config.group ?? null,
-      meta: semanticModel.meta
+      meta: semanticModel.meta,
     },
     group: semanticModel.config.group ?? null,
     meta: semanticModel.meta,
     tags: semanticModel.tags,
     depends_on: { macros: [], nodes: semanticModel.dependsOn },
-    created_at: Date.now() / 1000
+    created_at: Date.now() / 1000,
   };
 }
 
 function metricMapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function metricFilter(value: unknown): unknown {
-  return typeof value === "string" ? { where_filters: [{ where_sql_template: value }] } : value ?? null;
+  return typeof value === "string" ? { where_filters: [{ where_sql_template: value }] } : (value ?? null);
 }
 
 function metricTimeWindow(value: unknown, metric: MetricDefinition): unknown {
   if (typeof value !== "string") return value;
   const match = /^\s*(\d+)\s*([a-z]+)\s*$/i.exec(value);
-  if (!match) throw new DbtError(`Metric ${metric.name} uses an invalid time window ${JSON.stringify(value)}`, { code: "INVALID_METRIC_WINDOW", filePath: metric.originalFilePath });
+  if (!match)
+    throw new DbtError(`Metric ${metric.name} uses an invalid time window ${JSON.stringify(value)}`, {
+      code: "INVALID_METRIC_WINDOW",
+      filePath: metric.originalFilePath,
+    });
   const unit = (match[2] ?? "").toLowerCase();
   const granularityByUnit: Record<string, string> = {
-    ns: "nanosecond", nanosecond: "nanosecond", nanoseconds: "nanosecond",
-    us: "microsecond", microsecond: "microsecond", microseconds: "microsecond",
-    ms: "millisecond", millisecond: "millisecond", milliseconds: "millisecond",
-    s: "second", sec: "second", secs: "second", second: "second", seconds: "second",
-    m: "minute", min: "minute", mins: "minute", minute: "minute", minutes: "minute",
-    h: "hour", hr: "hour", hrs: "hour", hour: "hour", hours: "hour",
-    d: "day", day: "day", days: "day",
-    w: "week", wk: "week", wks: "week", week: "week", weeks: "week",
-    mo: "month", mos: "month", month: "month", months: "month",
-    q: "quarter", quarter: "quarter", quarters: "quarter",
-    y: "year", yr: "year", yrs: "year", year: "year", years: "year"
+    ns: "nanosecond",
+    nanosecond: "nanosecond",
+    nanoseconds: "nanosecond",
+    us: "microsecond",
+    microsecond: "microsecond",
+    microseconds: "microsecond",
+    ms: "millisecond",
+    millisecond: "millisecond",
+    milliseconds: "millisecond",
+    s: "second",
+    sec: "second",
+    secs: "second",
+    second: "second",
+    seconds: "second",
+    m: "minute",
+    min: "minute",
+    mins: "minute",
+    minute: "minute",
+    minutes: "minute",
+    h: "hour",
+    hr: "hour",
+    hrs: "hour",
+    hour: "hour",
+    hours: "hour",
+    d: "day",
+    day: "day",
+    days: "day",
+    w: "week",
+    wk: "week",
+    wks: "week",
+    week: "week",
+    weeks: "week",
+    mo: "month",
+    mos: "month",
+    month: "month",
+    months: "month",
+    q: "quarter",
+    quarter: "quarter",
+    quarters: "quarter",
+    y: "year",
+    yr: "year",
+    yrs: "year",
+    year: "year",
+    years: "year",
   };
   const granularity = granularityByUnit[unit];
-  if (!granularity) throw new DbtError(`Metric ${metric.name} uses an unsupported time window unit ${JSON.stringify(unit)}`, { code: "INVALID_METRIC_WINDOW", filePath: metric.originalFilePath });
+  if (!granularity)
+    throw new DbtError(`Metric ${metric.name} uses an unsupported time window unit ${JSON.stringify(unit)}`, {
+      code: "INVALID_METRIC_WINDOW",
+      filePath: metric.originalFilePath,
+    });
   return { count: Number(match[1]), granularity };
 }
 
@@ -621,7 +697,7 @@ function normalizeConstantProperties(value: unknown): unknown {
   if (Object.keys(properties).length === 0) return value;
   return Object.entries(properties).map(([baseProperty, conversionProperty]) => ({
     base_property: baseProperty,
-    conversion_property: String(conversionProperty)
+    conversion_property: String(conversionProperty),
   }));
 }
 
@@ -634,7 +710,7 @@ function normalizeMetricTypeParams(metric: MetricDefinition): Record<string, unk
       semantic_model: metric.semanticModelName,
       agg: definition.agg,
       expr: definition.expr === undefined || definition.expr === null ? null : String(definition.expr),
-      agg_time_dimension: definition.agg_time_dimension ?? metric.aggTimeDimension ?? null
+      agg_time_dimension: definition.agg_time_dimension ?? metric.aggTimeDimension ?? null,
     };
     const percentile = definition.percentile ?? metricMapping(definition.type_params).percentile;
     const percentileType = definition.percentile_type ?? metricMapping(definition.type_params).percentile_type;
@@ -650,7 +726,7 @@ function normalizeMetricTypeParams(metric: MetricDefinition): Record<string, unk
       aggregation.non_additive_dimension = {
         name: nonAdditive.name,
         window_choice: nonAdditive.window_choice ?? nonAdditive.window_agg,
-        window_groupings: nonAdditive.window_groupings ?? nonAdditive.group_by ?? []
+        window_groupings: nonAdditive.window_groupings ?? nonAdditive.group_by ?? [],
       };
     }
     typeParams.metric_aggregation_params = aggregation;
@@ -658,7 +734,7 @@ function normalizeMetricTypeParams(metric: MetricDefinition): Record<string, unk
 
     const measureOptions = {
       ...(typeof definition.join_to_timespine === "boolean" ? { join_to_timespine: definition.join_to_timespine } : {}),
-      ...(typeof definition.fill_nulls_with === "number" || definition.fill_nulls_with === null ? { fill_nulls_with: definition.fill_nulls_with } : {})
+      ...(typeof definition.fill_nulls_with === "number" || definition.fill_nulls_with === null ? { fill_nulls_with: definition.fill_nulls_with } : {}),
     };
     if (Object.keys(measureOptions).length > 0) {
       const existing = normalizeMetricInput(typeParams.measure, metric, true);
@@ -675,7 +751,8 @@ function normalizeMetricTypeParams(metric: MetricDefinition): Record<string, unk
   const inputMetrics = definition.input_metrics ?? (metric.type === "derived" ? definition.metrics : undefined);
   if (Array.isArray(inputMetrics)) typeParams.metrics = inputMetrics.map((input) => normalizeMetricInput(input, metric)).filter((input) => input !== undefined);
   delete typeParams.input_metrics;
-  if (Array.isArray(typeParams.metrics)) typeParams.metrics = typeParams.metrics.map((input) => normalizeMetricInput(input, metric)).filter((input) => input !== undefined);
+  if (Array.isArray(typeParams.metrics))
+    typeParams.metrics = typeParams.metrics.map((input) => normalizeMetricInput(input, metric)).filter((input) => input !== undefined);
 
   if (metric.type === "cumulative") {
     const cumulative = { ...metricMapping(typeParams.cumulative_type_params) };
@@ -708,7 +785,8 @@ function normalizeMetricTypeParams(metric: MetricDefinition): Record<string, unk
   }
 
   if (typeParams.measure !== undefined) typeParams.measure = normalizeMetricInput(typeParams.measure, metric, true);
-  if (Array.isArray(typeParams.input_measures)) typeParams.input_measures = typeParams.input_measures.map((input) => normalizeMetricInput(input, metric, true)).filter((input) => input !== undefined);
+  if (Array.isArray(typeParams.input_measures))
+    typeParams.input_measures = typeParams.input_measures.map((input) => normalizeMetricInput(input, metric, true)).filter((input) => input !== undefined);
   if (typeParams.numerator !== undefined) typeParams.numerator = normalizeMetricInput(typeParams.numerator, metric);
   if (typeParams.denominator !== undefined) typeParams.denominator = normalizeMetricInput(typeParams.denominator, metric);
   if (typeParams.cumulative_type_params) {
@@ -750,14 +828,14 @@ function serializeMetric(metric: MetricDefinition): Record<string, unknown> {
     config: {
       enabled: metric.enabled,
       group: metric.config.group ?? null,
-      meta: metric.meta
+      meta: metric.meta,
     },
     group: metric.config.group ?? null,
     unrendered_config: metric.config,
     sources: [],
     depends_on: { macros: [], nodes: metric.dependsOn },
     refs: [],
-    created_at: Date.now() / 1000
+    created_at: Date.now() / 1000,
   };
 }
 
@@ -781,11 +859,11 @@ function serializeSavedQuery(savedQuery: SavedQueryDefinition): Record<string, u
       enabled: savedQuery.enabled,
       group: savedQuery.config.group ?? null,
       tags: savedQuery.tags,
-      meta: savedQuery.meta
+      meta: savedQuery.meta,
     },
     unrendered_config: savedQuery.config,
     depends_on: { macros: [], nodes: savedQuery.dependsOn },
-    created_at: Date.now() / 1000
+    created_at: Date.now() / 1000,
   };
 }
 
@@ -843,7 +921,7 @@ function serializeProjectHookOperation(options: {
     refs: (options.references?.refs ?? []).map((ref) => ({
       name: ref[0],
       ...(ref[1] ? { package: ref[1] } : {}),
-      version: ref[2] ?? null
+      version: ref[2] ?? null,
     })),
     sources: (options.references?.sources ?? []).map((source) => [...source]),
     metrics: [],
@@ -855,32 +933,62 @@ function serializeProjectHookOperation(options: {
     extra_ctes_injected: false,
     extra_ctes: [],
     _pre_injected_sql: options.rawCode,
-    contract: { enforced: false, alias_types: true, checksum: null }
+    contract: { enforced: false, alias_types: true, checksum: null },
   };
 }
 
-export function buildManifest(discovered: DiscoveredProject, options: { adapter?: DbtAdapter; adapters?: ReadonlyMap<string, DbtAdapter>; adapterType?: string; targetDatabase?: string | null; targetSchema?: string; invocationId?: string; invocationStartedAt?: Date } = {}): DbtManifest {
+export function buildManifest(
+  discovered: DiscoveredProject,
+  options: {
+    adapter?: DbtAdapter;
+    adapters?: ReadonlyMap<string, DbtAdapter>;
+    adapterType?: string;
+    targetDatabase?: string | null;
+    targetSchema?: string;
+    invocationId?: string;
+    invocationStartedAt?: Date;
+  } = {},
+): DbtManifest {
   const defaultAdapterType = options.adapterType ?? options.adapter?.type ?? "duckdb";
   options.adapter?.setProjectQuotingPolicy?.(projectQuotingPolicyForAdapter(discovered.project.config, options.adapter.type, defaultAdapterType));
   for (const [adapterType, adapter] of options.adapters ?? []) {
     adapter.setProjectQuotingPolicy?.(projectQuotingPolicyForAdapter(discovered.project.config, adapterType, defaultAdapterType));
   }
   const invocationId = options.invocationId ?? randomUUID();
-  const macroDefinitions = new Map<string, { name: string; packageName: string; source: string; filePath: string; projectRoot: string; relativePath: string; args: string[] }>();
+  const macroDefinitions = new Map<
+    string,
+    { name: string; packageName: string; source: string; filePath: string; projectRoot: string; relativePath: string; args: string[] }
+  >();
   const macrosByName = new Map<string, Array<{ name: string; packageName: string }>>();
   for (const file of discovered.macroFiles) {
     for (const signature of macroSignaturesInSource(file.source)) {
       const name = signature.name;
       const macroId = `macro.${file.packageName}.${name}`;
-      if (macroDefinitions.has(macroId)) throw new DbtError(`Macro ${JSON.stringify(name)} is defined more than once in ${file.packageName}`, { code: "DUPLICATE_MACRO", filePath: file.absolutePath });
-      macroDefinitions.set(macroId, { name, packageName: file.packageName, source: signature.source, filePath: file.absolutePath, projectRoot: file.projectRoot, relativePath: file.relativePath, args: signature.args });
+      if (macroDefinitions.has(macroId))
+        throw new DbtError(`Macro ${JSON.stringify(name)} is defined more than once in ${file.packageName}`, {
+          code: "DUPLICATE_MACRO",
+          filePath: file.absolutePath,
+        });
+      macroDefinitions.set(macroId, {
+        name,
+        packageName: file.packageName,
+        source: signature.source,
+        filePath: file.absolutePath,
+        projectRoot: file.projectRoot,
+        relativePath: file.relativePath,
+        args: signature.args,
+      });
       macrosByName.set(name, [...(macrosByName.get(name) ?? []), { name, packageName: file.packageName }]);
     }
   }
   for (const test of discovered.genericTests) {
     const name = `test_${test.name}`;
     const macroId = `macro.${test.packageName}.${name}`;
-    if (macroDefinitions.has(macroId)) throw new DbtError(`Macro ${JSON.stringify(name)} is defined more than once in ${test.packageName}`, { code: "DUPLICATE_MACRO", filePath: test.absolutePath });
+    if (macroDefinitions.has(macroId))
+      throw new DbtError(`Macro ${JSON.stringify(name)} is defined more than once in ${test.packageName}`, {
+        code: "DUPLICATE_MACRO",
+        filePath: test.absolutePath,
+      });
     macroDefinitions.set(macroId, {
       name,
       packageName: test.packageName,
@@ -888,7 +996,7 @@ export function buildManifest(discovered: DiscoveredProject, options: { adapter?
       filePath: test.absolutePath,
       projectRoot: test.projectRoot,
       relativePath: test.relativePath,
-      args: test.args.map((argument) => argument.name)
+      args: test.args.map((argument) => argument.name),
     });
     macrosByName.set(name, [...(macrosByName.get(name) ?? []), { name, packageName: test.packageName }]);
   }
@@ -904,17 +1012,20 @@ export function buildManifest(discovered: DiscoveredProject, options: { adapter?
     }
     for (const [name, candidates] of macrosByName) {
       if (!new RegExp(String.raw`(?<![.\p{XID_Continue}_])${escapeRegExp(name)}(?![\p{XID_Continue}_])\s*\(`, "u").test(unqualifiedSource)) continue;
-      const selected = candidates.find((macro) => macro.packageName === packageName)
-        ?? candidates.find((macro) => macro.packageName === discovered.project.config.name)
-        ?? candidates[0];
+      const selected =
+        candidates.find((macro) => macro.packageName === packageName) ??
+        candidates.find((macro) => macro.packageName === discovered.project.config.name) ??
+        candidates[0];
       if (selected) ids.add(`macro.${selected.packageName}.${name}`);
     }
     return [...ids];
   };
-  const functionMacroIdsFor = (node: DbtNode): string[] => [...new Set([
-    ...macroIdsFor(node.rawCode, node.packageName),
-    ...(node.functionOverloads ?? []).flatMap((overload) => macroIdsFor(overload.rawCode, node.packageName))
-  ])];
+  const functionMacroIdsFor = (node: DbtNode): string[] => [
+    ...new Set([
+      ...macroIdsFor(node.rawCode, node.packageName),
+      ...(node.functionOverloads ?? []).flatMap((overload) => macroIdsFor(overload.rawCode, node.packageName)),
+    ]),
+  ];
   const functionRelationName = (node: DbtNode): string => {
     const adapterType = nodeAdapterType(node, defaultAdapterType);
     const adapter = options.adapters?.get(adapterType) ?? (options.adapter?.type === adapterType ? options.adapter : undefined);
@@ -924,81 +1035,117 @@ export function buildManifest(discovered: DiscoveredProject, options: { adapter?
       adapter,
       adapterType,
       defaultAdapterType,
-      node.config.quoting
+      node.config.quoting,
     );
   };
-  const macros = Object.fromEntries([...macroDefinitions.values()].map((macro) => {
-    const macroId = `macro.${macro.packageName}.${macro.name}`;
-    const calls = macroIdsFor(macro.source, macro.packageName).filter((id) => id !== macroId);
-    const properties = discovered.macroProperties.get(`${macro.packageName}.${macro.name}`);
-    const documentedArguments = properties?.arguments;
-    return [macroId, {
-      name: macro.name,
-      resource_type: "macro",
-      package_name: macro.packageName,
-      path: macro.relativePath,
-      original_file_path: pathRelative(macro.projectRoot, macro.filePath),
-      unique_id: macroId,
-      macro_sql: macro.source,
-      depends_on: { macros: calls },
-      description: properties?.description ?? "",
-      meta: properties?.meta ?? {},
-      docs: { show: properties?.docsShow ?? true, node_color: properties?.nodeColor ?? null },
-      patch_path: properties?.patchPath ?? null,
-      arguments: documentedArguments
-        ? documentedArguments.map((argument) => ({ name: argument.name, type: argument.type ?? null, description: argument.description ?? "" }))
-        : macro.args.map((name) => ({ name, type: null, description: "" })),
-      created_at: Date.now() / 1000,
-      supported_languages: ["sql"]
-    }];
-  }));
+  const macros = Object.fromEntries(
+    [...macroDefinitions.values()].map((macro) => {
+      const macroId = `macro.${macro.packageName}.${macro.name}`;
+      const calls = macroIdsFor(macro.source, macro.packageName).filter((id) => id !== macroId);
+      const properties = discovered.macroProperties.get(`${macro.packageName}.${macro.name}`);
+      const documentedArguments = properties?.arguments;
+      return [
+        macroId,
+        {
+          name: macro.name,
+          resource_type: "macro",
+          package_name: macro.packageName,
+          path: macro.relativePath,
+          original_file_path: pathRelative(macro.projectRoot, macro.filePath),
+          unique_id: macroId,
+          macro_sql: macro.source,
+          depends_on: { macros: calls },
+          description: properties?.description ?? "",
+          meta: properties?.meta ?? {},
+          docs: { show: properties?.docsShow ?? true, node_color: properties?.nodeColor ?? null },
+          patch_path: properties?.patchPath ?? null,
+          arguments: documentedArguments
+            ? documentedArguments.map((argument) => ({ name: argument.name, type: argument.type ?? null, description: argument.description ?? "" }))
+            : macro.args.map((name) => ({ name, type: null, description: "" })),
+          created_at: Date.now() / 1000,
+          supported_languages: ["sql"],
+        },
+      ];
+    }),
+  );
   const projectTargetNode = discovered.nodes.find((node) => node.packageName === discovered.project.config.name);
-  const operationDatabase = options.targetDatabase === undefined ? projectTargetNode?.database ?? null : options.targetDatabase;
+  const operationDatabase = options.targetDatabase === undefined ? (projectTargetNode?.database ?? null) : options.targetDatabase;
   const operationSchema = options.targetSchema ?? projectTargetNode?.schema ?? "main";
   const resolvedHookReferences = projectHookReferences.get(discovered);
-  const operationNodes = Object.fromEntries(discovered.resourceProjects.flatMap((project) => {
-    const phases = ["on-run-start", "on-run-end"] as const;
-    return phases.flatMap((phase) => {
-      const scripts = projectHookScripts(project.config.raw[phase] ?? project.config.raw[phase.replaceAll("-", "_")]);
-      return scripts.map((rawCode, index) => {
-        const operationId = `operation.${project.config.name}.${project.config.name}-${phase}-${index}`;
-        const references = resolvedHookReferences?.get(operationId);
-        const operation = serializeProjectHookOperation({
-          project,
-          phase,
-          index,
-          rawCode,
-          adapterType: defaultAdapterType,
-          database: operationDatabase,
-          schema: operationSchema,
-          macroIds: macroIdsFor(rawCode, project.config.name),
-          ...(references ? { references } : {})
+  const operationNodes = Object.fromEntries(
+    discovered.resourceProjects.flatMap((project) => {
+      const phases = ["on-run-start", "on-run-end"] as const;
+      return phases.flatMap((phase) => {
+        const scripts = projectHookScripts(project.config.raw[phase] ?? project.config.raw[phase.replaceAll("-", "_")]);
+        return scripts.map((rawCode, index) => {
+          const operationId = `operation.${project.config.name}.${project.config.name}-${phase}-${index}`;
+          const references = resolvedHookReferences?.get(operationId);
+          const operation = serializeProjectHookOperation({
+            project,
+            phase,
+            index,
+            rawCode,
+            adapterType: defaultAdapterType,
+            database: operationDatabase,
+            schema: operationSchema,
+            macroIds: macroIdsFor(rawCode, project.config.name),
+            ...(references ? { references } : {}),
+          });
+          return [operationId, operation] as const;
         });
-        return [operationId, operation] as const;
       });
-    });
-  }));
+    }),
+  );
   const nodes = {
-    ...Object.fromEntries(discovered.nodes.filter((node) => node.resourceType !== "function").map((node) => [node.uniqueId, serializeNode(node, macroIdsFor(node.rawCode, node.packageName))])),
-    ...operationNodes
+    ...Object.fromEntries(
+      discovered.nodes
+        .filter((node) => node.resourceType !== "function")
+        .map((node) => [node.uniqueId, serializeNode(node, macroIdsFor(node.rawCode, node.packageName))]),
+    ),
+    ...operationNodes,
   };
-  const functions = Object.fromEntries(discovered.nodes.filter((node) => node.resourceType === "function").map((node) => [node.uniqueId, serializeFunction(node, functionMacroIdsFor(node), functionRelationName(node))]));
+  const functions = Object.fromEntries(
+    discovered.nodes
+      .filter((node) => node.resourceType === "function")
+      .map((node) => [node.uniqueId, serializeFunction(node, functionMacroIdsFor(node), functionRelationName(node))]),
+  );
   const sources = Object.fromEntries(discovered.sources.map((source) => [source.uniqueId, serializeSource(source)]));
   const exposures = Object.fromEntries(discovered.exposures.map((exposure) => [exposure.uniqueId, serializeExposure(exposure)]));
   const groups = Object.fromEntries(discovered.groups.map((group) => [group.uniqueId, serializeGroup(group)]));
   const nodesById = new Map([...discovered.nodes, ...discovered.disabledNodes].map((node) => [node.uniqueId, node]));
-  const semanticModels = Object.fromEntries(discovered.semanticModels.map((semanticModel) => [semanticModel.uniqueId, serializeSemanticModel(semanticModel, nodesById)]));
+  const semanticModels = Object.fromEntries(
+    discovered.semanticModels.map((semanticModel) => [semanticModel.uniqueId, serializeSemanticModel(semanticModel, nodesById)]),
+  );
   const metrics = Object.fromEntries(discovered.metrics.map((metric) => [metric.uniqueId, serializeMetric(metric)]));
   const savedQueries = Object.fromEntries(discovered.savedQueries.map((savedQuery) => [savedQuery.uniqueId, serializeSavedQuery(savedQuery)]));
   const disabledEntries: Array<[string, Record<string, unknown>[]]> = [
-    ...discovered.disabledNodes.map((node): [string, Record<string, unknown>[]] => [node.uniqueId, [node.resourceType === "function" ? serializeFunction(node, functionMacroIdsFor(node), functionRelationName(node)) : serializeNode(node, macroIdsFor(node.rawCode, node.packageName))]]),
+    ...discovered.disabledNodes.map((node): [string, Record<string, unknown>[]] => [
+      node.uniqueId,
+      [
+        node.resourceType === "function"
+          ? serializeFunction(node, functionMacroIdsFor(node), functionRelationName(node))
+          : serializeNode(node, macroIdsFor(node.rawCode, node.packageName)),
+      ],
+    ]),
     ...discovered.disabledExposures.map((exposure): [string, Record<string, unknown>[]] => [exposure.uniqueId, [serializeExposure(exposure)]]),
-    ...discovered.disabledSemanticModels.map((semanticModel): [string, Record<string, unknown>[]] => [semanticModel.uniqueId, [serializeSemanticModel(semanticModel, nodesById)]]),
+    ...discovered.disabledSemanticModels.map((semanticModel): [string, Record<string, unknown>[]] => [
+      semanticModel.uniqueId,
+      [serializeSemanticModel(semanticModel, nodesById)],
+    ]),
     ...discovered.disabledMetrics.map((metric): [string, Record<string, unknown>[]] => [metric.uniqueId, [serializeMetric(metric)]]),
-    ...discovered.disabledSavedQueries.map((savedQuery): [string, Record<string, unknown>[]] => [savedQuery.uniqueId, [serializeSavedQuery(savedQuery)]])
+    ...discovered.disabledSavedQueries.map((savedQuery): [string, Record<string, unknown>[]] => [savedQuery.uniqueId, [serializeSavedQuery(savedQuery)]]),
   ];
   const disabled = Object.fromEntries(disabledEntries);
-  const allIds = new Set([...Object.keys(nodes), ...Object.keys(functions), ...Object.keys(sources), ...Object.keys(exposures), ...Object.keys(semanticModels), ...Object.keys(metrics), ...Object.keys(savedQueries), ...discovered.unitTests.map((unitTest) => unitTest.uniqueId)]);
+  const allIds = new Set([
+    ...Object.keys(nodes),
+    ...Object.keys(functions),
+    ...Object.keys(sources),
+    ...Object.keys(exposures),
+    ...Object.keys(semanticModels),
+    ...Object.keys(metrics),
+    ...Object.keys(savedQueries),
+    ...discovered.unitTests.map((unitTest) => unitTest.uniqueId),
+  ]);
   const parentMap: Record<string, string[]> = {};
   const childMap: Record<string, string[]> = Object.fromEntries([...allIds].map((id) => [id, []]));
   for (const node of discovered.nodes) {
@@ -1064,78 +1211,98 @@ export function buildManifest(discovered: DiscoveredProject, options: { adapter?
         database: discovered.project.config.quoting.database ?? null,
         schema: discovered.project.config.quoting.schema ?? null,
         identifier: discovered.project.config.quoting.identifier ?? null,
-        column: discovered.project.config.quoting.column ?? null
-      }
+        column: discovered.project.config.quoting.column ?? null,
+      },
     },
     nodes,
     functions,
     sources,
     macros,
-    docs: Object.fromEntries(discovered.docs.map((doc) => {
-      const uniqueId = `doc.${doc.packageName}.${doc.name}`;
-      return [uniqueId, {
-        name: doc.name,
-        resource_type: "doc",
-        package_name: doc.packageName,
-        path: doc.relativePath,
-        original_file_path: doc.originalFilePath,
-        unique_id: uniqueId,
-        block_contents: doc.contents
-      }];
-    })),
+    docs: Object.fromEntries(
+      discovered.docs.map((doc) => {
+        const uniqueId = `doc.${doc.packageName}.${doc.name}`;
+        return [
+          uniqueId,
+          {
+            name: doc.name,
+            resource_type: "doc",
+            package_name: doc.packageName,
+            path: doc.relativePath,
+            original_file_path: doc.originalFilePath,
+            unique_id: uniqueId,
+            block_contents: doc.contents,
+          },
+        ];
+      }),
+    ),
     exposures,
     metrics,
     groups,
-    selectors: Object.fromEntries(discovered.selectors.map((selector) => [selector.name, {
-      name: selector.name,
-      definition: selector.definition,
-      ...(selector.description === undefined ? {} : { description: selector.description }),
-      default: selector.default ?? false
-    }])),
+    selectors: Object.fromEntries(
+      discovered.selectors.map((selector) => [
+        selector.name,
+        {
+          name: selector.name,
+          definition: selector.definition,
+          ...(selector.description === undefined ? {} : { description: selector.description }),
+          default: selector.default ?? false,
+        },
+      ]),
+    ),
     disabled,
     parent_map: parentMap,
     child_map: childMap,
     group_map: groupMap,
     saved_queries: savedQueries,
     semantic_models: semanticModels,
-    unit_tests: Object.fromEntries(discovered.unitTests.map((unitTest) => [unitTest.uniqueId, {
-      model: unitTest.modelUniqueId,
-      given: unitTest.given.map((fixture) => ({
-        ...(fixture.input === undefined ? {} : { input: fixture.input }),
-        ...(fixture.rows === undefined ? {} : { rows: fixture.rows }),
-        format: fixture.format ?? "dict",
-        fixture: fixture.fixture ?? null
-      })),
-      expect: {
-        ...(unitTest.expect.rows === undefined ? {} : { rows: unitTest.expect.rows }),
-        format: unitTest.expect.format ?? "dict",
-        fixture: unitTest.expect.fixture ?? null
-      },
-      name: unitTest.name,
-      resource_type: "unit_test",
-      package_name: unitTest.packageName,
-      path: unitTest.path,
-      original_file_path: unitTest.originalFilePath,
-      unique_id: unitTest.uniqueId,
-      fqn: unitTest.fqn,
-      description: unitTest.description,
-      overrides: unitTest.overrides ?? null,
-      depends_on: { macros: [], nodes: unitTest.dependsOn },
-      config: {
-        enabled: unitTest.config.enabled ?? true,
-        tags: unitTest.tags,
-        meta: unitTest.config.meta ?? {}
-      },
-      checksum: null,
-      schema: null,
-      created_at: Date.now() / 1000,
-      versions: unitTest.versions ?? null,
-      version: unitTest.version ?? null
-    }]))
+    unit_tests: Object.fromEntries(
+      discovered.unitTests.map((unitTest) => [
+        unitTest.uniqueId,
+        {
+          model: unitTest.modelUniqueId,
+          given: unitTest.given.map((fixture) => ({
+            ...(fixture.input === undefined ? {} : { input: fixture.input }),
+            ...(fixture.rows === undefined ? {} : { rows: fixture.rows }),
+            format: fixture.format ?? "dict",
+            fixture: fixture.fixture ?? null,
+          })),
+          expect: {
+            ...(unitTest.expect.rows === undefined ? {} : { rows: unitTest.expect.rows }),
+            format: unitTest.expect.format ?? "dict",
+            fixture: unitTest.expect.fixture ?? null,
+          },
+          name: unitTest.name,
+          resource_type: "unit_test",
+          package_name: unitTest.packageName,
+          path: unitTest.path,
+          original_file_path: unitTest.originalFilePath,
+          unique_id: unitTest.uniqueId,
+          fqn: unitTest.fqn,
+          description: unitTest.description,
+          overrides: unitTest.overrides ?? null,
+          depends_on: { macros: [], nodes: unitTest.dependsOn },
+          config: {
+            enabled: unitTest.config.enabled ?? true,
+            tags: unitTest.tags,
+            meta: unitTest.config.meta ?? {},
+          },
+          checksum: null,
+          schema: null,
+          created_at: Date.now() / 1000,
+          versions: unitTest.versions ?? null,
+          version: unitTest.version ?? null,
+        },
+      ]),
+    ),
   };
 }
 
-export function buildSemanticManifest(discovered: DiscoveredProject, manifest: DbtManifest, adapter?: DbtAdapter, adapters?: ReadonlyMap<string, DbtAdapter>): Record<string, unknown> {
+export function buildSemanticManifest(
+  discovered: DiscoveredProject,
+  manifest: DbtManifest,
+  adapter?: DbtAdapter,
+  adapters?: ReadonlyMap<string, DbtAdapter>,
+): Record<string, unknown> {
   const defaultAdapterType = manifest.metadata.adapter_type ?? adapter?.type ?? "duckdb";
   adapter?.setProjectQuotingPolicy?.(projectQuotingPolicyForAdapter(discovered.project.config, adapter.type, defaultAdapterType));
   for (const [adapterType, relationAdapter] of adapters ?? []) {
@@ -1146,22 +1313,40 @@ export function buildSemanticManifest(discovered: DiscoveredProject, manifest: D
     if (node.resourceType !== "model" || !node.timeSpine) return [];
     const column = node.columns.find((entry) => entry.name === node.timeSpine!.standardGranularityColumn);
     if (!column?.granularity) return [];
-    return [{
-      location: projectRelationName(discovered, { database: node.database, schema: node.schema, identifier: node.alias }, adapters?.get(nodeAdapterType(node, defaultAdapterType)) ?? adapter, nodeAdapterType(node, defaultAdapterType), defaultAdapterType, node.config.quoting),
-      column_name: node.timeSpine.standardGranularityColumn,
-      grain: column.granularity
-    }];
+    return [
+      {
+        location: projectRelationName(
+          discovered,
+          { database: node.database, schema: node.schema, identifier: node.alias },
+          adapters?.get(nodeAdapterType(node, defaultAdapterType)) ?? adapter,
+          nodeAdapterType(node, defaultAdapterType),
+          defaultAdapterType,
+          node.config.quoting,
+        ),
+        column_name: node.timeSpine.standardGranularityColumn,
+        grain: column.granularity,
+      },
+    ];
   });
   const semanticModels = Object.values(manifest.semantic_models).map((value) => {
     const semanticModel = value as Record<string, unknown>;
     const model = nodesById.get(String(semanticModel.model ?? ""));
     const modelAdapterType = model ? nodeAdapterType(model, defaultAdapterType) : defaultAdapterType;
-    const relation = model ? {
-      alias: model.alias,
-      schema_name: model.schema,
-      database: model.database,
-      relation_name: projectRelationName(discovered, { database: model.database, schema: model.schema, identifier: model.alias }, adapters?.get(modelAdapterType) ?? adapter, modelAdapterType, defaultAdapterType, model.config.quoting)
-    } : null;
+    const relation = model
+      ? {
+          alias: model.alias,
+          schema_name: model.schema,
+          database: model.database,
+          relation_name: projectRelationName(
+            discovered,
+            { database: model.database, schema: model.schema, identifier: model.alias },
+            adapters?.get(modelAdapterType) ?? adapter,
+            modelAdapterType,
+            defaultAdapterType,
+            model.config.quoting,
+          ),
+        }
+      : null;
     return {
       name: semanticModel.name,
       defaults: semanticModel.defaults,
@@ -1172,7 +1357,7 @@ export function buildSemanticManifest(discovered: DiscoveredProject, manifest: D
       dimensions: semanticModel.dimensions,
       primary_entity: semanticModel.primary_entity,
       agg_time_dimension: semanticModel.agg_time_dimension,
-      metadata: semanticModel.meta ?? null
+      metadata: semanticModel.meta ?? null,
     };
   });
   const metrics = Object.values(manifest.metrics).map((value) => {
@@ -1183,31 +1368,33 @@ export function buildSemanticManifest(discovered: DiscoveredProject, manifest: D
       type: metric.type,
       type_params: metric.type_params,
       filter: metric.filter ?? null,
-      metadata: metric.meta ?? null
+      metadata: metric.meta ?? null,
     };
   });
   const savedQueries = Object.values(manifest.saved_queries).map((value) => {
     const savedQuery = value as Record<string, unknown>;
     const savedQueryConfig = metricMapping(savedQuery.config);
-    const exports = Array.isArray(savedQuery.exports) ? savedQuery.exports.map((entry) => {
-      const exportDefinition = metricMapping(entry);
-      const exportConfig = metricMapping(exportDefinition.config);
-      return {
-        name: exportDefinition.name,
-        config: {
-          export_as: exportConfig.export_as ?? savedQueryConfig.export_as ?? "view",
-          schema_name: exportConfig.schema_name ?? exportConfig.schema ?? savedQueryConfig.schema ?? null,
-          alias: exportConfig.alias ?? null
-        }
-      };
-    }) : [];
+    const exports = Array.isArray(savedQuery.exports)
+      ? savedQuery.exports.map((entry) => {
+          const exportDefinition = metricMapping(entry);
+          const exportConfig = metricMapping(exportDefinition.config);
+          return {
+            name: exportDefinition.name,
+            config: {
+              export_as: exportConfig.export_as ?? savedQueryConfig.export_as ?? "view",
+              schema_name: exportConfig.schema_name ?? exportConfig.schema ?? savedQueryConfig.schema ?? null,
+              alias: exportConfig.alias ?? null,
+            },
+          };
+        })
+      : [];
     return {
       name: savedQuery.name,
       query_params: savedQuery.query_params,
       description: savedQuery.description,
       metadata: savedQuery.meta ?? null,
       label: savedQuery.label ?? null,
-      exports
+      exports,
     };
   });
   return {
@@ -1219,21 +1406,26 @@ export function buildSemanticManifest(discovered: DiscoveredProject, manifest: D
       invocation_started_at: manifest.metadata.invocation_started_at,
       project_name: manifest.metadata.project_name,
       env: manifest.metadata.env,
-      ...(manifest.metadata.adapter_type === undefined ? {} : { adapter_type: manifest.metadata.adapter_type })
+      ...(manifest.metadata.adapter_type === undefined ? {} : { adapter_type: manifest.metadata.adapter_type }),
     },
     semantic_models: semanticModels,
     metrics,
     project_configuration: {
       time_spine_table_configurations: timeSpineTableConfigurations,
       metadata: null,
-      dsi_package_version: {}
+      dsi_package_version: {},
     },
-    saved_queries: savedQueries
+    saved_queries: savedQueries,
   };
 }
 
 function pathRelative(root: string, filePath: string): string {
-  return filePath.startsWith(`${root}/`) ? filePath.slice(root.length + 1).split(path.sep).join("/") : filePath;
+  return filePath.startsWith(`${root}/`)
+    ? filePath
+        .slice(root.length + 1)
+        .split(path.sep)
+        .join("/")
+    : filePath;
 }
 
 export function manifestArtifactPath(project: DbtProject): string {

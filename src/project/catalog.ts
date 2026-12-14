@@ -22,23 +22,30 @@ export interface CatalogArtifact {
 }
 
 function declaredColumns(node: DbtNode | DbtSourceNode): Record<string, { type: string; index: number; name: string; comment: string | null }> {
-  return Object.fromEntries(node.columns.map((column, index) => [column.name, {
-    type: column.dataType ?? "UNKNOWN",
-    index: index + 1,
-    name: column.name,
-    comment: column.description ?? null
-  }]));
+  return Object.fromEntries(
+    node.columns.map((column, index) => [
+      column.name,
+      {
+        type: column.dataType ?? "UNKNOWN",
+        index: index + 1,
+        name: column.name,
+        comment: column.description ?? null,
+      },
+    ]),
+  );
 }
 
 async function catalogEntry(
   node: DbtNode | DbtSourceNode,
   profile: DbtProfile | undefined,
   adapter: DbtAdapter | undefined,
-  errors: string[]
+  errors: string[],
 ): Promise<Record<string, unknown>> {
   let columns = declaredColumns(node);
-  const tableFunctionHasParameters = node.config.materialized === "table_function"
-    && (Array.isArray(node.config.parameters) ? node.config.parameters.length > 0
+  const tableFunctionHasParameters =
+    node.config.materialized === "table_function" &&
+    (Array.isArray(node.config.parameters)
+      ? node.config.parameters.length > 0
       : typeof node.config.parameters === "string" && node.config.parameters.trim().length > 0);
   if (profile && adapter && !tableFunctionHasParameters) {
     const relationName = node.resourceType === "source" ? node.identifier : node.alias;
@@ -46,24 +53,32 @@ async function catalogEntry(
       const describedColumns = await adapter.getColumnsInRelation({
         database: node.database ?? profile.database ?? null,
         schema: node.schema || profile.schema,
-        identifier: relationName
+        identifier: relationName,
       });
       if (describedColumns.length > 0) {
-        columns = Object.fromEntries(describedColumns.map((column, index) => [column.name, {
-          type: column.type || "UNKNOWN",
-          index: index + 1,
-          name: column.name,
-          comment: node.columns.find((entry) => entry.name === column.name)?.description ?? null
-        }]));
+        columns = Object.fromEntries(
+          describedColumns.map((column, index) => [
+            column.name,
+            {
+              type: column.type || "UNKNOWN",
+              index: index + 1,
+              name: column.name,
+              comment: node.columns.find((entry) => entry.name === column.name)?.description ?? null,
+            },
+          ]),
+        );
       } else errors.push(`No warehouse columns were found for ${node.uniqueId}`);
     } catch (error) {
       errors.push(`${node.uniqueId}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   const configuredMaterialization = String(node.config.materialized ?? (node.resourceType === "seed" ? "table" : "view"));
-  const materialization = node.resourceType === "source" ? "table"
-    : configuredMaterialization === "external" || configuredMaterialization === "table_function" ? "view"
-    : configuredMaterialization;
+  const materialization =
+    node.resourceType === "source"
+      ? "table"
+      : configuredMaterialization === "external" || configuredMaterialization === "table_function"
+        ? "view"
+        : configuredMaterialization;
   return {
     unique_id: node.uniqueId,
     metadata: {
@@ -72,10 +87,10 @@ async function catalogEntry(
       name: node.resourceType === "source" ? node.identifier : node.alias,
       database: node.database,
       comment: node.description || null,
-      owner: null
+      owner: null,
     },
     columns,
-    stats: {}
+    stats: {},
   };
 }
 
@@ -97,7 +112,7 @@ export async function buildCatalogArtifact(options: {
   const errors: string[] = [];
   let connected = false;
   if (profile && adapter) {
-    await adapter.connect(profile);
+    await adapter.connect(profile, discovered.catalogs);
     connected = true;
   }
   try {
@@ -119,11 +134,11 @@ export async function buildCatalogArtifact(options: {
       generated_at: generatedAt,
       invocation_id: options.invocationId ?? process.env.DBT_INVOCATION_ID ?? randomUUID(),
       invocation_started_at: options.invocationStartedAt?.toISOString() ?? generatedAt,
-      env: dbtMetadataEnvs()
+      env: dbtMetadataEnvs(),
     },
     nodes: catalogNodes,
     sources: catalogSources,
-    errors: errors.length > 0 ? errors : null
+    errors: errors.length > 0 ? errors : null,
   };
 }
 

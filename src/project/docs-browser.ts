@@ -63,8 +63,8 @@ const resultCount = document.getElementById("result-count");
 
 let database: duckdb.AsyncDuckDB | undefined;
 let connection: duckdb.AsyncDuckDBConnection | undefined;
-let resources: Resource[] = [];
-let loadedFiles = new Set<string>();
+const resources: Resource[] = [];
+const loadedFiles = new Set<string>();
 let activeType = "all";
 let selectedId: string | undefined;
 let overview = "";
@@ -394,11 +394,13 @@ function renderGraph(edges: DependencyEdge[]): void {
   const positions = new Map<string, { x: number; y: number; rank: number }>();
   for (const [layer, entries] of layers) {
     const layerOffset = ((maxLayerSize - entries.length) * layerStride) / 2;
-    entries.forEach((node, index) => positions.set(node.id, {
-      x: margin + layer * (nodeWidth + layerGap),
-      y: margin + layerOffset + index * layerStride,
-      rank: layer
-    }));
+    entries.forEach((node, index) => {
+      positions.set(node.id, {
+        x: margin + layer * (nodeWidth + layerGap),
+        y: margin + layerOffset + index * layerStride,
+        rank: layer
+      });
+    });
   }
 
   const summary = make("div");

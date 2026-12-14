@@ -1,3 +1,4 @@
+import type { Dirent, Stats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -153,7 +154,7 @@ function warningForInvalidSkill(filePath: string, error: unknown): void {
 
 async function walkSkillDirectories(directory: string, rootPath: string, project: DbtProject, ignoreMatcher: DbtIgnoreMatcher): Promise<string[]> {
   const result: string[] = [];
-  let entries;
+  let entries: Dirent[];
   try {
     entries = await readdir(directory, { withFileTypes: true });
   } catch (error) {
@@ -218,7 +219,7 @@ async function collectProjectSkills(rootProject: DbtProject, projects: readonly 
     for (const configuredPath of project.config.skillPaths) {
       const skillRoot = resolveSkillPath(project, configuredPath);
       if (isDbtPathIgnored(project.root, skillRoot, ignoreMatcher, true)) continue;
-      let rootStats;
+      let rootStats: Stats;
       try {
         rootStats = await lstat(skillRoot);
       } catch (error) {
@@ -287,7 +288,7 @@ function skillTextWithMetadata(skill: SkillSource, installedAt: string): string 
 }
 
 async function readManagedHash(directory: string): Promise<string | undefined> {
-  let stats;
+  let stats: Stats;
   try {
     stats = await lstat(directory);
   } catch (error) {
@@ -311,7 +312,7 @@ async function assertSafeOutputDirectory(projectRoot: string, relativeDirectory:
   let current = projectRoot;
   for (const part of relativeDirectory.split("/")) {
     current = path.join(current, part);
-    let stats;
+    let stats: Stats;
     try {
       stats = await lstat(current);
     } catch (error) {
@@ -435,7 +436,7 @@ async function existingOutputDirectory(project: DbtProject, relativeDirectory: s
   let current = project.root;
   for (const part of relativeDirectory.split("/")) {
     current = path.join(current, part);
-    let stats;
+    let stats: Stats;
     try {
       stats = await lstat(current);
     } catch (error) {
@@ -473,7 +474,7 @@ export async function removeManagedProjectSkills(project: DbtProject): Promise<s
 
 export async function loadInstalledSkillProjects(project: DbtProject): Promise<DbtProject[]> {
   const directory = installedPackageDirectory(project);
-  let entries;
+  let entries: Dirent[];
   try {
     entries = await readdir(directory, { withFileTypes: true });
   } catch (error) {

@@ -15,7 +15,7 @@ import { jinjaTojsonFilter } from "../core/jinja-serialization.js";
 import { parsePythonLiteral, pythonBooleanValue, pythonNumberValue } from "../core/python-literal.js";
 import { installNativeJinjaCaptureFilter, renderNativeJinjaExpression } from "../core/jinja-native.js";
 import { DBT_VERSION } from "../core/version.js";
-import { isDbtSecretEnvironmentVariable } from "../config/environment.js";
+import { isDbtSecretEnvironmentVariable, redactDbtSecretValues } from "../config/environment.js";
 import { resolveFeatureFlag } from "../config/feature-flags.js";
 import type { DbtProject } from "../core/types.js";
 
@@ -42,6 +42,8 @@ interface PackageSpec {
   versionValue?: string | number | string[];
   installPrerelease?: boolean;
   revision?: string;
+  lockedVersion?: string;
+  lockedRevision?: string;
   warnUnpinned?: boolean;
   subdirectory?: string;
   provider?: string;
@@ -105,9 +107,7 @@ export interface PackageInstallResult {
 }
 
 function asMapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function asList(value: unknown): unknown[] {
@@ -141,8 +141,7 @@ function renderPackageYaml(source: string, variables: Record<string, unknown>, f
   const nonce = randomUUID().replace(/\D/g, "");
   const contextArgument = (args: unknown[], index: number, key: string): { found: boolean; value: unknown } => {
     const keywordArguments = args.at(-1);
-    if (typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments)
-      && Object.hasOwn(keywordArguments, key)) {
+    if (typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments) && Object.hasOwn(keywordArguments, key)) {
       return { found: true, value: (keywordArguments as Record<string, unknown>)[key] };
     }
     return index < args.length ? { found: true, value: args[index] } : { found: false, value: undefined };
@@ -194,8 +193,11 @@ function renderPackageYaml(source: string, variables: Record<string, unknown>, f
     if (converted !== undefined) return converted;
     throw new DbtError(`Cannot convert ${JSON.stringify(value)} to a number`, { code: "INVALID_PACKAGE_YAML", filePath });
   });
-  environment.addFilter("tojson", (value: unknown, ...arguments_: unknown[]) =>
-    new nunjucks.runtime.SafeString(jinjaTojsonFilter(value, arguments_, { code: "INVALID_PACKAGE_YAML", filePath })));
+  environment.addFilter(
+    "tojson",
+    (value: unknown, ...arguments_: unknown[]) =>
+      new nunjucks.runtime.SafeString(jinjaTojsonFilter(value, arguments_, { code: "INVALID_PACKAGE_YAML", filePath })),
+  );
   const context: Record<string, unknown> = { env_var: envVar, var: variable, dbt_version: DBT_VERSION };
   context.builtins = { env_var: envVar, var: variable, dbt_version: DBT_VERSION };
   const renderValue = (value: unknown): unknown => {
@@ -203,13 +205,16 @@ function renderPackageYaml(source: string, variables: Record<string, unknown>, f
       if (!value.includes("{{") && !value.includes("%}") && !value.includes("{#")) return value;
       const expression = value.match(/^\s*\{\{\s*([\s\S]*?)\s*\}\}\s*$/);
       try {
-        const rendered = expression?.[1] !== undefined
-          ? renderNativeJinjaExpression(environment, expression[1], context)
-          : environment.renderString(value, context);
+        const rendered =
+          expression?.[1] !== undefined ? renderNativeJinjaExpression(environment, expression[1], context) : environment.renderString(value, context);
         return replacePackageSecrets(rendered, secrets);
       } catch (error) {
         if (error instanceof DbtError) throw error;
-        throw new DbtError(`Could not render package definition: ${error instanceof Error ? error.message : String(error)}`, { code: "INVALID_PACKAGE_YAML", filePath, cause: error });
+        throw new DbtError(`Could not render package definition: ${error instanceof Error ? error.message : String(error)}`, {
+          code: "INVALID_PACKAGE_YAML",
+          filePath,
+          cause: error,
+        });
       }
     }
     if (Array.isArray(value)) return value.map(renderValue);
@@ -239,16 +244,29 @@ function parsePackageSpec(value: unknown, baseDirectory: string, filePath: strin
       throw new DbtError(`Hub package ${JSON.stringify(target)} must use namespace/name format`, { code: "INVALID_PACKAGE_SPEC", filePath });
     }
     const version = raw.version;
-    if (typeof version === "string") { output.version = [version]; output.versionValue = version; }
-    else if (typeof version === "number") { output.version = [String(version)]; output.versionValue = version; }
-    else if (Array.isArray(version) && version.every((entry) => typeof entry === "string")) { output.version = version; output.versionValue = version; }
-    else throw new DbtError(`Hub package ${JSON.stringify(target)} requires a version string or list of version constraints`, { code: "INVALID_PACKAGE_SPEC", filePath });
+    if (typeof version === "string") {
+      output.version = [version];
+      output.versionValue = version;
+    } else if (typeof version === "number") {
+      output.version = [String(version)];
+      output.versionValue = version;
+    } else if (Array.isArray(version) && version.every((entry) => typeof entry === "string")) {
+      output.version = version;
+      output.versionValue = version;
+    } else
+      throw new DbtError(`Hub package ${JSON.stringify(target)} requires a version string or list of version constraints`, {
+        code: "INVALID_PACKAGE_SPEC",
+        filePath,
+      });
     if (raw.install_prerelease !== undefined && typeof raw.install_prerelease !== "boolean") {
       throw new DbtError("install_prerelease must be a boolean", { code: "INVALID_PACKAGE_SPEC", filePath });
     }
     if (typeof raw.install_prerelease === "boolean") output.installPrerelease = raw.install_prerelease;
   } else {
-    for (const [key, destination] of [["revision", "revision"], ["subdirectory", "subdirectory"]] as const) {
+    for (const [key, destination] of [
+      ["revision", "revision"],
+      ["subdirectory", "subdirectory"],
+    ] as const) {
       const entry = raw[key];
       if (entry !== undefined && (typeof entry !== "string" || entry.length === 0)) {
         throw new DbtError(`${key} must be a non-empty string`, { code: "INVALID_PACKAGE_SPEC", filePath });
@@ -285,16 +303,30 @@ function parsePackageSpec(value: unknown, baseDirectory: string, filePath: strin
 async function readPackageDefinitions(directory: string, variables: Record<string, unknown>, usedEnvVars?: string[]): Promise<PackageSpec[]> {
   const packagePath = path.join(directory, "packages.yml");
   const dependenciesPath = path.join(directory, "dependencies.yml");
-  const packageExists = await access(packagePath).then(() => true, () => false);
-  const dependenciesExists = await access(dependenciesPath).then(() => true, () => false);
+  const packageExists = await access(packagePath).then(
+    () => true,
+    () => false,
+  );
+  const dependenciesExists = await access(dependenciesPath).then(
+    () => true,
+    () => false,
+  );
   const packageDefinitions = packageExists ? renderPackageYaml(await readFile(packagePath, "utf8"), variables, packagePath, usedEnvVars) : undefined;
-  const dependencyDefinitions = dependenciesExists ? renderPackageYaml(await readFile(dependenciesPath, "utf8"), variables, dependenciesPath, usedEnvVars) : undefined;
+  const dependencyDefinitions = dependenciesExists
+    ? renderPackageYaml(await readFile(dependenciesPath, "utf8"), variables, dependenciesPath, usedEnvVars)
+    : undefined;
   const packageList = packageDefinitions === undefined ? [] : asList(asMapping(packageDefinitions).packages);
   const dependencyList = dependencyDefinitions === undefined ? [] : asList(asMapping(dependencyDefinitions).packages);
   if (packageList.length > 0 && dependencyList.length > 0) {
-    throw new DbtError("Package definitions cannot be non-empty in both packages.yml and dependencies.yml", { code: "INVALID_PACKAGE_CONFIG", filePath: dependenciesPath });
+    throw new DbtError("Package definitions cannot be non-empty in both packages.yml and dependencies.yml", {
+      code: "INVALID_PACKAGE_CONFIG",
+      filePath: dependenciesPath,
+    });
   }
-  const selected = packageList.length > 0 ? packageList.map((entry) => ({ entry, filePath: packagePath })) : dependencyList.map((entry) => ({ entry, filePath: dependenciesPath }));
+  const selected =
+    packageList.length > 0
+      ? packageList.map((entry) => ({ entry, filePath: packagePath }))
+      : dependencyList.map((entry) => ({ entry, filePath: dependenciesPath }));
   return selected.map(({ entry, filePath }) => parsePackageSpec(entry, directory, filePath));
 }
 
@@ -321,7 +353,10 @@ async function packageDefinitionFile(directory: string, variables: Record<string
   const packages = await readPackageDefinitionFile(path.join(directory, "packages.yml"), variables, usedEnvVars);
   const dependencies = await readPackageDefinitionFile(path.join(directory, "dependencies.yml"), variables, usedEnvVars);
   if (packages.packages.length > 0 && dependencies.packages.length > 0) {
-    throw new DbtError("Package definitions cannot be non-empty in both packages.yml and dependencies.yml", { code: "INVALID_PACKAGE_CONFIG", filePath: dependencies.filePath });
+    throw new DbtError("Package definitions cannot be non-empty in both packages.yml and dependencies.yml", {
+      code: "INVALID_PACKAGE_CONFIG",
+      filePath: dependencies.filePath,
+    });
   }
   if (packages.packages.length > 0) return packages;
   if (dependencies.packages.length > 0) return dependencies;
@@ -332,9 +367,7 @@ async function packageDefinitionFile(directory: string, variables: Record<string
 
 function gitRevisionSeparator(value: string): number {
   const scheme = value.indexOf("://");
-  const pathStart = scheme >= 0
-    ? value.indexOf("/", scheme + 3)
-    : value.startsWith("git@") ? value.indexOf(":", 4) : value.indexOf("/");
+  const pathStart = scheme >= 0 ? value.indexOf("/", scheme + 3) : value.startsWith("git@") ? value.indexOf(":", 4) : value.indexOf("/");
   const separator = value.lastIndexOf("@");
   return pathStart >= 0 && separator > pathStart && separator < value.length - 1 ? separator : -1;
 }
@@ -351,7 +384,7 @@ function packageSpecFromArgument(value: string, source: PackageSource, directory
     const separator = gitRevisionSeparator(value);
     raw = {
       git: separator < 0 ? value : value.slice(0, separator),
-      ...(separator < 0 ? {} : { revision: value.slice(separator + 1) })
+      ...(separator < 0 ? {} : { revision: value.slice(separator + 1) }),
     };
   } else {
     raw = { local: value };
@@ -365,7 +398,12 @@ function samePackage(left: PackageSpec, right: PackageSpec): boolean {
   return left.value === right.value;
 }
 
-async function addPackageDefinitions(project: DbtProject, values: string[], source: "package" | "git" | "local", variables: Record<string, unknown>): Promise<string> {
+async function addPackageDefinitions(
+  project: DbtProject,
+  values: string[],
+  source: "package" | "git" | "local",
+  variables: Record<string, unknown>,
+): Promise<string> {
   const file = await packageDefinitionFile(project.root, variables, project.config.usedEnvVars);
   const document = parseDocument(file.source, { uniqueKeys: true, prettyErrors: true });
   if (document.errors.length > 0) {
@@ -405,7 +443,23 @@ async function addPackageDefinitions(project: DbtProject, values: string[], sour
   return file.filePath;
 }
 
-function serializePackageForHash(spec: PackageSpec): string {
+function gitUrlWithoutCredentials(value: string): string {
+  try {
+    const url = new URL(value);
+    if ((url.protocol === "http:" || url.protocol === "https:") && (url.username || url.password)) {
+      url.username = "";
+      url.password = "";
+      return url.toString();
+    }
+  } catch {
+    const credentials = /^(https?:\/\/)[^/@\s]*@/i.exec(value);
+    if (credentials?.[1]) return `${credentials[1]}${value.slice(credentials[0].length)}`;
+    // Non-URL Git forms such as git@host:owner/repo.git do not carry HTTP credentials.
+  }
+  return value;
+}
+
+function serializePackageForHash(spec: PackageSpec, includeGitCredentials = false): string {
   const result: Record<string, unknown> = {};
   if (spec.source === "package") {
     result.package = spec.value;
@@ -413,7 +467,7 @@ function serializePackageForHash(spec: PackageSpec): string {
     else if (spec.version !== undefined) result.version = spec.version.length === 1 ? spec.version[0] : spec.version;
     if (spec.installPrerelease !== undefined) result.install_prerelease = spec.installPrerelease;
   } else if (spec.source === "git") {
-    result.git = spec.value;
+    result.git = includeGitCredentials ? spec.value : gitUrlWithoutCredentials(spec.value);
     if (spec.revision !== undefined) result.revision = spec.revision;
     if (spec.warnUnpinned !== undefined) result["warn-unpinned"] = spec.warnUnpinned;
     if (spec.subdirectory !== undefined) result.subdirectory = spec.subdirectory;
@@ -432,8 +486,11 @@ function serializePackageForHash(spec: PackageSpec): string {
   return JSON.stringify(result);
 }
 
-function packageConfigHash(specs: PackageSpec[]): string {
-  const serialized = specs.map(serializePackageForHash).sort().join("\n");
+function packageConfigHash(specs: PackageSpec[], includeGitCredentials = false): string {
+  const serialized = specs
+    .map((spec) => serializePackageForHash(spec, includeGitCredentials))
+    .sort()
+    .join("\n");
   return createHash("sha1").update(serialized).digest("hex");
 }
 
@@ -441,7 +498,8 @@ function packageKey(spec: PackageSpec): string {
   if (spec.source === "package") return `hub:${spec.value}`;
   if (spec.source === "local") return `local:${path.resolve(spec.baseDirectory, spec.value)}`;
   if (spec.source === "private") return `private:${spec.provider ?? "github"}:${spec.value}:${spec.subdirectory ?? ""}`;
-  return `${spec.source}:${spec.value}:${spec.subdirectory ?? ""}`;
+  const value = spec.source === "git" ? gitUrlWithoutCredentials(spec.value) : spec.value;
+  return `${spec.source}:${value}:${spec.subdirectory ?? ""}`;
 }
 
 async function fetchJson<T>(url: string, description: string): Promise<T> {
@@ -449,11 +507,14 @@ async function fetchJson<T>(url: string, description: string): Promise<T> {
   try {
     response = await fetch(url, { headers: { accept: "application/json", "user-agent": "dbt-typescript" } });
   } catch (error) {
-    throw new DbtError(`Could not connect to ${description}: ${error instanceof Error ? error.message : String(error)}`, { code: "PACKAGE_FETCH_FAILED", cause: error });
+    throw new DbtError(`Could not connect to ${description}: ${error instanceof Error ? error.message : String(error)}`, {
+      code: "PACKAGE_FETCH_FAILED",
+      cause: error,
+    });
   }
   if (!response.ok) throw new DbtError(`${description} returned HTTP ${response.status}`, { code: "PACKAGE_FETCH_FAILED" });
   try {
-    return await response.json() as T;
+    return (await response.json()) as T;
   } catch (error) {
     throw new DbtError(`${description} returned invalid JSON`, { code: "PACKAGE_FETCH_FAILED", cause: error });
   }
@@ -464,14 +525,17 @@ async function fetchBytes(url: string, description: string, headers: Record<stri
   try {
     response = await fetch(url, { headers: { "user-agent": "dbt-typescript", ...headers } });
   } catch (error) {
-    throw new DbtError(`Could not download ${description}: ${error instanceof Error ? error.message : String(error)}`, { code: "PACKAGE_FETCH_FAILED", cause: error });
+    throw new DbtError(`Could not download ${description}: ${error instanceof Error ? error.message : String(error)}`, {
+      code: "PACKAGE_FETCH_FAILED",
+      cause: error,
+    });
   }
   if (!response.ok) throw new DbtError(`${description} returned HTTP ${response.status}`, { code: "PACKAGE_FETCH_FAILED" });
   return new Uint8Array(await response.arrayBuffer());
 }
 
 async function extractArchive(archivePath: string, destination: string): Promise<void> {
-  let firstComponents = new Set<string>();
+  const firstComponents = new Set<string>();
   let hasTopLevelFile = false;
   await listTar({
     file: archivePath,
@@ -480,7 +544,7 @@ async function extractArchive(archivePath: string, destination: string): Promise
       if (segments.length === 0) return;
       firstComponents.add(segments[0] ?? "");
       if (segments.length === 1 && entry.type !== "Directory") hasTopLevelFile = true;
-    }
+    },
   });
   const strip = firstComponents.size === 1 && !hasTopLevelFile ? 1 : 0;
   await mkdir(destination, { recursive: true });
@@ -503,18 +567,100 @@ async function downloadTarball(url: string, destination: string, expectedSha1?: 
   return packageRoot;
 }
 
+function redactGitUrlCredentials(value: string): string {
+  return value.replace(/([A-Za-z][A-Za-z\d+.-]*:\/\/)[^/@\s]*@/g, "$1*****@");
+}
+
 async function runGit(args: string[], cwd?: string): Promise<string> {
   try {
     const result = await execFile("git", args, {
       ...(cwd ? { cwd } : {}),
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
       timeout: 5 * 60 * 1000,
-      maxBuffer: 16 * 1024 * 1024
+      maxBuffer: 16 * 1024 * 1024,
     });
     return result.stdout.trim();
   } catch (error) {
     const details = error instanceof Error ? error.message : String(error);
-    throw new DbtError(`Git package operation failed: ${details}`, { code: "PACKAGE_GIT_FAILED", cause: error });
+    const safeDetails = redactGitUrlCredentials(redactDbtSecretValues(details));
+    throw new DbtError(`Git package operation failed: ${safeDetails}`, { code: "PACKAGE_GIT_FAILED", cause: new Error(safeDetails) });
+  }
+}
+
+interface GitAuthentication {
+  url: string;
+  environment: NodeJS.ProcessEnv;
+  sensitiveValues: string[];
+}
+
+function gitAuthenticationForUrl(value: string): GitAuthentication {
+  if (!/^https?:\/\//i.test(value)) return { url: value, environment: {}, sensitiveValues: [] };
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch (error) {
+    throw new DbtError("Git package URL must be a valid HTTP or HTTPS URL", { code: "INVALID_PACKAGE_SPEC", cause: error });
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return { url: value, environment: {}, sensitiveValues: [] };
+  }
+  if (!url.username && !url.password) return { url: value, environment: {}, sensitiveValues: [] };
+
+  let username: string;
+  let password: string;
+  try {
+    username = decodeURIComponent(url.username);
+    password = decodeURIComponent(url.password);
+  } catch (error) {
+    throw new DbtError("Git package URL contains invalid encoded credentials", { code: "INVALID_PACKAGE_SPEC", cause: error });
+  }
+  if (/[\r\n\0]/.test(username) || /[\r\n\0]/.test(password)) {
+    throw new DbtError("Git package URL credentials cannot contain line breaks", { code: "INVALID_PACKAGE_SPEC" });
+  }
+
+  const environment: NodeJS.ProcessEnv = {};
+  const prefix = `DBT_TYPESCRIPT_GIT_${randomUUID().replaceAll("-", "").toUpperCase()}`;
+  const usernameVariable = `${prefix}_USERNAME`;
+  const passwordVariable = `${prefix}_PASSWORD`;
+  environment[usernameVariable] = username;
+  environment[passwordVariable] = password;
+
+  const configuredCount = process.env.GIT_CONFIG_COUNT ?? "0";
+  const existingCount = /^\d+$/.test(configuredCount) ? Number(configuredCount) : Number.NaN;
+  if (!Number.isSafeInteger(existingCount) || existingCount < 0 || existingCount > Number.MAX_SAFE_INTEGER - 2) {
+    throw new DbtError("GIT_CONFIG_COUNT must be a non-negative integer when using an authenticated Git URL", { code: "PACKAGE_GIT_FAILED" });
+  }
+  const configKey = `credential.${url.protocol}//${url.host}.helper`;
+  const helper = `!f() { if [ "$1" = get ]; then printf 'username=%s\\npassword=%s\\n' "$${usernameVariable}" "$${passwordVariable}"; fi; }; f`;
+  environment.GIT_CONFIG_COUNT = String(existingCount + 2);
+  environment[`GIT_CONFIG_KEY_${existingCount}`] = configKey;
+  environment[`GIT_CONFIG_VALUE_${existingCount}`] = "";
+  environment[`GIT_CONFIG_KEY_${existingCount + 1}`] = configKey;
+  environment[`GIT_CONFIG_VALUE_${existingCount + 1}`] = helper;
+
+  return {
+    url: gitUrlWithoutCredentials(value),
+    environment,
+    sensitiveValues: [username, password, url.username, url.password].filter((entry) => entry.length > 0),
+  };
+}
+
+async function runAuthenticatedGit(args: string[], authentication: GitAuthentication, cwd?: string): Promise<string> {
+  try {
+    const result = await execFile("git", args, {
+      ...(cwd ? { cwd } : {}),
+      env: { ...process.env, ...authentication.environment, GIT_TERMINAL_PROMPT: "0" },
+      timeout: 5 * 60 * 1000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return result.stdout.trim();
+  } catch (error) {
+    const details = error instanceof Error ? error.message : String(error);
+    const safeDetails = authentication.sensitiveValues.reduce(
+      (message, secret) => message.split(secret).join("*****"),
+      redactGitUrlCredentials(redactDbtSecretValues(details)),
+    );
+    throw new DbtError(`Git package operation failed: ${safeDetails}`, { code: "PACKAGE_GIT_FAILED", cause: new Error(safeDetails) });
   }
 }
 
@@ -523,7 +669,9 @@ function privateGitUrl(spec: PackageSpec): string {
   if (provider === "github") return `git@github.com:${spec.value}.git`;
   if (provider === "gitlab") return `git@gitlab.com:${spec.value}.git`;
   if (provider === "ado" || provider === "azure_devops") return `git@ssh.dev.azure.com:v3/${spec.value}`;
-  throw new DbtError(`Private package provider ${JSON.stringify(provider)} needs a managed provider connection`, { code: "PRIVATE_PACKAGE_PROVIDER_UNAVAILABLE" });
+  throw new DbtError(`Private package provider ${JSON.stringify(provider)} needs a managed provider connection`, {
+    code: "PRIVATE_PACKAGE_PROVIDER_UNAVAILABLE",
+  });
 }
 
 function packageRootFromSubdirectory(repositoryRoot: string, subdirectory?: string): string {
@@ -593,9 +741,9 @@ async function resolveGitHubRevision(repository: GitHubRepository, revision: str
       headers: {
         "content-type": "application/json",
         "user-agent": "dbt-typescript",
-        ...(token ? { authorization: `Bearer ${token}` } : {})
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ query })
+      body: JSON.stringify({ query }),
     });
   } catch (error) {
     throw new DbtError(`GitHub ref lookup failed: ${error instanceof Error ? error.message : String(error)}`, { code: "PACKAGE_FETCH_FAILED", cause: error });
@@ -617,7 +765,9 @@ async function resolveGitHubRevision(repository: GitHubRepository, revision: str
   const objectRef = asMapping(repositoryData.object_ref);
   const sha = typeof target.oid === "string" ? target.oid : objectRef.oid;
   if (typeof sha !== "string" || !/^[a-f0-9]{40}$/i.test(sha)) {
-    throw new DbtError(`GitHub could not resolve ${repository.owner}/${repository.repo} revision ${JSON.stringify(revision)}`, { code: "PACKAGE_FETCH_FAILED" });
+    throw new DbtError(`GitHub could not resolve ${repository.owner}/${repository.repo} revision ${JSON.stringify(revision)}`, {
+      code: "PACKAGE_FETCH_FAILED",
+    });
   }
   return sha;
 }
@@ -626,14 +776,12 @@ async function resolveGitHubArchive(
   spec: PackageSpec,
   tempDirectory: string,
   variables: Record<string, unknown>,
-  usedEnvVars?: string[]
+  usedEnvVars?: string[],
 ): Promise<ResolvedPackage | undefined> {
   const repository = githubRepositoryForPackage(spec);
   if (!repository) return undefined;
-  const requestedRevision = spec.revision?.trim() || "HEAD";
-  const revision = /^[a-f0-9]{40}$/i.test(requestedRevision)
-    ? requestedRevision
-    : await resolveGitHubRevision(repository, requestedRevision);
+  const requestedRevision = spec.lockedRevision?.trim() || spec.revision?.trim() || "HEAD";
+  const revision = /^[a-f0-9]{40}$/i.test(requestedRevision) ? requestedRevision : await resolveGitHubRevision(repository, requestedRevision);
   const workspace = path.join(tempDirectory, `git-archive-${randomUUID()}`);
   await mkdir(workspace, { recursive: true });
   const url = `https://github.com/${repository.owner}/${repository.repo}/archive/${revision}.tar.gz`;
@@ -656,7 +804,10 @@ async function readProjectName(directory: string): Promise<string> {
   }
   const name = asMapping(project).name;
   if (typeof name !== "string" || !/^[a-z_][a-z0-9_]*$/.test(name)) {
-    throw new DbtError(`Package project name in ${projectPath} must contain lowercase letters, digits, and underscores`, { code: "INVALID_DBT_PACKAGE", filePath: projectPath });
+    throw new DbtError(`Package project name in ${projectPath} must contain lowercase letters, digits, and underscores`, {
+      code: "INVALID_DBT_PACKAGE",
+      filePath: projectPath,
+    });
   }
   return name;
 }
@@ -667,25 +818,27 @@ async function readInstalledPackageDependencies(directory: string, variables: Re
 
 function lockEntryFor(spec: PackageSpec, name: string, revisionOrVersion?: string): PackageLockEntry {
   if (spec.source === "package") return { package: spec.value, name, version: revisionOrVersion ?? "" };
-  if (spec.source === "git") return {
-    git: spec.value,
-    name,
-    revision: revisionOrVersion ?? spec.revision ?? "HEAD",
-    ...(spec.warnUnpinned === undefined ? {} : { "warn-unpinned": spec.warnUnpinned }),
-    ...(spec.subdirectory === undefined ? {} : { subdirectory: spec.subdirectory })
-  };
+  if (spec.source === "git")
+    return {
+      git: gitUrlWithoutCredentials(spec.value),
+      name,
+      revision: revisionOrVersion ?? spec.lockedRevision ?? spec.revision ?? "HEAD",
+      ...(spec.warnUnpinned === undefined ? {} : { "warn-unpinned": spec.warnUnpinned }),
+      ...(spec.subdirectory === undefined ? {} : { subdirectory: spec.subdirectory }),
+    };
   if (spec.source === "local") {
     const localPath = path.relative(spec.baseDirectory, path.resolve(spec.baseDirectory, spec.value)).split(path.sep).join("/");
     return { local: localPath, name };
   }
-  if (spec.source === "private") return {
-    private: spec.value,
-    name,
-    revision: revisionOrVersion ?? spec.revision ?? "HEAD",
-    ...(spec.provider === undefined ? {} : { provider: spec.provider === "azure_devops" ? "ado" : spec.provider }),
-    ...(spec.warnUnpinned === undefined ? {} : { "warn-unpinned": spec.warnUnpinned }),
-    ...(spec.subdirectory === undefined ? {} : { subdirectory: spec.subdirectory })
-  };
+  if (spec.source === "private")
+    return {
+      private: spec.value,
+      name,
+      revision: revisionOrVersion ?? spec.lockedRevision ?? spec.revision ?? "HEAD",
+      ...(spec.provider === undefined ? {} : { provider: spec.provider === "azure_devops" ? "ado" : spec.provider }),
+      ...(spec.warnUnpinned === undefined ? {} : { "warn-unpinned": spec.warnUnpinned }),
+      ...(spec.subdirectory === undefined ? {} : { subdirectory: spec.subdirectory }),
+    };
   return { tarball: spec.value, name: spec.installName ?? name };
 }
 
@@ -693,17 +846,39 @@ function lockSpec(entry: PackageLockEntry, root: string): PackageSpec {
   const raw: Record<string, unknown> = {};
   let source: PackageSource;
   let value: string;
-  if (entry.package !== undefined) { source = "package"; value = entry.package; raw.package = value; raw.version = entry.version; }
-  else if (entry.git !== undefined) { source = "git"; value = entry.git; raw.git = value; raw.revision = entry.revision; }
-  else if (entry.local !== undefined) { source = "local"; value = entry.local; raw.local = value; }
-  else if (entry.private !== undefined) { source = "private"; value = entry.private; raw.private = value; raw.revision = entry.revision; }
-  else if (entry.tarball !== undefined) { source = "tarball"; value = entry.tarball; raw.tarball = value; raw.name = entry.name; }
-  else throw new DbtError("A package-lock.yml entry has no package source", { code: "INVALID_PACKAGE_LOCK" });
+  if (entry.package !== undefined) {
+    source = "package";
+    value = entry.package;
+    raw.package = value;
+    raw.version = entry.version;
+  } else if (entry.git !== undefined) {
+    source = "git";
+    value = entry.git;
+    raw.git = value;
+    raw.revision = entry.revision;
+  } else if (entry.local !== undefined) {
+    source = "local";
+    value = entry.local;
+    raw.local = value;
+  } else if (entry.private !== undefined) {
+    source = "private";
+    value = entry.private;
+    raw.private = value;
+    raw.revision = entry.revision;
+  } else if (entry.tarball !== undefined) {
+    source = "tarball";
+    value = entry.tarball;
+    raw.tarball = value;
+    raw.name = entry.name;
+  } else throw new DbtError("A package-lock.yml entry has no package source", { code: "INVALID_PACKAGE_LOCK" });
   if (entry.subdirectory !== undefined) raw.subdirectory = entry.subdirectory;
   if (entry.provider !== undefined) raw.provider = entry.provider;
   if (entry["warn-unpinned"] !== undefined) raw["warn-unpinned"] = entry["warn-unpinned"];
   const spec: PackageSpec = { source, value, baseDirectory: root, raw };
-  if (source === "package" && entry.version !== undefined) { spec.version = [entry.version]; spec.versionValue = entry.version; }
+  if (source === "package" && entry.version !== undefined) {
+    spec.version = [entry.version];
+    spec.versionValue = entry.version;
+  }
   if ((source === "git" || source === "private") && entry.revision !== undefined) spec.revision = entry.revision;
   if (source === "tarball") spec.installName = entry.name;
   if (entry.subdirectory !== undefined) spec.subdirectory = entry.subdirectory;
@@ -718,7 +893,8 @@ async function readPackageLock(lockPath: string): Promise<PackageLockFile | unde
     const entries = asList(raw.packages).map((item) => {
       const candidate = asMapping(item);
       const name = candidate.name;
-      if (typeof name !== "string") throw new DbtError("Every package-lock.yml entry must include a package name", { code: "INVALID_PACKAGE_LOCK", filePath: lockPath });
+      if (typeof name !== "string")
+        throw new DbtError("Every package-lock.yml entry must include a package name", { code: "INVALID_PACKAGE_LOCK", filePath: lockPath });
       const entry: PackageLockEntry = { name };
       for (const key of ["package", "git", "local", "private", "tarball", "version", "revision", "subdirectory", "provider", "warn-unpinned"] as const) {
         const value = candidate[key];
@@ -753,23 +929,21 @@ export async function packageProvenanceForProjects(project: DbtProject, resource
   const entries = new Map((lock?.packages ?? []).map((entry) => [entry.name, entry]));
   return resourceProjects.map((resourceProject) => {
     const isRootProject = path.resolve(resourceProject.root) === path.resolve(project.root);
-    const entry = isRootProject
-      ? undefined
-      : entries.get(path.basename(resourceProject.root)) ?? entries.get(resourceProject.config.name);
-    const source = entry
-      ? PACKAGE_SOURCE_KEYS.find((key) => Object.hasOwn(entry, key)) ?? "package"
-      : isRootProject ? "local" : "package";
+    const entry = isRootProject ? undefined : (entries.get(path.basename(resourceProject.root)) ?? entries.get(resourceProject.config.name));
+    const source = entry ? (PACKAGE_SOURCE_KEYS.find((key) => Object.hasOwn(entry, key)) ?? "package") : isRootProject ? "local" : "package";
     let gitUrl: string | null = null;
     if (entry?.git) gitUrl = informationSchemaGitUrl(entry.git);
     else if (entry?.private) {
       try {
-        gitUrl = informationSchemaGitUrl(privateGitUrl({
-          source: "private",
-          value: entry.private,
-          baseDirectory: project.root,
-          raw: {},
-          ...(entry.provider === undefined ? {} : { provider: entry.provider })
-        }));
+        gitUrl = informationSchemaGitUrl(
+          privateGitUrl({
+            source: "private",
+            value: entry.private,
+            baseDirectory: project.root,
+            raw: {},
+            ...(entry.provider === undefined ? {} : { provider: entry.provider }),
+          }),
+        );
       } catch {
         gitUrl = entry.private;
       }
@@ -780,7 +954,7 @@ export async function packageProvenanceForProjects(project: DbtProject, resource
       version: source === "package" && entry?.version ? entry.version : resourceProject.config.version,
       gitUrl,
       gitRevision: entry?.revision ?? null,
-      localPath: source === "local" ? entry?.local ?? resourceProject.root : null
+      localPath: source === "local" ? (entry?.local ?? resourceProject.root) : null,
     };
   });
 }
@@ -813,25 +987,28 @@ async function resolveHub(spec: PackageSpec, exactVersion?: string, tempDirector
   const constraints = exactVersion ? [exactVersion] : (spec.version ?? []);
   if (constraints.length === 0) throw new DbtError(`Hub package ${spec.value} requires a version`, { code: "INVALID_PACKAGE_SPEC" });
   const ranges = constraints.map((constraint) => semver.validRange(constraint));
-  if (ranges.some((value) => value === null)) throw new DbtError(`Hub package ${spec.value} has an invalid semantic version constraint`, { code: "INVALID_PACKAGE_SPEC" });
-  const includePrerelease = Boolean(spec.installPrerelease) || constraints.some((constraint) => semver.valid(constraint) !== null && semver.prerelease(constraint) !== null);
+  if (ranges.some((value) => value === null))
+    throw new DbtError(`Hub package ${spec.value} has an invalid semantic version constraint`, { code: "INVALID_PACKAGE_SPEC" });
+  const includePrerelease =
+    Boolean(spec.installPrerelease) || constraints.some((constraint) => semver.valid(constraint) !== null && semver.prerelease(constraint) !== null);
   const [version, versionEntry] = selectHubVersion(spec.value, versions, constraints, includePrerelease);
-  if (!hubVersionSatisfies(version, constraints, includePrerelease)) throw new DbtError(`Hub registry selected incompatible version ${version} for ${spec.value}`, { code: "PACKAGE_VERSION_NOT_FOUND" });
+  if (!hubVersionSatisfies(version, constraints, includePrerelease))
+    throw new DbtError(`Hub registry selected incompatible version ${version} for ${spec.value}`, { code: "PACKAGE_VERSION_NOT_FOUND" });
   const download = versionEntry.downloads?.hub ?? versionEntry.downloads;
   const tarballUrl = download?.tarball ?? versionEntry.downloads?.tarball;
   if (!tarballUrl) throw new DbtError(`Hub version ${spec.value}@${version} has no download URL`, { code: "PACKAGE_FETCH_FAILED" });
-  const parent = tempDirectory ?? await mkdtemp(path.join(os.tmpdir(), "dbt-typescript-package-"));
+  const parent = tempDirectory ?? (await mkdtemp(path.join(os.tmpdir(), "dbt-typescript-package-")));
   const workspace = path.join(parent, `hub-${randomUUID()}`);
   await mkdir(workspace, { recursive: true });
   const sourceRoot = await downloadTarball(tarballUrl, workspace, download?.sha1 ?? versionEntry.downloads?.sha1);
-  const name = versionEntry.name ?? await readProjectName(sourceRoot);
+  const name = versionEntry.name ?? (await readProjectName(sourceRoot));
   const dependencies = asList(versionEntry.packages).map((entry) => parsePackageSpec(entry, sourceRoot, `${spec.value}@${version}`));
   return {
     spec,
     name,
     sourceRoot,
     lock: lockEntryFor(spec, name, version),
-    dependencies
+    dependencies,
   };
 }
 
@@ -846,10 +1023,12 @@ async function resolveGit(spec: PackageSpec, tempDirectory: string, variables: R
   }
   const repositoryPath = path.join(tempDirectory, `git-${randomUUID()}`);
   const url = spec.source === "private" ? privateGitUrl(spec) : spec.value;
-  await runGit(["clone", "--quiet", "--no-checkout", url, repositoryPath]);
-  if (spec.revision) await runGit(["checkout", "--quiet", spec.revision], repositoryPath);
+  const authentication = gitAuthenticationForUrl(url);
+  await runAuthenticatedGit(["clone", "--quiet", "--no-checkout", authentication.url, repositoryPath], authentication);
+  const revisionToCheckout = spec.lockedRevision ?? spec.revision;
+  if (revisionToCheckout) await runAuthenticatedGit(["checkout", "--quiet", revisionToCheckout], authentication, repositoryPath);
   else await runGit(["checkout", "--quiet", "HEAD"], repositoryPath);
-  const revision = await runGit(["rev-parse", "HEAD"], repositoryPath);
+  const revision = await runAuthenticatedGit(["rev-parse", "HEAD"], authentication, repositoryPath);
   const sourceRoot = packageRootFromSubdirectory(repositoryPath, spec.subdirectory);
   const name = await readProjectName(sourceRoot);
   const dependencies = await readInstalledPackageDependencies(sourceRoot, variables, usedEnvVars);
@@ -875,13 +1054,37 @@ async function resolveTarball(spec: PackageSpec, tempDirectory: string, variable
 
 function mergeHubConstraints(specs: PackageSpec[]): PackageSpec {
   const first = specs[0];
-  if (!first || first.source !== "package") throw new DbtError("Cannot resolve an empty Hub package group", { code: "INVALID_PACKAGE_SPEC" });
+  if (first?.source !== "package") throw new DbtError("Cannot resolve an empty Hub package group", { code: "INVALID_PACKAGE_SPEC" });
   const version = specs.flatMap((spec) => spec.version ?? []);
   const installPrerelease = specs.some((spec) => spec.installPrerelease === true);
   return { ...first, version, ...(installPrerelease ? { installPrerelease: true } : {}) };
 }
 
-async function resolveDependencyTree(root: string, initialSpecs: PackageSpec[], variables: Record<string, unknown>, tempDirectory: string, usedEnvVars?: string[]): Promise<ResolvedPackage[]> {
+function lockedEntriesByPackage(root: string, entries: PackageLockEntry[]): Map<string, PackageLockEntry> {
+  return new Map(
+    entries.map((entry) => {
+      const spec = lockSpec(entry, root);
+      return [packageKey(spec), entry];
+    }),
+  );
+}
+
+function applyLockedRevision(spec: PackageSpec, lockEntries?: Map<string, PackageLockEntry>): PackageSpec {
+  const entry = lockEntries?.get(packageKey(spec));
+  if (!entry) return spec;
+  if (spec.source === "package" && entry.version !== undefined) return { ...spec, lockedVersion: entry.version };
+  if ((spec.source === "git" || spec.source === "private") && entry.revision !== undefined) return { ...spec, lockedRevision: entry.revision };
+  return spec;
+}
+
+async function resolveDependencyTree(
+  root: string,
+  initialSpecs: PackageSpec[],
+  variables: Record<string, unknown>,
+  tempDirectory: string,
+  usedEnvVars?: string[],
+  lockEntries?: Map<string, PackageLockEntry>,
+): Promise<ResolvedPackage[]> {
   const resolved = new Map<string, ResolvedPackage>();
   const hubConstraints = new Map<string, PackageSpec[]>();
   const processedVersions = new Set<string>();
@@ -892,7 +1095,8 @@ async function resolveDependencyTree(root: string, initialSpecs: PackageSpec[], 
     iterations += 1;
     if (iterations > 100) throw new DbtError("Package dependencies exceeded 100 resolution steps", { code: "PACKAGE_DEPENDENCY_CYCLE" });
     const groups = new Map<string, PackageSpec[]>();
-    for (const spec of queue) {
+    for (const unpinnedSpec of queue) {
+      const spec = applyLockedRevision(unpinnedSpec, lockEntries);
       const key = packageKey(spec);
       if (spec.source === "package") {
         const current = hubConstraints.get(key) ?? [];
@@ -909,7 +1113,7 @@ async function resolveDependencyTree(root: string, initialSpecs: PackageSpec[], 
       if (!first) continue;
       if (first.source === "package") {
         const merged = mergeHubConstraints(group);
-        const candidate = await resolveHub(merged, undefined, tempDirectory);
+        const candidate = await resolveHub(merged, merged.lockedVersion, tempDirectory);
         const previous = resolved.get(key);
         const version = candidate.lock.version ?? "";
         if (previous?.lock.version === version || processedVersions.has(`${key}@${version}`)) continue;
@@ -918,11 +1122,12 @@ async function resolveDependencyTree(root: string, initialSpecs: PackageSpec[], 
         nextDependencies.push(...candidate.dependencies);
       } else {
         processedSources.add(key);
-        const candidate = first.source === "local"
+        const candidate =
+          first.source === "local"
             ? await resolveLocal(first, root, variables, usedEnvVars)
-          : first.source === "git" || first.source === "private"
-            ? await resolveGit(first, tempDirectory, variables, usedEnvVars)
-            : await resolveTarball(first, tempDirectory, variables, usedEnvVars);
+            : first.source === "git" || first.source === "private"
+              ? await resolveGit(first, tempDirectory, variables, usedEnvVars)
+              : await resolveTarball(first, tempDirectory, variables, usedEnvVars);
         if (!resolved.has(key)) resolved.set(key, candidate);
         nextDependencies.push(...candidate.dependencies);
       }
@@ -970,10 +1175,17 @@ async function installPackageTree(project: DbtProject, packages: ResolvedPackage
       await cp(pkg.sourceRoot, destination, {
         recursive: true,
         force: true,
-        filter: (sourcePath) => !path.relative(pkg.sourceRoot, sourcePath).split(path.sep).some((segment) => OMIT_DIRECTORIES.has(segment))
+        filter: (sourcePath) =>
+          !path
+            .relative(pkg.sourceRoot, sourcePath)
+            .split(path.sep)
+            .some((segment) => OMIT_DIRECTORIES.has(segment)),
       });
     }
-    const hadInstallPath = await access(installPath).then(() => true, () => false);
+    const hadInstallPath = await access(installPath).then(
+      () => true,
+      () => false,
+    );
     if (hadInstallPath) await rename(installPath, backupPath);
     try {
       await rename(stagingPath, installPath);
@@ -998,30 +1210,52 @@ export async function installProjectPackages(project: DbtProject, options: Packa
     await addPackageDefinitions(project, options.addPackages, options.packageSource ?? "package", variables);
   }
   const rootSpecs = await readPackageDefinitions(project.root, variables, project.config.usedEnvVars);
-  const hasDefinitions = await access(path.join(project.root, "packages.yml")).then(() => true, () => false)
-    || await access(path.join(project.root, "dependencies.yml")).then(() => true, () => false);
+  const hasDefinitions =
+    (await access(path.join(project.root, "packages.yml")).then(
+      () => true,
+      () => false,
+    )) ||
+    (await access(path.join(project.root, "dependencies.yml")).then(
+      () => true,
+      () => false,
+    ));
   const lockPath = path.join(project.root, "package-lock.yml");
   const existingLock = await readPackageLock(lockPath);
   const configHash = packageConfigHash(rootSpecs);
-  const useExistingLock = existingLock !== undefined && (!hasDefinitions || (!options.upgrade && existingLock.sha1_hash === configHash));
+  const legacyConfigHash = packageConfigHash(rootSpecs, true);
+  const lockMatchesDefinitions = existingLock !== undefined && (existingLock.sha1_hash === configHash || existingLock.sha1_hash === legacyConfigHash);
+  const useExistingLock = existingLock !== undefined && (!hasDefinitions || (!options.upgrade && lockMatchesDefinitions));
   const tempDirectory = await mkdtemp(path.join(os.tmpdir(), "dbt-typescript-deps-"));
   try {
     let packages: ResolvedPackage[];
     let lock: PackageLockFile;
     if (useExistingLock && existingLock) {
-      const lockedSpecs = resolveLockedPackages(project.root, existingLock.packages);
-      packages = [];
-      for (const spec of lockedSpecs) {
-        const resolved = spec.source === "package"
-          ? await resolveHub(spec, spec.version?.[0], tempDirectory)
-          : spec.source === "local"
-          ? await resolveLocal(spec, project.root, variables, project.config.usedEnvVars)
-          : spec.source === "git" || spec.source === "private"
-              ? await resolveGit(spec, tempDirectory, variables, project.config.usedEnvVars)
-              : await resolveTarball(spec, tempDirectory, variables, project.config.usedEnvVars);
-        packages.push(resolved);
+      if (hasDefinitions) {
+        packages = await resolveDependencyTree(
+          project.root,
+          rootSpecs,
+          variables,
+          tempDirectory,
+          project.config.usedEnvVars,
+          lockedEntriesByPackage(project.root, existingLock.packages),
+        );
+      } else {
+        const lockedSpecs = resolveLockedPackages(project.root, existingLock.packages);
+        packages = [];
+        for (const spec of lockedSpecs) {
+          const resolved =
+            spec.source === "package"
+              ? await resolveHub(spec, spec.version?.[0], tempDirectory)
+              : spec.source === "local"
+                ? await resolveLocal(spec, project.root, variables, project.config.usedEnvVars)
+                : spec.source === "git" || spec.source === "private"
+                  ? await resolveGit(spec, tempDirectory, variables, project.config.usedEnvVars)
+                  : await resolveTarball(spec, tempDirectory, variables, project.config.usedEnvVars);
+          packages.push(resolved);
+        }
       }
-      lock = existingLock;
+      const entries = packages.map((pkg) => pkg.lock).sort((left, right) => left.name.localeCompare(right.name));
+      lock = { packages: entries, sha1_hash: configHash };
     } else {
       const resolvedPackages = await resolveDependencyTree(project.root, rootSpecs, variables, tempDirectory, project.config.usedEnvVars);
       packages = resolvedPackages;

@@ -223,7 +223,7 @@ function matchesSelector(record: ExplainRecord, input: string, kind: string): bo
   const method = methodSeparator >= 0 ? input.slice(0, methodSeparator) : undefined;
   const selector = methodSeparator >= 0 ? input.slice(methodSeparator + 1) : input;
   if (method !== undefined && method !== "fqn") {
-    throw new DbtError(`\`dbt state explain\` does not support ${kind} selector '${input}'. Use plain node names, unique ids, fqn: selectors, or glob patterns.`, { code: "CLI_USAGE" });
+    throw new DbtError(`\`dbt-typescript state explain\` does not support ${kind} selector '${input}'. Use plain node names, unique ids, fqn: selectors, or glob patterns.`, { code: "CLI_USAGE" });
   }
   const values = [record.node_unique_id, record.node_unique_id.split(".").slice(1).join("."), record.node_unique_id.split(".").at(-1) ?? ""];
   if (!selector.includes("*") && !selector.includes("?") && !selector.includes("[")) return values.includes(selector);

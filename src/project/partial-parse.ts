@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -113,7 +114,7 @@ function pathIsWithin(directory: string, candidate: string): boolean {
 async function inputFiles(root: string, ignoredPaths: ReadonlySet<string>, projectRoot: string, ignoreMatcher: DbtIgnoreMatcher): Promise<string[]> {
   const absoluteRoot = path.resolve(root);
   if ([...ignoredPaths].some((ignored) => pathIsWithin(ignored, absoluteRoot))) return [];
-  let entries;
+  let entries: Dirent[];
   try {
     entries = await readdir(root, { withFileTypes: true });
   } catch (error) {

@@ -24,7 +24,9 @@ function selectorArray(value: unknown, label: string, filePath: string, active: 
   if (!Array.isArray(value)) {
     throw new DbtError(`${label} must be a list of selector definitions`, { code: "INVALID_SELECTOR_YAML", filePath });
   }
-  value.forEach((entry, index) => validateSelectorDefinition(entry, `${label}[${index}]`, filePath, active));
+  value.forEach((entry, index) => {
+    validateSelectorDefinition(entry, `${label}[${index}]`, filePath, active);
+  });
 }
 
 function protectSelectorDefaultTemplates(source: string): { source: string; defaults: Map<string, string> } {
@@ -122,7 +124,9 @@ function validateSelectorDefinition(value: unknown, label: string, filePath: str
   active.add(value);
   try {
     if (Array.isArray(value)) {
-      value.forEach((entry, index) => validateSelectorDefinition(entry, `${label}[${index}]`, filePath, active));
+      value.forEach((entry, index) => {
+        validateSelectorDefinition(entry, `${label}[${index}]`, filePath, active);
+      });
       return;
     }
     const definition = value as Record<string, unknown>;

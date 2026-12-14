@@ -16,7 +16,7 @@ import {
   type SchemaMapping,
   type TemplateCall,
   type TemplateCandidate,
-  type ResolvedRelation
+  type ResolvedRelation,
 } from "sqllens";
 import { minijinja } from "sqllens/minijinja";
 import { compileProject } from "../compiler/compiler.js";
@@ -105,7 +105,7 @@ interface TemplateCallTag {
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function uriPath(uri: string): string | undefined {
@@ -121,14 +121,14 @@ function rangeFromOffsets(document: SqlDocument, start: number, end: number): Ls
   const endPosition = document.lines.positionAt(end);
   return {
     start: { line: startPosition.line, character: startPosition.column },
-    end: { line: endPosition.line, character: endPosition.column }
+    end: { line: endPosition.line, character: endPosition.column },
   };
 }
 
 function rangeFromLineColumns(startLine: number, startColumn: number, endLine: number, endColumn: number): LspRange {
   return {
     start: { line: Math.max(0, startLine - 1), character: Math.max(0, startColumn) },
-    end: { line: Math.max(0, endLine - 1), character: Math.max(0, endColumn) }
+    end: { line: Math.max(0, endLine - 1), character: Math.max(0, endColumn) },
   };
 }
 
@@ -149,7 +149,7 @@ function templateCallFromTag(document: SqlDocument, tag: TemplateCallTag): Templ
     name: tag.name,
     args,
     ...(kwargs.length > 0 ? { kwargs } : {}),
-    ...(tag.packageName ? { packageParts: tag.packageName.split(".") } : {})
+    ...(tag.packageName ? { packageParts: tag.packageName.split(".") } : {}),
   };
 }
 
@@ -213,8 +213,9 @@ function resourceColumns(resource: DbtNode | DbtSourceNode): Column[] {
 
 function resourceRelation(resource: DbtNode | DbtSourceNode, profile?: DbtProfile): ResolvedRelation {
   const identifier = resource.resourceType === "source" ? resource.identifier : resource.alias;
-  const parts = [resource.database ?? profile?.database, resource.schema || profile?.schema, identifier]
-    .filter((part): part is string => typeof part === "string" && part.length > 0);
+  const parts = [resource.database ?? profile?.database, resource.schema || profile?.schema, identifier].filter(
+    (part): part is string => typeof part === "string" && part.length > 0,
+  );
   return { nameParts: parts, columns: resourceColumns(resource) };
 }
 
@@ -228,7 +229,7 @@ class ProjectTemplateProvider extends DbtTemplateProvider {
 
   constructor(
     private readonly context: ProjectContext,
-    private readonly currentNode?: DbtNode
+    private readonly currentNode?: DbtNode,
   ) {
     super();
   }
@@ -258,48 +259,50 @@ class ProjectTemplateProvider extends DbtTemplateProvider {
           .filter((doc) => requestedPackage === undefined || doc.packageName === requestedPackage)
           .map((doc) => {
             const preferred = findDocsBlock(docs, doc.name, currentPackage, rootPackage, requestedPackage);
-            const label = requestedPackage !== undefined || preferred?.packageName === doc.packageName
-              ? doc.name
-              : `${doc.packageName}.${doc.name}`;
+            const label = requestedPackage !== undefined || preferred?.packageName === doc.packageName ? doc.name : `${doc.packageName}.${doc.name}`;
             return { label, detail: `${doc.packageName} · ${doc.relativePath}` };
           });
       }
       if (argIndex === 1) {
         const requestedName = call.args[0] ?? literalArgument(call, "name");
         const blockName = requestedName?.split(".").at(-1);
-        return [...new Set(docs
-          .filter((doc) => blockName === undefined || doc.name === blockName)
-          .map((doc) => doc.packageName))]
-          .map((packageName) => ({ label: packageName, detail: "dbt package" }));
+        return [...new Set(docs.filter((doc) => blockName === undefined || doc.name === blockName).map((doc) => doc.packageName))].map((packageName) => ({
+          label: packageName,
+          detail: "dbt package",
+        }));
       }
     }
     if (name === "ref") {
-      const packageName = call.packageParts?.join(".") ?? literalArgument(call, "package")
-        ?? (call.args.length > 1 ? call.args[0] ?? undefined : undefined);
+      const packageName = call.packageParts?.join(".") ?? literalArgument(call, "package") ?? (call.args.length > 1 ? (call.args[0] ?? undefined) : undefined);
       const candidates = selectRefCandidates(
         this.context.discovered.nodes.filter((node) => ["model", "seed", "snapshot"].includes(node.resourceType) && node.config.enabled !== false),
         this.context.project,
         this.currentNode?.packageName ?? this.context.project.config.name,
-        packageName
+        packageName,
       );
       return candidates.map((node) => ({
         label: node.packageName === (this.currentNode?.packageName ?? this.context.project.config.name) ? node.name : `${node.packageName}.${node.name}`,
-        detail: node.version === undefined ? node.path : `${node.path} · v${node.version}`
+        detail: node.version === undefined ? node.path : `${node.path} · v${node.version}`,
       }));
     }
     if (name === "source") {
       const sourceName = call.args[0] ?? literalArgument(call, "source_name");
-      const sources = this.context.discovered.sources.filter((source) =>
-        source.packageName === (this.currentNode?.packageName ?? this.context.project.config.name)
-        && (argIndex !== 1 || sourceName === undefined || source.sourceName === sourceName));
-      return [...new Map(sources.map((source) => [
-        argIndex === 1 ? source.name : source.sourceName,
-        { label: argIndex === 1 ? source.name : source.sourceName, detail: source.schema }
-      ])).values()];
+      const sources = this.context.discovered.sources.filter(
+        (source) =>
+          source.packageName === (this.currentNode?.packageName ?? this.context.project.config.name) &&
+          (argIndex !== 1 || sourceName === undefined || source.sourceName === sourceName),
+      );
+      return [
+        ...new Map(
+          sources.map((source) => [
+            argIndex === 1 ? source.name : source.sourceName,
+            { label: argIndex === 1 ? source.name : source.sourceName, detail: source.schema },
+          ]),
+        ).values(),
+      ];
     }
     if (argIndex === -1) {
-      const builtins = ["config", "doc", "env_var", "log", "ref", "return", "source", "var"]
-        .map((label) => ({ label, detail: "dbt macro" }));
+      const builtins = ["config", "doc", "env_var", "log", "ref", "return", "source", "var"].map((label) => ({ label, detail: "dbt macro" }));
       const macros = this.context.discovered.macroFiles.flatMap((file) => {
         const names: TemplateCandidate[] = [];
         for (const match of file.source.matchAll(/\{%[-+]?\s*macro\s+([A-Za-z_][A-Za-z0-9_]*)/g)) {
@@ -315,8 +318,7 @@ class ProjectTemplateProvider extends DbtTemplateProvider {
   resolveCall(call: TemplateCall): DbtNode | DbtSourceNode | undefined {
     const name = call.name.toLowerCase();
     if (name === "ref") {
-      const packageName = call.packageParts?.join(".") ?? literalArgument(call, "package")
-        ?? (call.args.length > 1 ? call.args[0] ?? undefined : undefined);
+      const packageName = call.packageParts?.join(".") ?? literalArgument(call, "package") ?? (call.args.length > 1 ? (call.args[0] ?? undefined) : undefined);
       const modelName = literalArgument(call, "name") ?? call.args.at(-1) ?? undefined;
       if (!modelName) return undefined;
       const version = literalArgument(call, "version") ?? literalArgument(call, "v");
@@ -324,20 +326,25 @@ class ProjectTemplateProvider extends DbtTemplateProvider {
         this.context.discovered.nodes.filter((node) => ["model", "seed", "snapshot"].includes(node.resourceType) && node.name === modelName),
         this.context.project,
         this.currentNode?.packageName ?? this.context.project.config.name,
-        packageName
+        packageName,
       );
       if (version !== undefined) return candidates.find((node) => String(node.version) === version);
-      return candidates.find((node) => node.version === undefined)
-        ?? candidates.find((node) => node.version !== undefined && String(node.version) === String(node.latestVersion))
-        ?? (candidates.length === 1 ? candidates[0] : undefined);
+      return (
+        candidates.find((node) => node.version === undefined) ??
+        candidates.find((node) => node.version !== undefined && String(node.version) === String(node.latestVersion)) ??
+        (candidates.length === 1 ? candidates[0] : undefined)
+      );
     }
     if (name === "source") {
       const sourceName = call.args[0] ?? literalArgument(call, "source_name");
       const tableName = call.args[1] ?? literalArgument(call, "table_name");
       if (!sourceName || !tableName) return undefined;
-      const local = this.context.discovered.sources.filter((source) =>
-        source.packageName === (this.currentNode?.packageName ?? this.context.project.config.name)
-        && source.sourceName === sourceName && source.name === tableName);
+      const local = this.context.discovered.sources.filter(
+        (source) =>
+          source.packageName === (this.currentNode?.packageName ?? this.context.project.config.name) &&
+          source.sourceName === sourceName &&
+          source.name === tableName,
+      );
       return local.length === 1 ? local[0] : undefined;
     }
     return undefined;
@@ -348,15 +355,13 @@ async function projectContext(root: string, options: DbtLanguageServerOptions): 
   let projectFile: string;
   try {
     const configuredDirectory = configuredProjectDirectory(options.projectDirectory);
-    projectFile = configuredDirectory === undefined
-      ? await findProjectFile(root)
-      : path.join(path.resolve(configuredDirectory), "dbt_project.yml");
+    projectFile = configuredDirectory === undefined ? await findProjectFile(root) : path.join(path.resolve(configuredDirectory), "dbt_project.yml");
   } catch {
     return undefined;
   }
   const project = await loadProject(path.dirname(projectFile), {
     ...(options.variables ? { variables: options.variables } : {}),
-    ...(options.targetPath === undefined ? {} : { targetPath: options.targetPath })
+    ...(options.targetPath === undefined ? {} : { targetPath: options.targetPath }),
   });
   let profile: DbtProfile | undefined;
   try {
@@ -364,33 +369,37 @@ async function projectContext(root: string, options: DbtLanguageServerOptions): 
       ...(options.profilesDirectory ? { profilesDirectory: options.profilesDirectory } : {}),
       ...(options.profileName ? { profileName: options.profileName } : {}),
       ...(options.targetName ? { targetName: options.targetName } : {}),
-      ...(options.variables ? { variables: options.variables } : {})
+      ...(options.variables ? { variables: options.variables } : {}),
     });
   } catch {
     profile = undefined;
   }
-  const target = profile ? {
-    ...profile.target,
-    profile_name: profile.profileName,
-    name: profile.targetName,
-    type: profile.adapterType,
-    schema: profile.schema,
-    threads: profile.threads,
-    ...(profile.database !== undefined && profile.target.database === undefined ? { database: profile.database } : {}),
-    ...(profile.adapterType === "bigquery" ? {
-      ...(profile.target.dataset === undefined ? { dataset: profile.schema } : {}),
-      ...(profile.target.project === undefined && profile.database !== undefined ? { project: profile.database } : {})
-    } : {})
-  } : undefined;
+  const target = profile
+    ? {
+        ...profile.target,
+        profile_name: profile.profileName,
+        name: profile.targetName,
+        type: profile.adapterType,
+        schema: profile.schema,
+        threads: profile.threads,
+        ...(profile.database !== undefined && profile.target.database === undefined ? { database: profile.database } : {}),
+        ...(profile.adapterType === "bigquery"
+          ? {
+              ...(profile.target.dataset === undefined ? { dataset: profile.schema } : {}),
+              ...(profile.target.project === undefined && profile.database !== undefined ? { project: profile.database } : {}),
+            }
+          : {}),
+      }
+    : undefined;
   const discovered = await discoverProject(project, {
     ...(profile && target ? { schema: profile.schema, targetName: profile.targetName, target } : {}),
     ...(profile?.database === undefined ? {} : { database: profile.database }),
-    ...(options.variables ? { variables: options.variables } : {})
+    ...(options.variables ? { variables: options.variables } : {}),
   });
   checkDbtVersionRequirements(discovered.resourceProjects, {
     ...(options.noVersionCheck === undefined ? {} : { noVersionCheck: options.noVersionCheck }),
     ...(options.versionCheck === undefined ? {} : { versionCheck: options.versionCheck }),
-    ...(options.userSettingsFlags === undefined ? {} : { userSettingsFlags: options.userSettingsFlags })
+    ...(options.userSettingsFlags === undefined ? {} : { userSettingsFlags: options.userSettingsFlags }),
   });
   let dialect: Dialect = "duckdb";
   if (profile) {
@@ -406,7 +415,7 @@ async function projectContext(root: string, options: DbtLanguageServerOptions): 
     sources: discovered.sources,
     ...(profile?.database === undefined ? {} : { defaultDatabase: profile.database }),
     ...(profile?.schema === undefined ? {} : { defaultSchema: profile.schema }),
-    inferSeeds: true
+    inferSeeds: true,
   });
   return { root: project.root, project, discovered, ...(profile ? { profile } : {}), dialect, schema: new Schema(schemaMapping), schemaMapping };
 }
@@ -422,7 +431,7 @@ function yamlDiagnostics(text: string): Array<Record<string, unknown>> {
       severity: 1,
       source: "dbt-typescript",
       code: "YAML_PARSE",
-      message: error.message
+      message: error.message,
     };
   });
 }
@@ -451,12 +460,7 @@ function macroDefinition(context: ProjectContext, name: string, packageName?: st
   return undefined;
 }
 
-function docsBlockLocation(
-  context: ProjectContext,
-  name: string,
-  currentPackage: string,
-  requestedPackage?: string
-): Record<string, unknown> | undefined {
+function docsBlockLocation(context: ProjectContext, name: string, currentPackage: string, requestedPackage?: string): Record<string, unknown> | undefined {
   const block = findDocsBlock(context.discovered.docs, name, currentPackage, context.project.config.name, requestedPackage);
   if (!block) return undefined;
   let source: string;
@@ -474,7 +478,7 @@ function docsBlockLocation(
     const column = offset - (before.lastIndexOf("\n") + 1);
     return {
       uri: pathToFileURL(block.absolutePath).toString(),
-      range: rangeFromLineColumns(line, column, line, column + block.name.length)
+      range: rangeFromLineColumns(line, column, line, column + block.name.length),
     };
   }
   return undefined;
@@ -541,11 +545,13 @@ class DbtLanguageServer {
       this.inputBuffer = this.inputBuffer.subarray(bodyStart + contentLength);
       try {
         const message = JSON.parse(body.toString("utf8")) as JsonRpcMessage;
-        this.queue = this.queue.then(() => this.handle(message)).catch((error: unknown) => {
-          const detail = error instanceof Error ? error.stack ?? error.message : String(error);
-          process.stderr.write(`${redactDbtSecretValues(detail)}\n`);
-          if (message.id !== undefined) this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Internal language server error" } });
-        });
+        this.queue = this.queue
+          .then(() => this.handle(message))
+          .catch((error: unknown) => {
+            const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+            process.stderr.write(`${redactDbtSecretValues(detail)}\n`);
+            if (message.id !== undefined) this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Internal language server error" } });
+          });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         process.stderr.write(`${redactDbtSecretValues(detail)}\n`);
@@ -558,7 +564,7 @@ class DbtLanguageServer {
       ...message,
       ...(message.params === undefined ? {} : { params: redactLspPayload(message.params) }),
       ...(message.result === undefined ? {} : { result: redactLspPayload(message.result) }),
-      ...(message.error === undefined ? {} : { error: redactLspPayload(message.error) as NonNullable<JsonRpcMessage["error"]> })
+      ...(message.error === undefined ? {} : { error: redactLspPayload(message.error) as NonNullable<JsonRpcMessage["error"]> }),
     };
     const body = Buffer.from(JSON.stringify(safeMessage), "utf8");
     process.stdout.write(`Content-Length: ${body.length}\r\n\r\n`);
@@ -581,7 +587,9 @@ class DbtLanguageServer {
         const folders = Array.isArray(params.workspaceFolders) ? params.workspaceFolders : [];
         const folderUri = asRecord(folders[0]).uri;
         const rootUri = typeof params.rootUri === "string" ? params.rootUri : typeof folderUri === "string" ? folderUri : undefined;
-        this.rootDirectory = path.resolve(configuredProjectDirectory(this.options.projectDirectory) ?? (rootUri ? uriPath(rootUri) ?? process.cwd() : process.cwd()));
+        this.rootDirectory = path.resolve(
+          configuredProjectDirectory(this.options.projectDirectory) ?? (rootUri ? (uriPath(rootUri) ?? process.cwd()) : process.cwd()),
+        );
         try {
           this.context = await projectContext(this.rootDirectory, this.options);
         } catch (error) {
@@ -597,9 +605,9 @@ class DbtLanguageServer {
             referencesProvider: true,
             documentSymbolProvider: true,
             codeLensProvider: { resolveProvider: false },
-            executeCommandProvider: { commands: ["dbt-typescript.previewCte"] }
+            executeCommandProvider: { commands: ["dbt-typescript.previewCte"] },
           },
-          serverInfo: { name: "dbt-typescript", version: "0.1.0" }
+          serverInfo: { name: "dbt-typescript", version: "0.1.0" },
         });
         return;
       }
@@ -654,12 +662,14 @@ class DbtLanguageServer {
           const args = Array.isArray(params.arguments) ? params.arguments : [];
           this.respond(message.id, await this.previewCte(args[0]));
         } catch (error) {
-          if (message.id !== undefined) this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32001, message: error instanceof Error ? error.message : String(error) } });
+          if (message.id !== undefined)
+            this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32001, message: error instanceof Error ? error.message : String(error) } });
         }
         return;
       }
       default:
-        if (message.id !== undefined) this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `Method not found: ${message.method ?? ""}` } });
+        if (message.id !== undefined)
+          this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `Method not found: ${message.method ?? ""}` } });
     }
   }
 
@@ -678,18 +688,30 @@ class DbtLanguageServer {
     if (!kind) return;
     const version = typeof input.version === "number" ? input.version : 0;
     const resources = this.context ? [...this.context.discovered.nodes, ...this.context.discovered.disabledNodes] : [];
-    const node = kind === "sql" ? resources.find((candidate) =>
-      candidate.language === "sql"
-      && path.resolve(candidate.rootPath, candidate.originalFilePath) === path.resolve(filePath)
-    ) : undefined;
+    const node =
+      kind === "sql"
+        ? resources.find((candidate) => candidate.language === "sql" && path.resolve(candidate.rootPath, candidate.originalFilePath) === path.resolve(filePath))
+        : undefined;
     const provider = kind === "sql" ? this.providerFor(node) : undefined;
-    const sqlDocument = kind === "sql" ? SqlDocument.create(text, this.context?.dialect ?? "duckdb", {
+    const sqlDocument =
+      kind === "sql"
+        ? SqlDocument.create(text, this.context?.dialect ?? "duckdb", {
+            uri,
+            version,
+            templating: minijinja(),
+            ...(provider ? { provider } : {}),
+          })
+        : undefined;
+    const open: OpenDocument = {
       uri,
+      filePath,
+      text,
       version,
-      templating: minijinja(),
-      ...(provider ? { provider } : {})
-    }) : undefined;
-    const open: OpenDocument = { uri, filePath, text, version, kind, ...(sqlDocument ? { sqlDocument } : {}), ...(provider ? { provider } : {}), ...(node ? { node } : {}) };
+      kind,
+      ...(sqlDocument ? { sqlDocument } : {}),
+      ...(provider ? { provider } : {}),
+      ...(node ? { node } : {}),
+    };
     this.documents.set(uri, open);
     this.publishDiagnostics(open);
   }
@@ -745,9 +767,7 @@ class DbtLanguageServer {
       this.notify("textDocument/publishDiagnostics", { uri: open.uri, version: open.version, diagnostics: [] });
       return;
     }
-    const diagnostics = mode === "strict"
-      ? document.unionDiagnostics(open.provider)
-      : document.diagnostics;
+    const diagnostics = mode === "strict" ? document.unionDiagnostics(open.provider) : document.diagnostics;
     const output = diagnostics.map((diagnostic) => {
       const endLine = "endLine" in diagnostic ? diagnostic.endLine : diagnostic.line;
       const endColumn = "endColumn" in diagnostic ? diagnostic.endColumn : diagnostic.column + Math.max(1, diagnostic.length);
@@ -756,7 +776,7 @@ class DbtLanguageServer {
         severity: mode === "strict" ? 1 : 2,
         source: "dbt-typescript",
         code: "kind" in diagnostic ? diagnostic.kind : "SQL_SYNTAX",
-        message: diagnostic.message
+        message: diagnostic.message,
       };
     });
     this.notify("textDocument/publishDiagnostics", { uri: open.uri, version: open.version, diagnostics: output });
@@ -768,9 +788,10 @@ class DbtLanguageServer {
     const uri = typeof textDocument.uri === "string" ? textDocument.uri : "";
     const open = this.documents.get(uri);
     const rawPosition = asRecord(input.position);
-    const position = typeof rawPosition.line === "number" && typeof rawPosition.character === "number"
-      ? { line: rawPosition.line, character: rawPosition.character }
-      : undefined;
+    const position =
+      typeof rawPosition.line === "number" && typeof rawPosition.character === "number"
+        ? { line: rawPosition.line, character: rawPosition.character }
+        : undefined;
     const offset = open?.sqlDocument && position ? positionOffset(open.sqlDocument, position) : undefined;
     return { ...(open ? { open } : {}), ...(position ? { position } : {}), ...(offset === undefined ? {} : { offset }) };
   }
@@ -787,12 +808,14 @@ class DbtLanguageServer {
       kind: kindMap[candidate.kind] ?? 1,
       ...(candidate.detail ? { detail: candidate.detail } : {}),
       ...(candidate.documentation ? { documentation: { kind: "markdown", value: candidate.documentation } } : {}),
-      ...(candidates.replaceRange ? {
-        textEdit: {
-          range: rangeFromOffsets(document, candidates.replaceRange.start, candidates.replaceRange.end),
-          newText: candidate.label
-        }
-      } : {})
+      ...(candidates.replaceRange
+        ? {
+            textEdit: {
+              range: rangeFromOffsets(document, candidates.replaceRange.start, candidates.replaceRange.end),
+              newText: candidate.label,
+            },
+          }
+        : {}),
     }));
     return { isIncomplete: false, items };
   }
@@ -819,28 +842,25 @@ class DbtLanguageServer {
   }
 
   private relationHover(resource: DbtNode | DbtSourceNode): Record<string, unknown> {
-    const title = resource.resourceType === "source"
-      ? `${resource.sourceName}.${resource.name}`
-      : `${resource.packageName}.${resource.name}`;
+    const title = resource.resourceType === "source" ? `${resource.sourceName}.${resource.name}` : `${resource.packageName}.${resource.name}`;
     const relation = resourceRelation(resource, this.context?.profile).nameParts.join(".");
     const columns = resourceColumns(resource);
-    const schema = columns.length > 0
-      ? ["| Column | Type |", "| --- | --- |", ...columns.map((column) => `| \`${column.name}\` | \`${column.type ?? "unknown"}\` |`)].join("\n")
-      : "Column details appear when project or inferred schema is available.";
+    const schema =
+      columns.length > 0
+        ? ["| Column | Type |", "| --- | --- |", ...columns.map((column) => `| \`${column.name}\` | \`${column.type ?? "unknown"}\` |`)].join("\n")
+        : "Column details appear when project or inferred schema is available.";
     return { contents: { kind: "markdown", value: `**${title}**\n\nRelation: \`${relation}\`\n\n${schema}` } };
   }
 
   private cteHover(document: SqlDocument, offset: number, provider: DbtTemplateProvider): Record<string, unknown> | undefined {
     const occurrence = document.referencesAt(offset, provider);
     if (occurrence?.kind !== "cte" || !occurrence.declaration) return undefined;
-    const cte = document.unionCtes(provider).find((candidate) =>
-      candidate.declarationSpan.start === occurrence.declaration?.start
-      && candidate.declarationSpan.end === occurrence.declaration?.end);
+    const cte = document
+      .unionCtes(provider)
+      .find((candidate) => candidate.declarationSpan.start === occurrence.declaration?.start && candidate.declarationSpan.end === occurrence.declaration?.end);
     if (!cte) return undefined;
     const name = document.text.slice(cte.declarationSpan.start, cte.declarationSpan.end);
-    const columns = cte.columns.length > 0
-      ? cte.columns.map((column) => `\`${column.name}\``).join(", ")
-      : "Output columns are available after SQL analysis.";
+    const columns = cte.columns.length > 0 ? cte.columns.map((column) => `\`${column.name}\``).join(", ") : "Output columns are available after SQL analysis.";
     return { contents: { kind: "markdown", value: `**CTE ${name}**\n\nColumns: ${columns}` } };
   }
 
@@ -850,20 +870,29 @@ class DbtLanguageServer {
     const uri = typeof textDocument.uri === "string" ? textDocument.uri : "";
     const open = this.documents.get(uri);
     const document = open?.sqlDocument;
-    if (!open?.node || open.node.resourceType !== "model" || open.node.config.enabled === false || !document || this.options.staticAnalysis === "off" || open.node.config.staticAnalysis === "off") return [];
+    if (
+      open?.node?.resourceType !== "model" ||
+      open.node.config.enabled === false ||
+      !document ||
+      this.options.staticAnalysis === "off" ||
+      open.node.config.staticAnalysis === "off"
+    )
+      return [];
     return document.ast.ctes.flatMap((cte) => {
       const start = cte.nameCst?.start?.start;
       const stop = cte.nameCst?.stop?.stop;
       if (start === undefined || stop === undefined || stop < start) return [];
       const name = document.text.slice(start, stop + 1);
-      return [{
-        range: rangeFromOffsets(document, start, stop + 1),
-        command: {
-          title: `Preview CTE: ${name}`,
-          command: "dbt-typescript.previewCte",
-          arguments: [{ uri: open.uri, name: cte.name, limit: 100 }]
-        }
-      }];
+      return [
+        {
+          range: rangeFromOffsets(document, start, stop + 1),
+          command: {
+            title: `Preview CTE: ${name}`,
+            command: "dbt-typescript.previewCte",
+            arguments: [{ uri: open.uri, name: cte.name, limit: 100 }],
+          },
+        },
+      ];
     });
   }
 
@@ -878,7 +907,8 @@ class DbtLanguageServer {
     const open = this.documents.get(uri);
     const node = open?.node;
     const context = this.context;
-    if (!open || !node || node.resourceType !== "model" || node.config.enabled === false || !context) throw new Error("Open an enabled dbt model before previewing a CTE");
+    if (!open || !node || node.resourceType !== "model" || node.config.enabled === false || !context)
+      throw new Error("Open an enabled dbt model before previewing a CTE");
     const profile = context.profile;
     if (!profile) throw new Error("CTE preview requires a configured profile and target");
     const mode = this.options.staticAnalysis ?? node.config.staticAnalysis ?? "baseline";
@@ -894,7 +924,7 @@ class DbtLanguageServer {
     });
     const discovered: DiscoveredProject = { ...context.discovered, nodes };
     try {
-      await adapter.connect(profile);
+      await adapter.connect(profile, context.discovered.catalogs);
       const compilation = await compileProject({
         discovered,
         project: context.project,
@@ -904,7 +934,7 @@ class DbtLanguageServer {
         ...(this.options.variables ? { variables: this.options.variables } : {}),
         which: "show",
         execute: true,
-        skipStaticAnalysis: true
+        skipStaticAnalysis: true,
       });
       const failed = compilation.errors.find((entry) => entry.node.uniqueId === node.uniqueId);
       if (failed) throw failed.error;
@@ -914,22 +944,25 @@ class DbtLanguageServer {
       const cte = compiledDocument.ast.ctes.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
       const stop = cte?.cst.stop?.stop;
       if (!cte || stop === undefined || stop < 0) throw new Error(`CTE ${JSON.stringify(name)} was not found in compiled model SQL`);
-      const prefix = compiled.slice(0, stop + 1).trimEnd().replace(/;+\s*$/, "");
+      const prefix = compiled
+        .slice(0, stop + 1)
+        .trimEnd()
+        .replace(/;+\s*$/, "");
       const nameStart = cte.nameCst?.start?.start;
       const nameStop = cte.nameCst?.stop?.stop;
-      const relationName = nameStart !== undefined && nameStop !== undefined && nameStop >= nameStart
-        ? compiled.slice(nameStart, nameStop + 1)
-        : adapter.quote(cte.name);
-      const query = context.dialect === "tsql"
-        ? `${prefix}\nSELECT TOP (${requestedLimit}) * FROM ${relationName}`
-        : `${prefix}\nSELECT * FROM ${relationName} LIMIT ${requestedLimit}`;
+      const relationName =
+        nameStart !== undefined && nameStop !== undefined && nameStop >= nameStart ? compiled.slice(nameStart, nameStop + 1) : adapter.quote(cte.name);
+      const query =
+        context.dialect === "tsql"
+          ? `${prefix}\nSELECT TOP (${requestedLimit}) * FROM ${relationName}`
+          : `${prefix}\nSELECT * FROM ${relationName} LIMIT ${requestedLimit}`;
       const result = await adapter.execute(query, { fetch: true });
       return {
         cte: cte.name,
         sql: query,
         columns: result.columns,
         rows: result.rows.map((row) => row.map(lspJsonValue)),
-        rowCount: result.rowCount
+        rowCount: result.rowCount,
       };
     } finally {
       await adapter.close();
@@ -948,7 +981,7 @@ class DbtLanguageServer {
     if (!declaration) return null;
     return {
       uri: open.uri,
-      range: rangeFromOffsets(document, declaration.start, declaration.end)
+      range: rangeFromOffsets(document, declaration.start, declaration.end),
     };
   }
 
@@ -968,10 +1001,12 @@ class DbtLanguageServer {
         }
       }
       if (tag.name === "ref" || tag.name === "source") {
-        const target = open.provider instanceof ProjectTemplateProvider
-          ? open.provider.resolveCall(templateCallFromTag(document, tag))
-          : undefined;
-        if (target) return { uri: pathToFileURL(path.resolve(target.rootPath, target.originalFilePath)).toString(), range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } };
+        const target = open.provider instanceof ProjectTemplateProvider ? open.provider.resolveCall(templateCallFromTag(document, tag)) : undefined;
+        if (target)
+          return {
+            uri: pathToFileURL(path.resolve(target.rootPath, target.originalFilePath)).toString(),
+            range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+          };
       }
       const macro = macroDefinition(context, tag.name, tag.packageName);
       if (macro) return macro;
@@ -1019,7 +1054,7 @@ class DbtLanguageServer {
     }
     for (const node of context.discovered.nodes) {
       if (node.resourceType === "test" && node.testType === "generic") continue;
-      if (!(["model", "analysis", "snapshot", "test"].includes(node.resourceType)) || node.language !== "sql") continue;
+      if (!["model", "analysis", "snapshot", "test"].includes(node.resourceType) || node.language !== "sql") continue;
       const filePath = path.resolve(node.rootPath, node.originalFilePath);
       const open = openDocuments.get(filePath);
       let indexed = this.projectDocuments.get(node.uniqueId);
@@ -1028,7 +1063,7 @@ class DbtLanguageServer {
         const provider = this.providerFor(node);
         indexed = {
           provider,
-          document: SqlDocument.create(node.rawCode, context.dialect, { uri, templating: minijinja(), provider })
+          document: SqlDocument.create(node.rawCode, context.dialect, { uri, templating: minijinja(), provider }),
         };
         this.projectDocuments.set(node.uniqueId, indexed);
       }
@@ -1058,19 +1093,20 @@ class DbtLanguageServer {
     const open = this.requestDocument(params).open;
     const document = open?.sqlDocument;
     if (!open || !document || !open.provider) return [];
-    return document.analyze(open.provider).symbols
-      .filter((symbol) => symbol.modifiers.includes("declaration") || symbol.modifiers.includes("output"))
+    return document
+      .analyze(open.provider)
+      .symbols.filter((symbol) => symbol.modifiers.includes("declaration") || symbol.modifiers.includes("output"))
       .map((symbol) => ({
         name: symbol.name,
         kind: lspKind(symbol.kind),
         range: rangeFromOffsets(document, symbol.span.start, symbol.span.end),
         selectionRange: rangeFromOffsets(document, symbol.span.start, symbol.span.end),
-        ...(symbol.type ? { detail: formatType(symbol.type) } : {})
+        ...(symbol.type ? { detail: formatType(symbol.type) } : {}),
       }));
   }
 }
 
 export async function runDbtLanguageServer(options: DbtLanguageServerOptions = {}): Promise<number> {
-  const userSettingsFlags = options.userSettingsFlags ?? await loadUserSettingsFlags();
+  const userSettingsFlags = options.userSettingsFlags ?? (await loadUserSettingsFlags());
   return new DbtLanguageServer({ ...options, userSettingsFlags }).start();
 }
