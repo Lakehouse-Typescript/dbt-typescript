@@ -6,7 +6,7 @@ import path from "node:path";
 import { loadProject } from "../dist/config/project.js";
 import { discoverProject } from "../dist/project/discover.js";
 
-async function createProject(flags = "") {
+async function createProject(flags = "", genericTestOptions = ["values: [new, paid]"]) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-legacy-test-arguments-"));
   await mkdir(path.join(root, "models"), { recursive: true });
   await writeFile(
@@ -29,7 +29,7 @@ async function createProject(flags = "") {
       "      - name: status",
       "        data_tests:",
       "          - accepted_values:",
-      "              values: [new, paid]",
+      ...genericTestOptions.map((line) => `              ${line}`),
     ].join("\n"),
   );
   return root;
@@ -61,6 +61,19 @@ test("keeps strict generic-test argument validation available by flag", async ()
   const root = await createProject("require_generic_test_arguments_property: true");
   try {
     await assert.rejects(discover(root), { code: "INVALID_GENERIC_TEST" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("accepts nested generic-test arguments and config", async () => {
+  const root = await createProject("", ["arguments:", "  values: [new, paid]", "config:", "  severity: warn"]);
+  try {
+    const discovered = await discover(root);
+    const generatedTest = discovered.nodes.find((node) => node.resourceType === "test");
+    assert.ok(generatedTest, "project discovery should create the accepted_values test");
+    assert.match(generatedTest.rawCode, /NOT IN \('new', 'paid'\)/);
+    assert.equal(generatedTest.config.severity, "warn");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

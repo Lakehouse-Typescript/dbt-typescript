@@ -50,7 +50,22 @@ Model, seed, and snapshot `schema` configs use dbt's target-prefixed schema nami
 
 Unit tests are discovered from model property YAML files and run with `dbt-typescript test` or `dbt-typescript build`. They support inline dictionary, CSV, and SQL fixtures, fixture files under the configured test paths, `ref()` and `source()` inputs, and `test_type:unit` selection. Unit tests for versioned models run against each enabled version by default; use `versions.include` or `versions.exclude` to choose the versions to cover.
 
-Generic data test arguments accept the top-level form used by existing projects and emit a deprecation warning. Nest arguments under `arguments:` in new definitions; set `flags.require_generic_test_arguments_property: true` to enforce the nested form.
+Generic data tests use `arguments:` for test inputs and `config:` for test behavior. For example:
+
+```yaml
+models:
+  - name: orders
+    columns:
+      - name: status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [new, paid]
+              config:
+                severity: warn
+```
+
+Existing projects can continue using top-level test inputs; parsing accepts that form and reports a deprecation warning. Set `flags.require_generic_test_arguments_property: true` to require `arguments:` for inputs and `config:` for test behavior.
 
 Snowflake and BigQuery unit tests can use `compute: local` to run in an isolated in-memory DuckDB session. Enable local execution with `DBT_ENGINE_EXPERIMENTAL_LOCAL_UNIT_TESTS=true`, then set `config.compute: local` on a unit test or `+compute: local` under `unit_tests` in `dbt_project.yml`. Local runs promote static analysis to strict and translate common date, null-handling, conditional, and identifier-quoting SQL forms in TypeScript.
 
