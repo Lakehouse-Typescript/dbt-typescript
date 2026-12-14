@@ -68,3 +68,59 @@ test("tries a table drop after a warehouse rejects the view drop form", async ()
   assert.match(adapter.statements[1].sql, /^DROP VIEW IF EXISTS/);
   assert.match(adapter.statements[2].sql, /^DROP TABLE IF EXISTS/);
 });
+
+test("emits Trino append SQL for an existing incremental table", async () => {
+  const adapter = new RecordingAdbcAdapter("trino");
+  adapter.responses.push(queryResult([], []), queryResult(["table_type"], [["BASE TABLE"]]));
+  adapter.getColumnsInQuery = async () => [
+    { name: "id", type: "BIGINT" },
+    { name: "status", type: "VARCHAR" },
+  ];
+  adapter.getColumnsInRelation = async () => [
+    { name: "id", type: "BIGINT" },
+    { name: "status", type: "VARCHAR" },
+  ];
+
+  await adapter.createModel({
+    relation: { database: "warehouse", schema: "sales", identifier: "orders" },
+    sql: "SELECT 1 AS id, 'ready' AS status",
+    materialized: "incremental",
+  });
+
+  assert.ok(
+    adapter.statements.some(
+      ({ sql }) =>
+        sql ===
+        'INSERT INTO "warehouse"."sales"."orders" ("id", "status")\nSELECT dbt_source."id", dbt_source."status" FROM (SELECT 1 AS id, \'ready\' AS status) AS dbt_source',
+    ),
+  );
+});
+
+test("emits Exasol merge SQL with warehouse-specific alias placement", async () => {
+  const adapter = new RecordingAdbcAdapter("exasol");
+  adapter.responses.push(queryResult([], []), queryResult(["table_type"], [["TABLE"]]));
+  adapter.getColumnsInQuery = async () => [
+    { name: "id", type: "DECIMAL(18, 0)" },
+    { name: "status", type: "VARCHAR(2000000)" },
+  ];
+  adapter.getColumnsInRelation = async () => [
+    { name: "id", type: "DECIMAL(18, 0)" },
+    { name: "status", type: "VARCHAR(2000000)" },
+  ];
+
+  await adapter.createModel({
+    relation: { schema: "sales", identifier: "orders" },
+    sql: "SELECT 1 AS id, 'ready' AS status",
+    materialized: "incremental",
+    incrementalStrategy: "merge",
+    uniqueKey: "id",
+  });
+
+  assert.ok(
+    adapter.statements.some(
+      ({ sql }) =>
+        sql ===
+        'MERGE INTO sales.orders DBT_INTERNAL_DEST USING (SELECT 1 AS id, \'ready\' AS status) DBT_INTERNAL_SOURCE ON DBT_INTERNAL_DEST."id" = DBT_INTERNAL_SOURCE."id" WHEN MATCHED THEN UPDATE SET "id" = DBT_INTERNAL_SOURCE."id", "status" = DBT_INTERNAL_SOURCE."status" WHEN NOT MATCHED THEN INSERT ("id", "status") VALUES (DBT_INTERNAL_SOURCE."id", DBT_INTERNAL_SOURCE."status")',
+    ),
+  );
+});
