@@ -295,7 +295,7 @@ export class SalesforceData360Adapter implements DbtAdapter {
     const queryId = queryIdentifier(response);
     let columns = firstColumns;
     let columnTypes = firstMetadata.map((column) => column.type);
-    let rows = fetchRows ? resultRows(response, columns) : [];
+    const rows = fetchRows ? resultRows(response, columns) : [];
     const initialRowCount = Number(mapping(response.status).rowCount ?? response.rowCount ?? response.returnedRows ?? rows.length);
     let expectedRowCount = Number.isFinite(initialRowCount) ? initialRowCount : rows.length;
     let latestResponse = response;

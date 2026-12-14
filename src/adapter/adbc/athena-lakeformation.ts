@@ -4,7 +4,8 @@ import {
   RemoveLFTagsFromResourceCommand,
   type LakeFormationClient,
   type LFTagPair,
-  type Resource
+  type Resource,
+  type GetResourceLFTagsCommandOutput
 } from "@aws-sdk/client-lakeformation";
 import { DbtError } from "../../core/errors.js";
 
@@ -126,7 +127,7 @@ export async function applyLakeFormationTags(options: {
 
   const resourceName = `${databaseName}.${tableName}`;
   const tableResource: Resource = { Table: { DatabaseName: databaseName, Name: tableName } };
-  let existing;
+  let existing: GetResourceLFTagsCommandOutput;
   try {
     existing = await client.send(new GetResourceLFTagsCommand({
       Resource: tableResource,

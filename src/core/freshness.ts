@@ -22,7 +22,7 @@ export function warnOnIncompleteModelFreshnessThresholds(options: {
   for (const thresholdName of ["warn_after", "error_after"] as const) {
     const value = freshness[thresholdName];
     if (value === undefined || freshnessPeriodSeconds(value) !== undefined) continue;
-    const message = `Model ${options.resourceName} freshness.${thresholdName} requires a positive integer count and a period of minute, hour, or day; dbt freshness will report this configuration as an error.`;
+    const message = `Model ${options.resourceName} freshness.${thresholdName} requires a positive integer count and a period of minute, hour, or day; dbt-typescript freshness will report this configuration as an error.`;
     emitDbtWarningOnce("InvalidFreshnessConfig", message, `[WARNING][InvalidFreshnessConfig]: ${message}`);
   }
 }

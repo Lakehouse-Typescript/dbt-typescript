@@ -13,7 +13,23 @@ import { renderCreateFunctionSql } from "../function-sql.js";
 import { buildSnapshotSqlPlan, normalizeSnapshotConfig } from "../snapshot-sql.js";
 import { parseSeedCsvRows, trimTrailingEmptySeedColumns } from "../seed-csv.js";
 import { emitDbtWarning } from "../../core/warnings.js";
-import type { DbtAdapter, DbtAdapterColumn, DbtCachedRelation, DbtFunctionMetadata, DbtIncrementalStrategySqlRenderer, DbtMicrobatchExecution, DbtModelContract, DbtProfile, DbtQueryCommentRuntime, DbtRelationMetadata, Materialization, ModelConfig, QueryResult, RelationParts, SnapshotOptions } from "../../core/types.js";
+import type {
+  DbtAdapter,
+  DbtAdapterColumn,
+  DbtCachedRelation,
+  DbtFunctionMetadata,
+  DbtIncrementalStrategySqlRenderer,
+  DbtMicrobatchExecution,
+  DbtModelContract,
+  DbtProfile,
+  DbtQueryCommentRuntime,
+  DbtRelationMetadata,
+  Materialization,
+  ModelConfig,
+  QueryResult,
+  RelationParts,
+  SnapshotOptions,
+} from "../../core/types.js";
 
 interface CsvTable {
   columns: string[];
@@ -25,12 +41,49 @@ interface TableColumn {
   type: string;
 }
 
+function postgresQueryType(typeId: number): string {
+  switch (typeId) {
+    case 18:
+      return "CHAR";
+    case 25:
+      return "TEXT";
+    case 16:
+      return "BOOLEAN";
+    case 20:
+      return "BIGINT";
+    case 21:
+      return "SMALLINT";
+    case 23:
+      return "INTEGER";
+    case 26:
+      return "OID";
+    case 1042:
+      return "CHAR";
+    case 1043:
+      return "VARCHAR";
+    case 1082:
+      return "DATE";
+    case 1114:
+      return "TIMESTAMP";
+    case 1184:
+      return "TIMESTAMPTZ";
+    case 700:
+      return "REAL";
+    case 701:
+      return "DOUBLE PRECISION";
+    case 1700:
+      return "NUMERIC";
+    default:
+      return `OID ${typeId}`;
+  }
+}
+
 interface PostgresExecutionContext {
   transactionClient?: PoolClient;
 }
 
 function mapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function stringList(value: unknown): string[] {
@@ -74,7 +127,11 @@ function postgresModelIndexes(value: unknown, modelName: string): PostgresIndexC
       throw new DbtError(`PostgreSQL model ${modelName} index ${index + 1} must be a mapping`, { code: "INVALID_INDEX_CONFIG" });
     }
     const config = entry as Record<string, unknown>;
-    if (!Array.isArray(config.columns) || config.columns.length === 0 || config.columns.some((column) => typeof column !== "string" || column.trim().length === 0)) {
+    if (
+      !Array.isArray(config.columns) ||
+      config.columns.length === 0 ||
+      config.columns.some((column) => typeof column !== "string" || column.trim().length === 0)
+    ) {
       throw new DbtError(`PostgreSQL model ${modelName} index ${index + 1} requires a non-empty columns list`, { code: "INVALID_INDEX_CONFIG" });
     }
     if (config.unique !== undefined && typeof config.unique !== "boolean") {
@@ -82,16 +139,21 @@ function postgresModelIndexes(value: unknown, modelName: string): PostgresIndexC
     }
     const type = config.type === undefined ? "btree" : typeof config.type === "string" ? config.type.trim().toLowerCase() : "";
     if (!POSTGRES_INDEX_TYPES.has(type)) {
-      throw new DbtError(`PostgreSQL model ${modelName} index ${index + 1} type must be one of ${[...POSTGRES_INDEX_TYPES].join(", ")}`, { code: "INVALID_INDEX_CONFIG" });
+      throw new DbtError(`PostgreSQL model ${modelName} index ${index + 1} type must be one of ${[...POSTGRES_INDEX_TYPES].join(", ")}`, {
+        code: "INVALID_INDEX_CONFIG",
+      });
     }
     const unexpected = Object.keys(config).filter((key) => !["columns", "unique", "type"].includes(key));
     if (unexpected.length > 0) {
-      throw new DbtError(`PostgreSQL model ${modelName} index ${index + 1} has unsupported option${unexpected.length === 1 ? "" : "s"} ${unexpected.map((key) => JSON.stringify(key)).join(", ")}`, { code: "INVALID_INDEX_CONFIG" });
+      throw new DbtError(
+        `PostgreSQL model ${modelName} index ${index + 1} has unsupported option${unexpected.length === 1 ? "" : "s"} ${unexpected.map((key) => JSON.stringify(key)).join(", ")}`,
+        { code: "INVALID_INDEX_CONFIG" },
+      );
     }
     return {
       columns: (config.columns as string[]).map((column) => column.trim()),
       unique: config.unique === true,
-      type
+      type,
     };
   });
 }
@@ -121,10 +183,12 @@ function parseSeedCsv(source: string, config: ModelConfig): CsvTable {
   const hasHeader = config.header !== false;
   trimTrailingEmptySeedColumns(rows, hasHeader);
   const columns = hasHeader ? rows.shift()! : (rows[0] ?? []).map((_value, index) => `column${index + 1}`);
-  if (columns.length === 0 || columns.some((column) => column.length === 0)) throw new DbtError("Seed CSV column names must be non-empty", { code: "INVALID_SEED_CSV" });
+  if (columns.length === 0 || columns.some((column) => column.length === 0))
+    throw new DbtError("Seed CSV column names must be non-empty", { code: "INVALID_SEED_CSV" });
   if (new Set(columns).size !== columns.length) throw new DbtError("Seed CSV column names must be unique", { code: "INVALID_SEED_CSV" });
   for (const [index, values] of rows.entries()) {
-    if (values.length !== columns.length) throw new DbtError(`Seed CSV row ${index + (hasHeader ? 2 : 1)} has ${values.length} fields; expected ${columns.length}`, { code: "INVALID_SEED_CSV" });
+    if (values.length !== columns.length)
+      throw new DbtError(`Seed CSV row ${index + (hasHeader ? 2 : 1)} has ${values.length} fields; expected ${columns.length}`, { code: "INVALID_SEED_CSV" });
   }
   return { columns, rows };
 }
@@ -148,7 +212,8 @@ function inferColumnType(values: string[]): string {
 function parsePort(value: unknown): number | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   const port = Number(value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DbtError("PostgreSQL port must be an integer from 1 to 65535", { code: "INVALID_PROFILE" });
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new DbtError("PostgreSQL port must be an integer from 1 to 65535", { code: "INVALID_PROFILE" });
   return port;
 }
 
@@ -196,8 +261,7 @@ export class PostgresAdapter implements DbtAdapter {
     const runtime = this.queryCommentRuntime;
     if (!runtime) return query;
     if (typeof query === "string") return runtime.decorate(query);
-    if (typeof query === "object" && query !== null && !Array.isArray(query)
-      && typeof (query as { text?: unknown }).text === "string") {
+    if (typeof query === "object" && query !== null && !Array.isArray(query) && typeof (query as { text?: unknown }).text === "string") {
       const config = query as Record<string, unknown>;
       return { ...config, text: runtime.decorate(String(config.text)) };
     }
@@ -209,14 +273,14 @@ export class PostgresAdapter implements DbtAdapter {
     const target = client as unknown as { query: (...args: unknown[]) => unknown };
     const originalQuery = target.query.bind(client);
     target.query = (query, ...args) => {
-      const querySql = typeof query === "string"
-        ? query
-        : typeof query === "object" && query !== null && !Array.isArray(query)
-          && typeof (query as { text?: unknown }).text === "string"
-          ? String((query as { text: string }).text)
-          : undefined;
+      const querySql =
+        typeof query === "string"
+          ? query
+          : typeof query === "object" && query !== null && !Array.isArray(query) && typeof (query as { text?: unknown }).text === "string"
+            ? String((query as { text: string }).text)
+            : undefined;
       const callbackIndex = args.findIndex((argument) => typeof argument === "function");
-      const callback = callbackIndex >= 0 ? args[callbackIndex] as (...callbackArgs: unknown[]) => unknown : undefined;
+      const callback = callbackIndex >= 0 ? (args[callbackIndex] as (...callbackArgs: unknown[]) => unknown) : undefined;
       if (this.executionInterrupted) {
         const error = new DbtError("The dbt command was interrupted", { code: "COMMAND_INTERRUPTED" });
         if (callback) {
@@ -235,15 +299,14 @@ export class PostgresAdapter implements DbtAdapter {
         const runtime = this.queryCommentRuntime;
         let resolveTracked: ((value: unknown) => void) | undefined;
         let rejectTracked: ((error: unknown) => void) | undefined;
-        const trackingPromise = runtime?.trackAdapterQuery && querySql !== undefined
-          ? new Promise<unknown>((resolve, reject) => {
-            resolveTracked = resolve;
-            rejectTracked = reject;
-          })
-          : undefined;
-        const tracking = trackingPromise && runtime?.trackAdapterQuery
-          ? runtime.trackAdapterQuery(querySql!, () => trackingPromise)
-          : undefined;
+        const trackingPromise =
+          runtime?.trackAdapterQuery && querySql !== undefined
+            ? new Promise<unknown>((resolve, reject) => {
+                resolveTracked = resolve;
+                rejectTracked = reject;
+              })
+            : undefined;
+        const tracking = trackingPromise && runtime?.trackAdapterQuery ? runtime.trackAdapterQuery(querySql!, () => trackingPromise) : undefined;
         void tracking?.catch(() => undefined);
         const callbackArgs = [...args];
         callbackArgs[callbackIndex] = (...values: unknown[]) => {
@@ -265,9 +328,7 @@ export class PostgresAdapter implements DbtAdapter {
         if (typeof result === "object" && result !== null && "then" in result && typeof result.then === "function") {
           const queryResult = Promise.resolve(result);
           const runtime = this.queryCommentRuntime;
-          const tracked = runtime?.trackAdapterQuery && querySql !== undefined
-            ? runtime.trackAdapterQuery(querySql, () => queryResult)
-            : queryResult;
+          const tracked = runtime?.trackAdapterQuery && querySql !== undefined ? runtime.trackAdapterQuery(querySql, () => queryResult) : queryResult;
           return tracked.finally(finish);
         }
         finish();
@@ -294,10 +355,7 @@ export class PostgresAdapter implements DbtAdapter {
       throw new DbtError(`PostgreSQL sslmode ${JSON.stringify(mode)} is not supported`, { code: "INVALID_PROFILE" });
     }
     const sslSettings = await this.sslSettings(profile, mode);
-    const attempts = mode === "disable" ? [false]
-      : mode === "allow" ? [false, sslSettings]
-      : mode === "prefer" ? [sslSettings, false]
-      : [sslSettings];
+    const attempts = mode === "disable" ? [false] : mode === "allow" ? [false, sslSettings] : mode === "prefer" ? [sslSettings, false] : [sslSettings];
     const retries = Math.max(0, Number(profile.target.retries ?? 1) || 0);
     let lastError: unknown;
     for (let retry = 0; retry <= retries; retry += 1) {
@@ -319,8 +377,9 @@ export class PostgresAdapter implements DbtAdapter {
           lastError = error;
           await pool.end();
           const text = errorMessage(error).toLowerCase();
-          const sslFallback = (mode === "prefer" && ssl !== false && text.includes("does not support ssl"))
-            || (mode === "allow" && ssl === false && (text.includes("ssl off") || text.includes("no encryption")));
+          const sslFallback =
+            (mode === "prefer" && ssl !== false && text.includes("does not support ssl")) ||
+            (mode === "allow" && ssl === false && (text.includes("ssl off") || text.includes("no encryption")));
           if (sslFallback) continue;
           if (retryableConnectionError(error) && retry < retries) break;
           throw new DbtError(`Could not connect to PostgreSQL: ${errorMessage(error)}`, { code: "POSTGRES_CONNECTION_FAILED", cause: error });
@@ -340,16 +399,12 @@ export class PostgresAdapter implements DbtAdapter {
       const expanded = filename.startsWith("~/") ? path.join(os.homedir(), filename.slice(2)) : filename;
       return readFile(path.resolve(expanded));
     };
-    const [ca, key, cert] = await Promise.all([
-      readCertificate("sslrootcert"),
-      readCertificate("sslkey"),
-      readCertificate("sslcert")
-    ]);
+    const [ca, key, cert] = await Promise.all([readCertificate("sslrootcert"), readCertificate("sslkey"), readCertificate("sslcert")]);
     return {
       rejectUnauthorized: mode === "verify-ca" || mode === "verify-full",
       ...(ca ? { ca } : {}),
       ...(key ? { key } : {}),
-      ...(cert ? { cert } : {})
+      ...(cert ? { cert } : {}),
     };
   }
 
@@ -359,7 +414,7 @@ export class PostgresAdapter implements DbtAdapter {
     const config: PoolConfig = {
       max: effectiveThreadLimit(profile.threads),
       connectionTimeoutMillis: Number.isFinite(timeout) && timeout >= 0 ? timeout * 1000 : 10_000,
-      ssl
+      ssl,
     };
     const host = target.host;
     const user = target.user ?? target.username;
@@ -379,7 +434,8 @@ export class PostgresAdapter implements DbtAdapter {
     if (typeof target.application_name === "string") config.application_name = target.application_name;
     config.onConnect = async (client) => {
       if (typeof target.role === "string" && target.role.length > 0) await client.query(`SET ROLE ${quoteIdentifier(target.role)}`);
-      if (typeof target.search_path === "string" && target.search_path.length > 0) await client.query("SELECT set_config('search_path', $1, false)", [target.search_path]);
+      if (typeof target.search_path === "string" && target.search_path.length > 0)
+        await client.query("SELECT set_config('search_path', $1, false)", [target.search_path]);
     };
     return config;
   }
@@ -430,7 +486,8 @@ export class PostgresAdapter implements DbtAdapter {
 
   async beginTransaction(): Promise<void> {
     const context = this.executionContext.getStore();
-    if (context?.transactionClient || this.fallbackTransactionClient) throw new DbtError("A PostgreSQL transaction is already active", { code: "TRANSACTION_ALREADY_ACTIVE" });
+    if (context?.transactionClient || this.fallbackTransactionClient)
+      throw new DbtError("A PostgreSQL transaction is already active", { code: "TRANSACTION_ALREADY_ACTIVE" });
     const client = await this.connectClient();
     try {
       await client.query("BEGIN");
@@ -477,7 +534,12 @@ export class PostgresAdapter implements DbtAdapter {
     if (!result) return { columns: [], rows: [], rowCount: 0 };
     const columns = result.fields.map((field) => field.name);
     const rows = options.fetch ? result.rows.map((row) => columns.map((column) => (row as Record<string, unknown>)[column])) : [];
-    return { columns, rows, rowCount: result.rowCount ?? rows.length };
+    return {
+      columns,
+      columnTypes: result.fields.map((field) => postgresQueryType(field.dataTypeID)),
+      rows,
+      rowCount: result.rowCount ?? rows.length,
+    };
   }
 
   quote(identifier: string): string {
@@ -493,7 +555,10 @@ export class PostgresAdapter implements DbtAdapter {
   }
 
   renderRelation(relation: RelationParts): string {
-    const parts: Array<[string | undefined, "schema" | "identifier"]> = [[relation.schema, "schema"], [relation.identifier, "identifier"]];
+    const parts: Array<[string | undefined, "schema" | "identifier"]> = [
+      [relation.schema, "schema"],
+      [relation.identifier, "identifier"],
+    ];
     const included = parts.filter((entry): entry is [string, "schema" | "identifier"] => typeof entry[0] === "string" && entry[0].length > 0);
     if (included.length === 0) throw new DbtError("PostgreSQL relations require an identifier", { code: "INVALID_RELATION" });
     return included.map(([part, name]) => this.quoteRelationPart(part, name)).join(".");
@@ -509,13 +574,12 @@ export class PostgresAdapter implements DbtAdapter {
 
   async dropRelation(relation: RelationParts): Promise<void> {
     const connection = this.currentConnection();
-    const result = await connection.query<{ relkind: string }>("SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass($1) LIMIT 1", [this.renderRelation(relation)]);
+    const result = await connection.query<{ relkind: string }>("SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass($1) LIMIT 1", [
+      this.renderRelation(relation),
+    ]);
     const relkind = result.rows[0]?.relkind;
     if (!relkind) return;
-    const objectType = relkind === "m" ? "MATERIALIZED VIEW"
-      : relkind === "v" ? "VIEW"
-      : relkind === "f" ? "FOREIGN TABLE"
-      : "TABLE";
+    const objectType = relkind === "m" ? "MATERIALIZED VIEW" : relkind === "v" ? "VIEW" : relkind === "f" ? "FOREIGN TABLE" : "TABLE";
     await connection.query(`DROP ${objectType} IF EXISTS ${this.renderRelation(relation)}`);
   }
 
@@ -525,9 +589,7 @@ export class PostgresAdapter implements DbtAdapter {
     }
     const metadata = await this.getRelationMetadata(from);
     if (!metadata) return;
-    const objectType = metadata.type === "materialized_view" ? "MATERIALIZED VIEW"
-      : metadata.type === "view" ? "VIEW"
-      : "TABLE";
+    const objectType = metadata.type === "materialized_view" ? "MATERIALIZED VIEW" : metadata.type === "view" ? "VIEW" : "TABLE";
     const defaultSchema = this.profile?.schema ?? "public";
     const fromSchema = from.schema ?? defaultSchema;
     const toSchema = to.schema ?? defaultSchema;
@@ -535,13 +597,15 @@ export class PostgresAdapter implements DbtAdapter {
     const moved: RelationParts = { ...from, schema: toSchema };
     const destination: RelationParts = { ...to, schema: toSchema };
     const transactionClient = this.currentTransactionClient();
-    const client = transactionClient ?? await this.connectClient();
+    const client = transactionClient ?? (await this.connectClient());
     try {
       if (!transactionClient) await client.query("BEGIN");
       if (fromSchema !== toSchema) {
         await client.query("ALTER " + objectType + " " + this.renderRelation(current) + " SET SCHEMA " + this.quoteRelationPart(toSchema, "schema"));
       }
-      await client.query("ALTER " + objectType + " " + this.renderRelation(moved) + " RENAME TO " + this.quoteRelationPart(destination.identifier, "identifier"));
+      await client.query(
+        "ALTER " + objectType + " " + this.renderRelation(moved) + " RENAME TO " + this.quoteRelationPart(destination.identifier, "identifier"),
+      );
       if (!transactionClient) await client.query("COMMIT");
     } catch (error) {
       if (!transactionClient) await client.query("ROLLBACK").catch(() => undefined);
@@ -562,7 +626,7 @@ export class PostgresAdapter implements DbtAdapter {
     });
     if (expansions.length === 0) return;
     const transactionClient = this.currentTransactionClient();
-    const client = transactionClient ?? await this.connectClient();
+    const client = transactionClient ?? (await this.connectClient());
     try {
       if (!transactionClient) await client.query("BEGIN");
       for (const column of expansions) {
@@ -585,7 +649,7 @@ export class PostgresAdapter implements DbtAdapter {
       body: options.body,
       metadata: options.metadata,
       config: options.config ?? {},
-      quote: (identifier) => this.quote(identifier)
+      quote: (identifier) => this.quote(identifier),
     });
     await this.requirePool().query(sql);
   }
@@ -630,23 +694,24 @@ export class PostgresAdapter implements DbtAdapter {
         relation: options.relation,
         sql,
         ...(options.modelConfig === undefined ? {} : { modelConfig: options.modelConfig }),
-        fullRefresh: options.fullRefresh === true
+        fullRefresh: options.fullRefresh === true,
       });
       return;
     }
     if (options.materialized === "incremental") {
       const configuredStrategy = options.incrementalStrategy ?? (options.uniqueKey === undefined || options.uniqueKey === null ? "append" : "delete+insert");
-      const customMicrobatchWithoutBatch = configuredStrategy === "microbatch"
-        && options.microbatch === undefined
-        && options.renderIncrementalStrategySql !== undefined;
+      const customMicrobatchWithoutBatch =
+        configuredStrategy === "microbatch" && options.microbatch === undefined && options.renderIncrementalStrategySql !== undefined;
       if (configuredStrategy === "microbatch" && !customMicrobatchWithoutBatch) {
         if (!options.microbatch) throw new DbtError("PostgreSQL microbatch execution requires a batch context", { code: "INVALID_MICROBATCH_CONFIG" });
         const eventTime = options.microbatch.eventTime.trim();
         const queryColumns = await this.getColumnsInQuery(sql, options.sqlHeader);
         if (!eventTime || !queryColumns.some((column) => column.name.toLowerCase() === eventTime.toLowerCase())) {
-          throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(eventTime)} must be returned by the model query`, { code: "INVALID_INCREMENTAL_CONFIG" });
+          throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(eventTime)} must be returned by the model query`, {
+            code: "INVALID_INCREMENTAL_CONFIG",
+          });
         }
-        const keys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : options.uniqueKey ?? [];
+        const keys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : (options.uniqueKey ?? []);
         if (keys.length === 0 || keys.some((key) => typeof key !== "string" || key.trim().length === 0)) {
           throw new DbtError("PostgreSQL microbatch models require a non-empty unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
         }
@@ -666,7 +731,9 @@ export class PostgresAdapter implements DbtAdapter {
         const eventTime = options.microbatch.eventTime.toLowerCase();
         const targetColumns = await this.getColumnsInRelation(options.relation);
         if (!targetColumns.some((column) => column.name.toLowerCase() === eventTime)) {
-          throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(options.microbatch.eventTime)} does not exist in the target table`, { code: "INVALID_INCREMENTAL_CONFIG" });
+          throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(options.microbatch.eventTime)} does not exist in the target table`, {
+            code: "INVALID_INCREMENTAL_CONFIG",
+          });
         }
       }
       const strategy = configuredStrategy === "microbatch" ? "merge" : configuredStrategy;
@@ -676,8 +743,11 @@ export class PostgresAdapter implements DbtAdapter {
         await this.ensurePostgresModelIndexes(options.relation, options.modelConfig);
         return;
       }
-      if (options.renderIncrementalStrategySql && (options.microbatch !== undefined || customMicrobatchWithoutBatch || !["merge", "delete+insert"].includes(strategy))) {
-        const keys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : options.uniqueKey ?? [];
+      if (
+        options.renderIncrementalStrategySql &&
+        (options.microbatch !== undefined || customMicrobatchWithoutBatch || !["merge", "delete+insert"].includes(strategy))
+      ) {
+        const keys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : (options.uniqueKey ?? []);
         await this.upsertIncremental({
           relation: options.relation,
           sql,
@@ -689,14 +759,15 @@ export class PostgresAdapter implements DbtAdapter {
           nullSafeKeyEquality: options.nullSafeKeyEquality === true,
           ...(options.onSchemaChange ? { onSchemaChange: options.onSchemaChange } : {}),
           ...(options.microbatch ? { microbatch: options.microbatch } : {}),
-          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {})
+          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
         });
         await this.ensurePostgresModelIndexes(options.relation, options.modelConfig);
         return;
       }
       if ((strategy === "merge" || strategy === "delete+insert") && options.uniqueKey) {
         const keys = Array.isArray(options.uniqueKey) ? options.uniqueKey : [options.uniqueKey];
-        if (keys.length === 0 || keys.some((key) => typeof key !== "string" || key.trim().length === 0)) throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires a non-empty unique_key`, { code: "INVALID_INCREMENTAL_CONFIG" });
+        if (keys.length === 0 || keys.some((key) => typeof key !== "string" || key.trim().length === 0))
+          throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires a non-empty unique_key`, { code: "INVALID_INCREMENTAL_CONFIG" });
         await this.upsertIncremental({
           relation: options.relation,
           sql,
@@ -705,12 +776,13 @@ export class PostgresAdapter implements DbtAdapter {
           ...(options.modelConfig ? { modelConfig: options.modelConfig } : {}),
           nullSafeKeyEquality: options.nullSafeKeyEquality === true,
           ...(options.onSchemaChange ? { onSchemaChange: options.onSchemaChange } : {}),
-          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {})
+          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
         });
         await this.ensurePostgresModelIndexes(options.relation, options.modelConfig);
         return;
       }
-      if (strategy === "merge" || strategy === "delete+insert") throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires a unique_key`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      if (strategy === "merge" || strategy === "delete+insert")
+        throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires a unique_key`, { code: "INVALID_INCREMENTAL_CONFIG" });
       throw new DbtError(`PostgreSQL incremental strategy ${JSON.stringify(strategy)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
     }
     throw new DbtError(`PostgreSQL materialization ${JSON.stringify(options.materialized)} is not supported`, { code: "UNSUPPORTED_MATERIALIZATION" });
@@ -718,7 +790,7 @@ export class PostgresAdapter implements DbtAdapter {
 
   private async withPostgresTransaction<T>(action: (client: PoolClient) => Promise<T>): Promise<T> {
     const transactionClient = this.currentTransactionClient();
-    const client = transactionClient ?? await this.connectClient();
+    const client = transactionClient ?? (await this.connectClient());
     try {
       if (!transactionClient) await client.query("BEGIN");
       const result = await action(client);
@@ -741,13 +813,13 @@ export class PostgresAdapter implements DbtAdapter {
       columns: string[];
     }>(
       "SELECT index_class.relname AS name, index_info.indisunique AS is_unique, access_method.amname AS method, ARRAY(SELECT attribute.attname::text FROM pg_attribute AS attribute WHERE attribute.attrelid = index_info.indrelid AND attribute.attnum = ANY(index_info.indkey) ORDER BY array_position(index_info.indkey::smallint[], attribute.attnum)) AS columns FROM pg_index AS index_info JOIN pg_class AS table_class ON table_class.oid = index_info.indrelid JOIN pg_namespace AS table_namespace ON table_namespace.oid = table_class.relnamespace JOIN pg_class AS index_class ON index_class.oid = index_info.indexrelid JOIN pg_am AS access_method ON access_method.oid = index_class.relam WHERE table_namespace.nspname = $1 AND table_class.relname = $2 AND left(index_class.relname, length($3)) = $3",
-      [schema, relation.identifier, POSTGRES_MODEL_INDEX_PREFIX]
+      [schema, relation.identifier, POSTGRES_MODEL_INDEX_PREFIX],
     );
     return result.rows.map((row) => ({
       name: row.name,
       unique: row.is_unique,
       type: row.method.toLowerCase(),
-      columns: row.columns ?? []
+      columns: row.columns ?? [],
     }));
   }
 
@@ -755,26 +827,21 @@ export class PostgresAdapter implements DbtAdapter {
     const defaultSchema = this.profile?.schema ?? "public";
     return indexes.map((index, position) => ({
       ...index,
-      name: postgresModelIndexName(relation, position, defaultSchema)
+      name: postgresModelIndexName(relation, position, defaultSchema),
     }));
   }
 
-  private samePostgresModelIndex(
-    current: PostgresIndexState,
-    expected: PostgresIndexState
-  ): boolean {
-    return current.name === expected.name
-      && current.unique === expected.unique
-      && current.type === expected.type
-      && current.columns.length === expected.columns.length
-      && current.columns.every((column, index) => column === expected.columns[index]);
+  private samePostgresModelIndex(current: PostgresIndexState, expected: PostgresIndexState): boolean {
+    return (
+      current.name === expected.name &&
+      current.unique === expected.unique &&
+      current.type === expected.type &&
+      current.columns.length === expected.columns.length &&
+      current.columns.every((column, index) => column === expected.columns[index])
+    );
   }
 
-  private async reconcilePostgresModelIndexes(
-    client: PoolClient,
-    relation: RelationParts,
-    expectedIndexes: PostgresIndexState[]
-  ): Promise<void> {
+  private async reconcilePostgresModelIndexes(client: PoolClient, relation: RelationParts, expectedIndexes: PostgresIndexState[]): Promise<void> {
     const currentIndexes = await this.postgresModelIndexState(client, relation);
     const expectedByName = new Map(expectedIndexes.map((index) => [index.name, index]));
     const matchingNames = new Set<string>();
@@ -819,12 +886,10 @@ export class PostgresAdapter implements DbtAdapter {
     const relationName = this.renderRelation(relation);
     const existing = await this.getRelationMetadata(relation);
 
-    if (!existing || existing.type !== "materialized_view" || fullRefresh) {
+    if (existing?.type !== "materialized_view" || fullRefresh) {
       await this.withPostgresTransaction(async (client) => {
         if (existing) {
-          const objectType = existing.type === "view" ? "VIEW"
-            : existing.type === "materialized_view" ? "MATERIALIZED VIEW"
-            : "TABLE";
+          const objectType = existing.type === "view" ? "VIEW" : existing.type === "materialized_view" ? "MATERIALIZED VIEW" : "TABLE";
           await client.query(`DROP ${objectType} IF EXISTS ${relationName}`);
         }
         await client.query(`CREATE MATERIALIZED VIEW ${relationName} AS\n${sql}`);
@@ -836,20 +901,23 @@ export class PostgresAdapter implements DbtAdapter {
     const currentIndexes = await this.postgresModelIndexState(this.currentConnection(), relation);
     const currentByName = new Map(currentIndexes.map((index) => [index.name, index]));
     const expectedByName = new Map(expectedIndexes.map((index) => [index.name, index]));
-    const indexConfigurationChanged = currentIndexes.length !== expectedIndexes.length
-      || expectedIndexes.some((expected) => {
+    const indexConfigurationChanged =
+      currentIndexes.length !== expectedIndexes.length ||
+      expectedIndexes.some((expected) => {
         const current = currentByName.get(expected.name);
         return current === undefined || !this.samePostgresModelIndex(current, expected);
-      })
-      || currentIndexes.some((current) => !expectedByName.has(current.name));
+      }) ||
+      currentIndexes.some((current) => !expectedByName.has(current.name));
 
     if (indexConfigurationChanged && onConfigurationChange === "fail") {
-      throw new DbtError(`PostgreSQL materialized view ${relation.identifier} has index configuration changes`, { code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED" });
+      throw new DbtError(`PostgreSQL materialized view ${relation.identifier} has index configuration changes`, {
+        code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED",
+      });
     }
     if (indexConfigurationChanged && onConfigurationChange === "continue") {
       emitDbtWarning(
         "MaterializedViewConfigurationChange",
-        `Index configuration changes were identified and on_configuration_change was set to continue for ${relationName}.`
+        `Index configuration changes were identified and on_configuration_change was set to continue for ${relationName}.`,
       );
     }
 
@@ -916,7 +984,19 @@ export class PostgresAdapter implements DbtAdapter {
     }
   }
 
-  private async upsertIncremental(options: { relation: RelationParts; sql: string; strategy: string; keys: string[]; uniqueKey?: string | string[]; modelConfig?: ModelConfig; renderIncrementalStrategySql?: DbtIncrementalStrategySqlRenderer; nullSafeKeyEquality?: boolean; onSchemaChange?: string; microbatch?: DbtMicrobatchExecution; sqlHeader?: string }): Promise<void> {
+  private async upsertIncremental(options: {
+    relation: RelationParts;
+    sql: string;
+    strategy: string;
+    keys: string[];
+    uniqueKey?: string | string[];
+    modelConfig?: ModelConfig;
+    renderIncrementalStrategySql?: DbtIncrementalStrategySqlRenderer;
+    nullSafeKeyEquality?: boolean;
+    onSchemaChange?: string;
+    microbatch?: DbtMicrobatchExecution;
+    sqlHeader?: string;
+  }): Promise<void> {
     const relation = this.renderRelation(options.relation);
     const stageName = `__dbt_incremental_${randomUUID().replaceAll("-", "")}`;
     const stageRelation = quoteIdentifier(stageName);
@@ -924,10 +1004,7 @@ export class PostgresAdapter implements DbtAdapter {
     try {
       await client.query("BEGIN");
       await client.query(withSqlHeader(options.sqlHeader, `CREATE TEMP TABLE ${stageRelation} AS\n${options.sql}`));
-      const [stageColumns, targetColumns] = await Promise.all([
-        this.readColumns(client, `pg_temp.${stageRelation}`),
-        this.readColumns(client, relation)
-      ]);
+      const [stageColumns, targetColumns] = await Promise.all([this.readColumns(client, `pg_temp.${stageRelation}`), this.readColumns(client, relation)]);
       const stageNames = new Set(stageColumns.map((column) => column.name));
       const targetNames = new Set(targetColumns.map((column) => column.name));
       const newColumns = stageColumns.filter((column) => !targetNames.has(column.name));
@@ -935,22 +1012,31 @@ export class PostgresAdapter implements DbtAdapter {
       const stageTypes = new Map(stageColumns.map((column) => [column.name, column.type.toLowerCase()]));
       const changedTypes = targetColumns.filter((column) => stageTypes.has(column.name) && stageTypes.get(column.name) !== column.type.toLowerCase());
       const schemaChange = options.onSchemaChange ?? "ignore";
-      if (!["ignore", "fail", "append_new_columns", "sync_all_columns"].includes(schemaChange)) throw new DbtError(`PostgreSQL schema change mode ${JSON.stringify(schemaChange)} is not supported`, { code: "UNSUPPORTED_SCHEMA_CHANGE_MODE" });
-      if (schemaChange === "fail" && (newColumns.length > 0 || removedColumns.length > 0 || changedTypes.length > 0)) throw new DbtError(`Incremental model ${options.relation.identifier} has a changed column set`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
+      if (!["ignore", "fail", "append_new_columns", "sync_all_columns"].includes(schemaChange))
+        throw new DbtError(`PostgreSQL schema change mode ${JSON.stringify(schemaChange)} is not supported`, { code: "UNSUPPORTED_SCHEMA_CHANGE_MODE" });
+      if (schemaChange === "fail" && (newColumns.length > 0 || removedColumns.length > 0 || changedTypes.length > 0))
+        throw new DbtError(`Incremental model ${options.relation.identifier} has a changed column set`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
       if (schemaChange === "append_new_columns" || schemaChange === "sync_all_columns") {
         for (const column of newColumns) await client.query(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
       }
       if (schemaChange === "sync_all_columns") {
         for (const column of changedTypes) {
           const type = stageColumns.find((entry) => entry.name === column.name)?.type;
-          if (type) await client.query(`ALTER TABLE ${relation} ALTER COLUMN ${quoteIdentifier(column.name)} TYPE ${type} USING ${quoteIdentifier(column.name)}::${type}`);
+          if (type)
+            await client.query(
+              `ALTER TABLE ${relation} ALTER COLUMN ${quoteIdentifier(column.name)} TYPE ${type} USING ${quoteIdentifier(column.name)}::${type}`,
+            );
         }
         for (const column of removedColumns) await client.query(`ALTER TABLE ${relation} DROP COLUMN ${quoteIdentifier(column.name)}`);
       }
       const currentTargetNames = new Set((await this.readColumns(client, relation)).map((column) => column.name));
       const columns = stageColumns.map((column) => column.name).filter((name) => currentTargetNames.has(name));
-      if (columns.length === 0) throw new DbtError(`Incremental model ${options.relation.identifier} has no shared columns with its existing table`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
-      if (options.keys.some((key) => !columns.includes(key))) throw new DbtError(`Incremental model ${options.relation.identifier} is missing a unique key column`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      if (columns.length === 0)
+        throw new DbtError(`Incremental model ${options.relation.identifier} has no shared columns with its existing table`, {
+          code: "INCREMENTAL_SCHEMA_CHANGED",
+        });
+      if (options.keys.some((key) => !columns.includes(key)))
+        throw new DbtError(`Incremental model ${options.relation.identifier} is missing a unique key column`, { code: "INVALID_INCREMENTAL_CONFIG" });
       if (options.renderIncrementalStrategySql) {
         const currentTargetColumns = await this.readColumns(client, relation);
         const destColumns = columns.flatMap((name) => {
@@ -965,12 +1051,10 @@ export class PostgresAdapter implements DbtAdapter {
             return options.renderIncrementalStrategySql!({
               targetRelation: options.relation,
               tempRelation: { identifier: stageName },
-              ...(options.uniqueKey === undefined
-                ? options.keys.length > 0 ? { uniqueKey: options.keys } : {}
-                : { uniqueKey: options.uniqueKey }),
+              ...(options.uniqueKey === undefined ? (options.keys.length > 0 ? { uniqueKey: options.keys } : {}) : { uniqueKey: options.uniqueKey }),
               destColumns,
               incrementalPredicates: resolveIncrementalPredicates(options.modelConfig),
-              ...(options.microbatch === undefined ? {} : { microbatch: options.microbatch })
+              ...(options.microbatch === undefined ? {} : { microbatch: options.microbatch }),
             });
           } finally {
             if (context) {
@@ -984,25 +1068,34 @@ export class PostgresAdapter implements DbtAdapter {
         return;
       }
       const matches = [
-        ...options.keys.map((key) => options.nullSafeKeyEquality === true
-          ? `DBT_INTERNAL_DEST.${quoteIdentifier(key)} IS NOT DISTINCT FROM DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`
-          : `DBT_INTERNAL_DEST.${quoteIdentifier(key)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`),
-        ...resolveIncrementalPredicates(options.modelConfig).map((predicate) => `(${predicate})`)
+        ...options.keys.map((key) =>
+          options.nullSafeKeyEquality === true
+            ? `DBT_INTERNAL_DEST.${quoteIdentifier(key)} IS NOT DISTINCT FROM DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`
+            : `DBT_INTERNAL_DEST.${quoteIdentifier(key)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`,
+        ),
+        ...resolveIncrementalPredicates(options.modelConfig).map((predicate) => `(${predicate})`),
       ].join(" AND ");
       const quotedColumns = columns.map(quoteIdentifier).join(", ");
       if (options.strategy === "merge") {
         const updateColumns = incrementalMergeUpdateColumns(columns, options.modelConfig);
-        const updateClause = updateColumns.length > 0
-          ? ` WHEN MATCHED THEN UPDATE SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(",")}`
-          : "";
+        const updateClause =
+          updateColumns.length > 0
+            ? ` WHEN MATCHED THEN UPDATE SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(",")}`
+            : "";
         if (this.serverVersionNum >= 150000) {
           const values = columns.map((column) => `DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ");
-          await client.query(`MERGE INTO ${relation} AS DBT_INTERNAL_DEST USING ${stageRelation} AS DBT_INTERNAL_SOURCE ON ${matches}${updateClause} WHEN NOT MATCHED THEN INSERT (${quotedColumns}) VALUES (${values})`);
+          await client.query(
+            `MERGE INTO ${relation} AS DBT_INTERNAL_DEST USING ${stageRelation} AS DBT_INTERNAL_SOURCE ON ${matches}${updateClause} WHEN NOT MATCHED THEN INSERT (${quotedColumns}) VALUES (${values})`,
+          );
         } else {
           if (updateColumns.length > 0) {
-            await client.query(`UPDATE ${relation} AS DBT_INTERNAL_DEST SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")} FROM ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE ${matches}`);
+            await client.query(
+              `UPDATE ${relation} AS DBT_INTERNAL_DEST SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")} FROM ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE ${matches}`,
+            );
           }
-          await client.query(`INSERT INTO ${relation} (${quotedColumns}) SELECT ${columns.map((column) => `DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")} FROM ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE NOT EXISTS (SELECT 1 FROM ${relation} AS DBT_INTERNAL_DEST WHERE ${matches})`);
+          await client.query(
+            `INSERT INTO ${relation} (${quotedColumns}) SELECT ${columns.map((column) => `DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")} FROM ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE NOT EXISTS (SELECT 1 FROM ${relation} AS DBT_INTERNAL_DEST WHERE ${matches})`,
+          );
         }
       } else {
         await client.query(`DELETE FROM ${relation} AS DBT_INTERNAL_DEST USING ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE ${matches}`);
@@ -1041,7 +1134,7 @@ export class PostgresAdapter implements DbtAdapter {
           sourceColumns: names,
           stringType: "TEXT",
           nullTimestamp: "NULL::TIMESTAMP",
-          nullSafeKeyEquality: options.nullSafeKeyEquality === true
+          nullSafeKeyEquality: options.nullSafeKeyEquality === true,
         });
         await client.query(plan.createTable);
       } else {
@@ -1049,7 +1142,9 @@ export class PostgresAdapter implements DbtAdapter {
         const requiredMetadata = [snapshot.validFrom, snapshot.validTo, snapshot.scdId, snapshot.updatedAtColumn];
         const missingMetadata = requiredMetadata.filter((name) => !existingNames.has(name));
         if (missingMetadata.length > 0) {
-          throw new DbtError(`Snapshot target ${options.relation.identifier} is missing metadata columns: ${missingMetadata.join(", ")}`, { code: "INVALID_SNAPSHOT_TARGET" });
+          throw new DbtError(`Snapshot target ${options.relation.identifier} is missing metadata columns: ${missingMetadata.join(", ")}`, {
+            code: "INVALID_SNAPSHOT_TARGET",
+          });
         }
         for (const column of sourceColumns) {
           if (!existingNames.has(column.name)) await client.query(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
@@ -1067,7 +1162,7 @@ export class PostgresAdapter implements DbtAdapter {
           sourceColumns: names,
           stringType: "TEXT",
           nullTimestamp: "NULL::TIMESTAMP",
-          nullSafeKeyEquality: options.nullSafeKeyEquality === true
+          nullSafeKeyEquality: options.nullSafeKeyEquality === true,
         });
         await client.query(plan.closeChangedRows);
         await client.query(plan.insertSourceRows);
@@ -1091,9 +1186,8 @@ export class PostgresAdapter implements DbtAdapter {
     const nullValues = new Set(stringList(config.null_values ?? config.nullValues ?? [""]));
     const columns = seed.columns.map((name, index) => {
       const explicitType = columnTypes[name];
-      const type = typeof explicitType === "string" && explicitType.trim().length > 0
-        ? explicitType
-        : inferColumnType(seed.rows.map((row) => row[index] ?? ""));
+      const type =
+        typeof explicitType === "string" && explicitType.trim().length > 0 ? explicitType : inferColumnType(seed.rows.map((row) => row[index] ?? ""));
       return { name, type };
     });
     await this.createSchema(options.relation.schema ?? this.profile?.schema ?? "public");
@@ -1122,10 +1216,9 @@ export class PostgresAdapter implements DbtAdapter {
   }
 
   async getRelationMetadata(relation: RelationParts): Promise<DbtRelationMetadata | null> {
-    const result = await this.currentConnection().query<{ relkind: string }>(
-      "SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass($1) LIMIT 1",
-      [this.renderRelation(relation)]
-    );
+    const result = await this.currentConnection().query<{ relkind: string }>("SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass($1) LIMIT 1", [
+      this.renderRelation(relation),
+    ]);
     const relkind = result.rows[0]?.relkind;
     if (!relkind || !["r", "p", "f", "m", "v"].includes(relkind)) return null;
     return { type: relkind === "m" ? "materialized_view" : relkind === "v" ? "view" : "table" };
@@ -1134,19 +1227,18 @@ export class PostgresAdapter implements DbtAdapter {
   async listRelationsInSchema(schema: Pick<RelationParts, "database" | "schema">): Promise<DbtCachedRelation[]> {
     const result = await this.currentConnection().query<{ table_schema: string; table_name: string; relkind: string }>(
       "SELECT n.nspname AS table_schema, c.relname AS table_name, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'm', 'v')",
-      [schema.schema ?? "public"]
+      [schema.schema ?? "public"],
     );
     return result.rows.map((row) => ({
       database: schema.database ?? null,
       schema: row.table_schema,
       identifier: row.table_name,
-      type: row.relkind === "m" ? "materialized_view" : row.relkind === "v" ? "view" : "table"
+      type: row.relkind === "m" ? "materialized_view" : row.relkind === "v" ? "view" : "table",
     }));
   }
 
   async getColumnsInRelation(relation: RelationParts): Promise<DbtAdapterColumn[]> {
-    return (await this.readColumns(this.currentConnection(), this.renderRelation(relation)))
-      .map((column) => ({ name: column.name, type: column.type }));
+    return (await this.readColumns(this.currentConnection(), this.renderRelation(relation))).map((column) => ({ name: column.name, type: column.type }));
   }
 
   async getColumnsInQuery(sql: string, sqlHeader?: string): Promise<DbtAdapterColumn[]> {
@@ -1159,8 +1251,7 @@ export class PostgresAdapter implements DbtAdapter {
     try {
       await client.query(withSqlHeader(sqlHeader, `CREATE TEMP VIEW ${quotedTemporaryView} AS\n${query}`));
       temporaryViewCreated = true;
-      return (await this.readColumns(client, `pg_temp.${quotedTemporaryView}`))
-        .map((column) => ({ name: column.name, type: column.type }));
+      return (await this.readColumns(client, `pg_temp.${quotedTemporaryView}`)).map((column) => ({ name: column.name, type: column.type }));
     } finally {
       try {
         if (temporaryViewCreated) await client.query(`DROP VIEW IF EXISTS pg_temp.${quotedTemporaryView}`);
@@ -1173,7 +1264,7 @@ export class PostgresAdapter implements DbtAdapter {
   private async readColumns(client: Pool | PoolClient, relation: string): Promise<TableColumn[]> {
     const result = await client.query<{ name: string; type: string }>(
       "SELECT a.attname AS name, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type FROM pg_attribute a WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
-      [relation]
+      [relation],
     );
     return result.rows.map((row) => ({ name: row.name, type: row.type }));
   }

@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
-import { AdbcConnection, AdbcDatabase } from "@apache-arrow/adbc-driver-manager";
-import { Table } from "apache-arrow";
+import { AdbcDatabase, type AdbcConnection } from "@apache-arrow/adbc-driver-manager";
+import { DataType, Table } from "apache-arrow";
 import { parseDocument } from "yaml";
 import { DbtError } from "../../core/errors.js";
 import { resolveDbtCdnAdbcDriverForAdapter } from "./driver-installer.js";
@@ -39,10 +39,11 @@ import type {
   PythonModelOptions,
   QueryResult,
   RelationParts,
-  SnapshotOptions
+  SnapshotOptions,
 } from "../../core/types.js";
 
-export type AdbcWarehouse = "athena" | "bigquery" | "clickhouse" | "databricks" | "exasol" | "lakecompute" | "redshift" | "snowflake" | "spark" | "trino" | "starburst";
+export type AdbcWarehouse =
+  "athena" | "bigquery" | "clickhouse" | "databricks" | "exasol" | "lakecompute" | "redshift" | "snowflake" | "spark" | "trino" | "starburst";
 
 const ADBC_DEFAULT_MAX_CONCURRENT_NODES = 48;
 const separatelyExecutedSqlHeader = "|SEPARATEMEPLEASE|";
@@ -152,7 +153,7 @@ interface BigQueryMaterializedViewConfig {
 }
 
 function mapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function stringList(value: unknown): string[] {
@@ -178,10 +179,33 @@ function stringMap(value: unknown, description: string): Record<string, string> 
   return Object.fromEntries(entries as Array<[string, string]>);
 }
 
+function isIgnorableBigQuerySchemaCreationPermissionError(error: unknown): boolean {
+  const messages: string[] = [];
+  const statuses: unknown[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current) && messages.length < 5) {
+    seen.add(current);
+    const entry = mapping(current);
+    if (typeof entry.message === "string") messages.push(entry.message);
+    statuses.push(entry.status, entry.statusCode, entry.code);
+    current = entry.cause;
+  }
+  const details = messages.join("\n").toLowerCase();
+  const isForbidden =
+    statuses.some(
+      (status) => status === 403 || status === "403" || status === 14 || (typeof status === "string" && /^(?:permission_denied|unauthorized)$/i.test(status)),
+    ) || /\b403\b|permission_denied/i.test(details);
+  const isSchemaAccessError = /bigquery\.datasets\.create|vpc[\s-]?service\s*controls|policyviolation/i.test(details);
+  return isForbidden && isSchemaAccessError;
+}
+
 function sortedStringMap(value: unknown): Record<string, string> {
-  return Object.fromEntries(Object.entries(mapping(value))
-    .filter((entry): entry is [string, string] => typeof entry[1] === "string")
-    .sort(([left], [right]) => left.localeCompare(right)));
+  return Object.fromEntries(
+    Object.entries(mapping(value))
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+      .sort(([left], [right]) => left.localeCompare(right)),
+  );
 }
 
 function bigQueryIntervalSignature(value: string | undefined): string | undefined {
@@ -195,7 +219,10 @@ function bigQueryIntervalSignature(value: string | undefined): string | undefine
     return `${months}/${days}/${seconds}`;
   }
 
-  const literal = /^INTERVAL\s+(?:"([^"]+)"|'([^']+)'|([+-]?(?:\d+(?:\.\d*)?|\.\d+)))\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)(?:\s+TO\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND))?$/i.exec(normalized);
+  const literal =
+    /^INTERVAL\s+(?:"([^"]+)"|'([^']+)'|([+-]?(?:\d+(?:\.\d*)?|\.\d+)))\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)(?:\s+TO\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND))?$/i.exec(
+      normalized,
+    );
   if (!literal) {
     throw new DbtError("BigQuery max_staleness must be a GoogleSQL INTERVAL literal", { code: "INVALID_MODEL_CONFIG" });
   }
@@ -247,10 +274,12 @@ function enabled(value: unknown): boolean {
 }
 
 function optionMap(value: unknown): Record<string, string> {
-  return Object.fromEntries(Object.entries(mapping(value)).flatMap(([key, entry]) => {
-    const converted = stringValue(entry);
-    return converted === undefined ? [] : [[key, converted]];
-  }));
+  return Object.fromEntries(
+    Object.entries(mapping(value)).flatMap(([key, entry]) => {
+      const converted = stringValue(entry);
+      return converted === undefined ? [] : [[key, converted]];
+    }),
+  );
 }
 
 function quoteUri(value: string): string {
@@ -273,7 +302,7 @@ function requiredTargetValue(profile: DbtProfile, keys: string[], options: Recor
 function copyTargetOptions(
   target: Record<string, unknown>,
   options: Record<string, string>,
-  mappings: ReadonlyArray<readonly [source: string, destination: string]>
+  mappings: ReadonlyArray<readonly [source: string, destination: string]>,
 ): void {
   for (const [source, destination] of mappings) {
     const value = stringValue(target[source]);
@@ -302,19 +331,22 @@ function snowflakeAuthType(value: string): string {
     jwt: "auth_jwt",
     okta: "auth_okta",
     mfa: "auth_mfa",
-    pat: "auth_pat"
+    pat: "auth_pat",
   };
   return mapped[normalized] ?? (normalized.startsWith("auth_") ? normalized : value);
 }
 
-function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): { driver: string; databaseOptions: Record<string, string>; entrypoint?: string } {
+function baseAdbcConnectOptions(
+  profile: DbtProfile,
+  warehouse: AdbcWarehouse,
+): { driver: string; databaseOptions: Record<string, string>; entrypoint?: string } {
   const target = profile.target;
   const driver = stringValue(target.adbc_driver) ?? (warehouse === "starburst" ? "trino" : warehouse === "lakecompute" ? "dbt" : warehouse);
   const options = optionMap(target.adbc_options ?? target.adbcOptions);
   const connectionOptions = (databaseOptions: Record<string, string>) => ({
     driver,
     databaseOptions,
-    ...(warehouse === "lakecompute" ? { entrypoint: "AdbcDriverDbtInit" } : {})
+    ...(warehouse === "lakecompute" ? { entrypoint: "AdbcDriverDbtInit" } : {}),
   });
   const configuredUri = stringValue(target.adbc_uri) ?? stringValue(target.uri) ?? options.uri;
   if (configuredUri) return connectionOptions({ ...options, uri: configuredUri });
@@ -357,8 +389,10 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
       const value = target[field];
       if (value === undefined) continue;
       const timeout = Number(value);
-      if (!Number.isInteger(timeout) || timeout < 0 || field === "connection_timeout" && timeout > 300) {
-        throw new DbtError(`Exasol profile ${field} must be a non-negative integer${field === "connection_timeout" ? " no greater than 300" : ""}`, { code: "INVALID_PROFILE" });
+      if (!Number.isInteger(timeout) || timeout < 0 || (field === "connection_timeout" && timeout > 300)) {
+        throw new DbtError(`Exasol profile ${field} must be a non-negative integer${field === "connection_timeout" ? " no greater than 300" : ""}`, {
+          code: "INVALID_PROFILE",
+        });
       }
       uri.searchParams.set(field, String(timeout));
     }
@@ -366,9 +400,7 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
   }
 
   if (warehouse === "lakecompute") {
-    options["adbc.dbt.base_url"] ??= stringValue(target.base_url)
-      ?? process.env.DBT_COMPUTE_BASE_URL
-      ?? "https://api.lake-compute.fivetran.com/";
+    options["adbc.dbt.base_url"] ??= stringValue(target.base_url) ?? process.env.DBT_COMPUTE_BASE_URL ?? "https://api.lake-compute.fivetran.com/";
     copyTargetOptions(target, options, [
       ["organization", "adbc.dbt.organization"],
       ["warehouse", "adbc.dbt.warehouse"],
@@ -382,7 +414,7 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
       ["okta_token_url", "adbc.dbt.auth.okta.token_url"],
       ["okta_client_id", "adbc.dbt.auth.okta.client_id"],
       ["fivetran_credential", "adbc.dbt.auth.fivetran.credential"],
-      ["fivetran_auth_url", "adbc.dbt.auth.fivetran.api_url"]
+      ["fivetran_auth_url", "adbc.dbt.auth.fivetran.api_url"],
     ]);
     const method = (options["adbc.dbt.auth.method"] ?? stringValue(target.method) ?? "token").trim().toLowerCase();
     options["adbc.dbt.auth.method"] = method;
@@ -466,7 +498,7 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
       ["warehouse", "adbc.snowflake.sql.warehouse"],
       ["role", "adbc.snowflake.sql.role"],
       ["token", "adbc.snowflake.sql.client_option.auth_token"],
-      ["private_key_path", "adbc.snowflake.sql.client_option.jwt_private_key"]
+      ["private_key_path", "adbc.snowflake.sql.client_option.jwt_private_key"],
     ]);
     const authenticator = stringValue(target.authenticator);
     if (authenticator) options["adbc.snowflake.sql.auth_type"] ??= snowflakeAuthType(authenticator);
@@ -474,7 +506,9 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
   }
 
   if (warehouse === "databricks") {
-    const host = requiredTargetValue(profile, ["host", "server_hostname", "databricks.host"], options).replace(/^https?:\/\//, "").replace(/\/$/, "");
+    const host = requiredTargetValue(profile, ["host", "server_hostname", "databricks.host"], options)
+      .replace(/^https?:\/\//, "")
+      .replace(/\/$/, "");
     const httpPath = requiredTargetValue(profile, ["http_path", "databricks.http_path"], options);
     const port = stringValue(target.port) ?? "443";
     const path = httpPath.split("/").map(encodeURIComponent).join("/");
@@ -502,14 +536,12 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
     const password = stringValue(target.password ?? options.password);
     const port = stringValue(target.port) ?? "5439";
     const credentials = user ? `${quoteUri(user)}${password === undefined ? "" : `:${quoteUri(password)}`}@` : "";
-    const uri = host
-      ? `redshift://${credentials}${host}:${port}/${quoteUri(database)}`
-      : `redshift:///${quoteUri(database)}`;
+    const uri = host ? `redshift://${credentials}${host}:${port}/${quoteUri(database)}` : `redshift:///${quoteUri(database)}`;
     for (const [source, destination] of [
       ["cluster_type", "redshift.cluster_type"],
       ["cluster_identifier", "redshift.cluster_identifier"],
       ["workgroup_name", "redshift.workgroup_name"],
-      ["aws_region", "redshift.aws_region"]
+      ["aws_region", "redshift.aws_region"],
     ] as const) {
       const value = stringValue(target[source]);
       if (value !== undefined) options[destination] ??= value;
@@ -557,10 +589,15 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
     const method = (stringValue(target.method) ?? (password ? "password" : "none")).toLowerCase();
     const supportedMethods = new Set(["none", "password", "ldap", "oauth", "oauth_console", "certificate"]);
     if (method === "jwt" || method === "kerberos") {
-      throw new DbtError(`${platformName} ${method} authentication is not available through the ADBC driver; provide a driver-supported adbc_uri or configure adbc_options`, { code: "UNSUPPORTED_AUTH_METHOD" });
+      throw new DbtError(
+        `${platformName} ${method} authentication is not available through the ADBC driver; provide a driver-supported adbc_uri or configure adbc_options`,
+        { code: "UNSUPPORTED_AUTH_METHOD" },
+      );
     }
     if (!supportedMethods.has(method)) {
-      throw new DbtError(`${platformName} authentication method ${JSON.stringify(method)} is not supported through the ADBC driver`, { code: "UNSUPPORTED_AUTH_METHOD" });
+      throw new DbtError(`${platformName} authentication method ${JSON.stringify(method)} is not supported through the ADBC driver`, {
+        code: "UNSUPPORTED_AUTH_METHOD",
+      });
     }
     if ((method === "password" || method === "ldap") && (!user || !password)) {
       throw new DbtError(`${platformName} ${method} authentication requires user and password`, { code: "INVALID_PROFILE" });
@@ -586,10 +623,11 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
     if (method === "oauth" || method === "oauth_console") options["trino.external_authentication"] ??= "true";
     copyTargetOptions(target, options, [
       ["impersonation_user", "trino.impersonation_user"],
-      ["session_user", "trino.session_user"]
+      ["session_user", "trino.session_user"],
     ]);
     for (const [header, value] of Object.entries(optionMap(target.http_headers))) {
-      if (/[\r\n]/.test(header) || /[\r\n]/.test(value)) throw new DbtError(`${platformName} HTTP header names and values cannot contain newlines`, { code: "INVALID_PROFILE" });
+      if (/[\r\n]/.test(header) || /[\r\n]/.test(value))
+        throw new DbtError(`${platformName} HTTP header names and values cannot contain newlines`, { code: "INVALID_PROFILE" });
       options[`trino.http_header.${header}`] ??= value;
     }
     const clientTags = stringList(target.client_tags ?? target.clientTags);
@@ -597,7 +635,10 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
     const credentials = user
       ? `${encodeURIComponent(user)}${password && (method === "password" || method === "ldap") ? `:${encodeURIComponent(password)}` : ""}@`
       : "";
-    const path = [catalog, schema].filter((value): value is string => typeof value === "string" && value.length > 0).map(encodeURIComponent).join("/");
+    const path = [catalog, schema]
+      .filter((value): value is string => typeof value === "string" && value.length > 0)
+      .map(encodeURIComponent)
+      .join("/");
     const uri = `trino://${credentials}${parsedHost.hostname}:${port}${path ? `/${path}` : ""}${query.size > 0 ? `?${query.toString()}` : ""}`;
     return connectionOptions({ ...options, uri });
   }
@@ -613,7 +654,10 @@ function baseAdbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): 
   return connectionOptions({ ...options, uri: `${protocol}://${auth}${host}:${port}/${quoteUri(database)}` });
 }
 
-async function adbcConnectOptions(profile: DbtProfile, warehouse: AdbcWarehouse): Promise<{ driver: string; databaseOptions: Record<string, string>; entrypoint?: string }> {
+async function adbcConnectOptions(
+  profile: DbtProfile,
+  warehouse: AdbcWarehouse,
+): Promise<{ driver: string; databaseOptions: Record<string, string>; entrypoint?: string }> {
   const options = baseAdbcConnectOptions(profile, warehouse);
   if (stringValue(profile.target.adbc_driver)) return options;
   const managedDriver = await resolveDbtCdnAdbcDriverForAdapter(warehouse);
@@ -624,16 +668,19 @@ function parseSeedCsv(source: string, config: ModelConfig): CsvTable {
   const delimiter = typeof config.delimiter === "string" ? config.delimiter : ",";
   const quote = typeof config.quote === "string" ? config.quote : '"';
   const escape = typeof config.escape === "string" ? config.escape : quote;
-  if (delimiter.length !== 1 || quote.length !== 1 || escape.length !== 1) throw new DbtError("Seed delimiter, quote, and escape values must each be one character", { code: "INVALID_SEED_CSV" });
+  if (delimiter.length !== 1 || quote.length !== 1 || escape.length !== 1)
+    throw new DbtError("Seed delimiter, quote, and escape values must each be one character", { code: "INVALID_SEED_CSV" });
   const rows = parseSeedCsvRows(source, delimiter, quote, escape);
   if (rows.length === 0) throw new DbtError("Seed CSV must contain a header or data row", { code: "INVALID_SEED_CSV" });
   const hasHeader = config.header !== false;
   trimTrailingEmptySeedColumns(rows, hasHeader);
   const columns = hasHeader ? rows.shift()! : (rows[0] ?? []).map((_value, index) => `column${index + 1}`);
-  if (columns.length === 0 || columns.some((column) => column.length === 0)) throw new DbtError("Seed CSV column names must be non-empty", { code: "INVALID_SEED_CSV" });
+  if (columns.length === 0 || columns.some((column) => column.length === 0))
+    throw new DbtError("Seed CSV column names must be non-empty", { code: "INVALID_SEED_CSV" });
   if (new Set(columns).size !== columns.length) throw new DbtError("Seed CSV column names must be unique", { code: "INVALID_SEED_CSV" });
   for (const [index, values] of rows.entries()) {
-    if (values.length !== columns.length) throw new DbtError(`Seed CSV row ${index + (hasHeader ? 2 : 1)} has ${values.length} fields; expected ${columns.length}`, { code: "INVALID_SEED_CSV" });
+    if (values.length !== columns.length)
+      throw new DbtError(`Seed CSV row ${index + (hasHeader ? 2 : 1)} has ${values.length} fields; expected ${columns.length}`, { code: "INVALID_SEED_CSV" });
   }
   return { columns, rows };
 }
@@ -682,10 +729,20 @@ function inferSeedType(values: string[], warehouse: AdbcWarehouse): string {
   if (nonEmpty.length === 0) return warehouse === "bigquery" ? "STRING" : warehouse === "snowflake" ? "VARCHAR" : "STRING";
   if (nonEmpty.every((value) => /^(true|false)$/i.test(value))) return warehouse === "bigquery" ? "BOOL" : "BOOLEAN";
   if (nonEmpty.every((value) => /^[-+]?\d+$/.test(value))) return warehouse === "bigquery" ? "INT64" : warehouse === "snowflake" ? "NUMBER(38, 0)" : "BIGINT";
-  if (nonEmpty.every((value) => /^[-+]?(?:\d+\.\d*|\d*\.\d+|\d+)(?:[eE][-+]?\d+)?$/.test(value))) return warehouse === "bigquery" ? "NUMERIC" : warehouse === "snowflake" ? "NUMBER(38, 9)" : "DECIMAL(38, 9)";
+  if (nonEmpty.every((value) => /^[-+]?(?:\d+\.\d*|\d*\.\d+|\d+)(?:[eE][-+]?\d+)?$/.test(value)))
+    return warehouse === "bigquery" ? "NUMERIC" : warehouse === "snowflake" ? "NUMBER(38, 9)" : "DECIMAL(38, 9)";
   if (nonEmpty.every((value) => /^\d{4}-\d{2}-\d{2}$/.test(value))) return "DATE";
   if (nonEmpty.every((value) => /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value))) return "TIMESTAMP";
   return warehouse === "redshift" ? "VARCHAR(65535)" : warehouse === "snowflake" ? "VARCHAR" : "STRING";
+}
+
+function normalizeBigQuerySeedType(type: string): string {
+  const aliases: Record<string, string> = {
+    float: "FLOAT64",
+    integer: "INT64",
+    text: "STRING",
+  };
+  return aliases[type.trim().toLowerCase()] ?? type;
 }
 
 function arrowSqlType(arrowType: string, warehouse: AdbcWarehouse): string {
@@ -696,7 +753,13 @@ function arrowSqlType(arrowType: string, warehouse: AdbcWarehouse): string {
   if (decimal) {
     const precision = decimal[1] ?? "38";
     const scale = decimal[2] ?? "9";
-    return warehouse === "snowflake" ? `NUMBER(${precision}, ${scale})` : warehouse === "bigquery" ? "NUMERIC" : warehouse === "clickhouse" ? `Decimal(${precision}, ${scale})` : `DECIMAL(${precision}, ${scale})`;
+    return warehouse === "snowflake"
+      ? `NUMBER(${precision}, ${scale})`
+      : warehouse === "bigquery"
+        ? "NUMERIC"
+        : warehouse === "clickhouse"
+          ? `Decimal(${precision}, ${scale})`
+          : `DECIMAL(${precision}, ${scale})`;
   }
   if (warehouse === "exasol") {
     const fixedSizeBinary = /fixed[-_ ]?size[-_ ]?binary\s*[[(]\s*(\d+)\s*[)\]]/i.exec(arrowType);
@@ -734,13 +797,69 @@ function arrowSqlType(arrowType: string, warehouse: AdbcWarehouse): string {
     return "VARCHAR";
   }
   if (value.includes("bool")) return warehouse === "bigquery" ? "BOOL" : warehouse === "clickhouse" ? "Bool" : "BOOLEAN";
-  if (value.includes("int8") || value.includes("int64")) return warehouse === "bigquery" ? "INT64" : warehouse === "snowflake" ? "NUMBER(38, 0)" : warehouse === "clickhouse" ? "Int64" : "BIGINT";
-  if (value.includes("int16") || value.includes("int32")) return warehouse === "bigquery" ? "INT64" : warehouse === "snowflake" ? "NUMBER(38, 0)" : warehouse === "clickhouse" ? "Int32" : "INTEGER";
-  if (value.includes("float") || value.includes("double")) return warehouse === "bigquery" ? "FLOAT64" : warehouse === "snowflake" ? "FLOAT" : warehouse === "clickhouse" ? "Float64" : "DOUBLE";
+  if (value.includes("int8") || value.includes("int64"))
+    return warehouse === "bigquery" ? "INT64" : warehouse === "snowflake" ? "NUMBER(38, 0)" : warehouse === "clickhouse" ? "Int64" : "BIGINT";
+  if (value.includes("int16") || value.includes("int32"))
+    return warehouse === "bigquery" ? "INT64" : warehouse === "snowflake" ? "NUMBER(38, 0)" : warehouse === "clickhouse" ? "Int32" : "INTEGER";
+  if (value.includes("float") || value.includes("double"))
+    return warehouse === "bigquery" ? "FLOAT64" : warehouse === "snowflake" ? "FLOAT" : warehouse === "clickhouse" ? "Float64" : "DOUBLE";
   if (value.includes("date32") || value === "date") return "DATE";
   if (value.includes("timestamp")) return warehouse === "clickhouse" ? "DateTime64(6)" : warehouse === "snowflake" ? "TIMESTAMP_NTZ" : "TIMESTAMP";
-  if (value.includes("utf8") || value.includes("string") || value.includes("binary")) return warehouse === "redshift" ? "VARCHAR(65535)" : warehouse === "snowflake" ? "VARCHAR" : warehouse === "clickhouse" ? "String" : "STRING";
+  if (value.includes("utf8") || value.includes("string") || value.includes("binary"))
+    return warehouse === "redshift" ? "VARCHAR(65535)" : warehouse === "snowflake" ? "VARCHAR" : warehouse === "clickhouse" ? "String" : "STRING";
   return warehouse === "clickhouse" ? "String" : warehouse === "snowflake" ? "VARCHAR" : warehouse === "redshift" ? "VARCHAR(65535)" : "STRING";
+}
+
+function bigQueryTypeIdentifier(identifier: string): string {
+  return `\`${identifier.replaceAll("\\", "\\\\").replaceAll("`", "\\`")}\``;
+}
+
+function bigQueryScalarSqlType(type: string): string {
+  const normalized = type.trim().toUpperCase();
+  const aliases: Record<string, string> = {
+    INTEGER: "INT64",
+    FLOAT: "FLOAT64",
+    BOOLEAN: "BOOL",
+  };
+  return aliases[normalized] ?? (normalized || "STRING");
+}
+
+function bigQueryApiFieldSqlType(field: Record<string, unknown>): string {
+  const type = stringValue(field.type)?.toUpperCase() ?? "";
+  let sqlType: string;
+  if (type === "RECORD" || type === "STRUCT") {
+    const fields = Array.isArray(field.fields) ? field.fields.map(mapping) : [];
+    sqlType = `STRUCT<${fields
+      .map((nested) => {
+        const nestedType = bigQueryApiFieldSqlType(nested);
+        const name = stringValue(nested.name);
+        return name ? `${bigQueryTypeIdentifier(name)} ${nestedType}` : nestedType;
+      })
+      .join(", ")}>`;
+  } else if (type === "RANGE") {
+    const rangeElement = mapping(field.rangeElementType);
+    const elementType = stringValue(rangeElement.type) ?? stringValue(field.rangeElementType);
+    sqlType = elementType ? `RANGE<${bigQueryScalarSqlType(elementType)}>` : "RANGE";
+  } else {
+    sqlType = bigQueryScalarSqlType(type);
+  }
+  return stringValue(field.mode)?.toUpperCase() === "REPEATED" ? `ARRAY<${sqlType}>` : sqlType;
+}
+
+function bigQueryArrowSqlType(type: DataType): string {
+  if (DataType.isStruct(type)) {
+    return `STRUCT<${type.children.map((field) => `${bigQueryTypeIdentifier(field.name)} ${bigQueryArrowSqlType(field.type)}`).join(", ")}>`;
+  }
+  if (DataType.isList(type) || DataType.isLargeList(type) || DataType.isFixedSizeList(type)) {
+    const elementType = type.children[0]?.type;
+    if (!elementType) throw new DbtError("BigQuery array metadata is missing its element type", { code: "BIGQUERY_SCHEMA_TYPE" });
+    return `ARRAY<${bigQueryArrowSqlType(elementType)}>`;
+  }
+  return arrowSqlType(type.toString(), "bigquery");
+}
+
+function arrowFieldSqlType(type: DataType, warehouse: AdbcWarehouse): string {
+  return warehouse === "bigquery" ? bigQueryArrowSqlType(type) : arrowSqlType(type.toString(), warehouse);
 }
 
 function stringLiteral(value: string): string {
@@ -847,9 +966,7 @@ function normalizeSnowflakeTargetLag(value: string | undefined): string | undefi
 function normalizeSnowflakeWarehouse(value: string | undefined): string | undefined {
   if (value === undefined || value.trim().length === 0 || value.trim().toLowerCase() === "none") return undefined;
   const trimmed = value.trim();
-  const unquoted = trimmed.startsWith('"') && trimmed.endsWith('"')
-    ? trimmed.slice(1, -1).replaceAll('""', '"')
-    : trimmed;
+  const unquoted = trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1).replaceAll('""', '"') : trimmed;
   return unquoted.toLowerCase();
 }
 
@@ -971,7 +1088,9 @@ function normalizeSnowflakeBaseLocation(value: string | undefined): string | und
 }
 
 function isNumericType(type: string): boolean {
-  return /^(?:BOOL|BOOLEAN|INT|INT64|INTEGER|BIGINT|SMALLINT|TINYINT|FLOAT|FLOAT64|DOUBLE|DOUBLE PRECISION|REAL|NUMERIC|DECIMAL|NUMBER|UINT\d+|INT\d+)/i.test(type.trim());
+  return /^(?:BOOL|BOOLEAN|INT|INT64|INTEGER|BIGINT|SMALLINT|TINYINT|FLOAT|FLOAT64|DOUBLE|DOUBLE PRECISION|REAL|NUMERIC|DECIMAL|NUMBER|UINT\d+|INT\d+)/i.test(
+    type.trim(),
+  );
 }
 
 function cleanSql(sql: string): string {
@@ -1000,22 +1119,23 @@ function metadataType(value: unknown, isDynamic?: unknown, isInteractive?: unkno
 }
 
 function yamlQuoteBacktickSources(yamlBody: string): string {
-  return yamlBody.replace(
-    /^([\t ]*source[\t ]*:[\t ]+)(`(?:``|[^`\r\n])+`(?:\.`(?:``|[^`\r\n])+`)*)/gim,
-    "$1\"$2\""
-  );
+  return yamlBody.replace(/^([\t ]*source[\t ]*:[\t ]+)(`(?:``|[^`\r\n])+`(?:\.`(?:``|[^`\r\n])+`)*)/gim, '$1"$2"');
 }
 
 function canonicalYamlValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalYamlValue);
   if (value instanceof Map) {
-    return Object.fromEntries([...value.entries()]
-      .map(([key, entry]) => [String(key), canonicalYamlValue(entry)] as const)
-      .sort(([left], [right]) => left.localeCompare(right)));
+    return Object.fromEntries(
+      [...value.entries()].map(([key, entry]) => [String(key), canonicalYamlValue(entry)] as const).sort(([left], [right]) => left.localeCompare(right)),
+    );
   }
   if (typeof value === "object" && value !== null) {
     const record = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, canonicalYamlValue(record[key])]));
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, canonicalYamlValue(record[key])]),
+    );
   }
   return value;
 }
@@ -1081,31 +1201,36 @@ function databricksRefreshSchedule(value: unknown): DatabricksRefreshSchedule {
   if (onUpdateValue !== undefined && typeof onUpdateValue !== "boolean") {
     throw new DbtError("Databricks schedule.on_update must be a boolean", { code: "INVALID_MODEL_CONFIG" });
   }
-  const activeModes = [
-    cron !== undefined && cron !== null,
-    every !== undefined && every !== null,
-    onUpdateValue === true
-  ].filter(Boolean).length;
+  const activeModes = [cron !== undefined && cron !== null, every !== undefined && every !== null, onUpdateValue === true].filter(Boolean).length;
   if (activeModes === 0 && onUpdateValue === false && atMostEveryValue == null && timeZoneValue == null) {
     return { mode: "manual" };
   }
   if (activeModes !== 1) throw new DbtError("Databricks schedule must specify exactly one of cron, every, or on_update", { code: "INVALID_MODEL_CONFIG" });
   if (cron !== undefined && cron !== null) {
-    if (typeof cron !== "string" || cron.trim().length === 0) throw new DbtError("Databricks schedule.cron must be a non-empty string", { code: "INVALID_MODEL_CONFIG" });
-    if (timeZoneValue != null && typeof timeZoneValue !== "string") throw new DbtError("Databricks schedule.time_zone_value must be a string", { code: "INVALID_MODEL_CONFIG" });
+    if (typeof cron !== "string" || cron.trim().length === 0)
+      throw new DbtError("Databricks schedule.cron must be a non-empty string", { code: "INVALID_MODEL_CONFIG" });
+    if (timeZoneValue != null && typeof timeZoneValue !== "string")
+      throw new DbtError("Databricks schedule.time_zone_value must be a string", { code: "INVALID_MODEL_CONFIG" });
     if (atMostEveryValue !== undefined) throw new DbtError("Databricks schedule.at_most_every requires on_update: true", { code: "INVALID_MODEL_CONFIG" });
-    return { mode: "cron", cron: cron.trim(), ...(typeof timeZoneValue === "string" && timeZoneValue.length > 0 ? { timeZoneValue: timeZoneValue.trim() } : {}) };
+    return {
+      mode: "cron",
+      cron: cron.trim(),
+      ...(typeof timeZoneValue === "string" && timeZoneValue.length > 0 ? { timeZoneValue: timeZoneValue.trim() } : {}),
+    };
   }
-  if (timeZoneValue !== undefined && timeZoneValue !== null) throw new DbtError("Databricks schedule.time_zone_value is only valid with cron", { code: "INVALID_MODEL_CONFIG" });
+  if (timeZoneValue !== undefined && timeZoneValue !== null)
+    throw new DbtError("Databricks schedule.time_zone_value is only valid with cron", { code: "INVALID_MODEL_CONFIG" });
   if (every !== undefined && every !== null) {
     if (typeof every !== "string") throw new DbtError("Databricks schedule.every must be a string", { code: "INVALID_MODEL_CONFIG" });
     const match = /^\s*(\d+)\s+(HOURS?|DAYS?|WEEKS?)\s*$/i.exec(every);
-    if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) <= 0) throw new DbtError("Databricks schedule.every must use a positive number of hours, days, or weeks", { code: "INVALID_MODEL_CONFIG" });
+    if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) <= 0)
+      throw new DbtError("Databricks schedule.every must use a positive number of hours, days, or weeks", { code: "INVALID_MODEL_CONFIG" });
     const unit = match[2]!.toUpperCase();
     return { mode: "every", every: match[1] + " " + (unit.endsWith("S") ? unit : unit + "S") };
   }
   if (onUpdateValue !== true) throw new DbtError("Databricks schedule.on_update must be true", { code: "INVALID_MODEL_CONFIG" });
-  if (atMostEveryValue != null && typeof atMostEveryValue !== "string") throw new DbtError("Databricks schedule.at_most_every must be a string", { code: "INVALID_MODEL_CONFIG" });
+  if (atMostEveryValue != null && typeof atMostEveryValue !== "string")
+    throw new DbtError("Databricks schedule.at_most_every must be a string", { code: "INVALID_MODEL_CONFIG" });
   if (typeof atMostEveryValue === "string") {
     if (scheduleIntervalSeconds(atMostEveryValue, "schedule.at_most_every") < 60) {
       throw new DbtError("Databricks schedule.at_most_every must be at least one minute", { code: "INVALID_MODEL_CONFIG" });
@@ -1117,8 +1242,7 @@ function databricksRefreshSchedule(value: unknown): DatabricksRefreshSchedule {
 
 function databricksRefreshScheduleSql(schedule: DatabricksRefreshSchedule): string {
   if (schedule.mode === "cron") {
-    return "SCHEDULE CRON " + stringLiteral(schedule.cron ?? "")
-      + (schedule.timeZoneValue ? " AT TIME ZONE " + stringLiteral(schedule.timeZoneValue) : "");
+    return "SCHEDULE CRON " + stringLiteral(schedule.cron ?? "") + (schedule.timeZoneValue ? " AT TIME ZONE " + stringLiteral(schedule.timeZoneValue) : "");
   }
   if (schedule.mode === "every") return "SCHEDULE EVERY " + schedule.every;
   if (schedule.mode === "on_update") {
@@ -1182,7 +1306,7 @@ function databricksLakeflowRelationConfig(config: ModelConfig): DatabricksLakefl
     tblproperties: databricksConfigMap(config.tblproperties ?? config.tblProperties, "tblproperties"),
     tags: databricksConfigMap(config.databricks_tags ?? config.databricksTags, "databricks_tags", true),
     schedule: databricksRefreshSchedule(config.schedule),
-    onConfigurationChange: onConfigurationChangeValue
+    onConfigurationChange: onConfigurationChangeValue,
   };
 }
 
@@ -1199,7 +1323,7 @@ function normalizeDatabricksSql(value: string): string {
         if (value[index + 1] === quote) result += value[++index]!;
         else quote = undefined;
       }
-    } else if (character === "'" || character === "\"" || character === backtick) {
+    } else if (character === "'" || character === '"' || character === backtick) {
       if (pendingSpace && result.length > 0) result += " ";
       pendingSpace = false;
       quote = character;
@@ -1216,7 +1340,7 @@ function normalizeDatabricksSql(value: string): string {
 }
 
 function databricksStreamingQueryFromCreateSql(source: string): string | undefined {
-  const pattern = /\bAS\s+(?=(?:\(\s*)?(?:SELECT|WITH|VALUES|TABLE|STREAM)\b)/ig;
+  const pattern = /\bAS\s+(?=(?:\(\s*)?(?:SELECT|WITH|VALUES|TABLE|STREAM)\b)/gi;
   const match = pattern.exec(source);
   if (!match) return undefined;
   let query = cleanSql(source.slice(match.index + match[0].length));
@@ -1229,17 +1353,27 @@ function databricksStringArrayValue(value: string | undefined): string[] {
   const backtick = String.fromCharCode(96);
   try {
     const parsed: unknown = JSON.parse(value);
-    if (Array.isArray(parsed)) return parsed.filter((entry): entry is string => typeof entry === "string").map((entry) => entry.split(backtick).join("").trim());
-  } catch {
-  }
+    if (Array.isArray(parsed))
+      return parsed.filter((entry): entry is string => typeof entry === "string").map((entry) => entry.split(backtick).join("").trim());
+  } catch {}
   const contents = value.trim().replace(/^\[/, "").replace(/\]$/, "");
-  return contents.split(",").map((entry) => entry.trim().replace(/^['"]|['"]$/g, "").split(backtick).join("")).filter((entry) => entry.length > 0);
+  return contents
+    .split(",")
+    .map((entry) =>
+      entry
+        .trim()
+        .replace(/^['"]|['"]$/g, "")
+        .split(backtick)
+        .join(""),
+    )
+    .filter((entry) => entry.length > 0);
 }
 
-function arrowTableResult(table: Table): QueryResult {
+function arrowTableResult(table: Table, warehouse: AdbcWarehouse): QueryResult {
   const columns = table.schema.fields.map((field) => field.name);
+  const columnTypes = table.schema.fields.map((field) => arrowFieldSqlType(field.type, warehouse));
   const rows = Array.from({ length: table.numRows }, (_value, rowIndex) => columns.map((column) => table.getChild(column)?.get(rowIndex) ?? null));
-  return { columns, rows, rowCount: table.numRows };
+  return { columns, columnTypes, rows, rowCount: table.numRows };
 }
 
 function bigQueryFieldValue(field: Record<string, unknown>, value: unknown): unknown {
@@ -1252,11 +1386,8 @@ function bigQueryFieldValue(field: Record<string, unknown>, value: unknown): unk
   const type = stringValue(field.type)?.toUpperCase() ?? "";
   if (type === "RECORD" || type === "STRUCT") {
     const fields = Array.isArray(field.fields) ? field.fields.map(mapping) : [];
-    const cells = Array.isArray(mapping(value).f) ? mapping(value).f as unknown[] : [];
-    return Object.fromEntries(fields.map((child, index) => [
-      stringValue(child.name) ?? String(index),
-      bigQueryFieldValue(child, mapping(cells[index]).v)
-    ]));
+    const cells = Array.isArray(mapping(value).f) ? (mapping(value).f as unknown[]) : [];
+    return Object.fromEntries(fields.map((child, index) => [stringValue(child.name) ?? String(index), bigQueryFieldValue(child, mapping(cells[index]).v)]));
   }
   const scalar = value;
   if (typeof scalar !== "string") return scalar;
@@ -1282,17 +1413,16 @@ function bigQueryRows(fieldsValue: unknown, rowsValue: unknown): { columns: stri
   return {
     columns: fields.map((field, index) => stringValue(field.name) ?? String(index)),
     rows: rows.map((row) => {
-      const cells = Array.isArray(mapping(row).f) ? mapping(row).f as unknown[] : [];
+      const cells = Array.isArray(mapping(row).f) ? (mapping(row).f as unknown[]) : [];
       return fields.map((field, index) => bigQueryFieldValue(field, mapping(cells[index]).v));
-    })
+    }),
   };
 }
 
 function databricksWorkspaceUrl(profile: DbtProfile): string {
   const target = profile.target;
   const options = optionMap(target.adbc_options ?? target.adbcOptions);
-  const configuredHost = stringValue(target.host ?? target.server_hostname ?? target["databricks.host"])
-    ?? options["databricks.host"];
+  const configuredHost = stringValue(target.host ?? target.server_hostname ?? target["databricks.host"]) ?? options["databricks.host"];
   const configuredUri = stringValue(target.adbc_uri ?? target.uri) ?? options.uri;
   const candidate = configuredHost ?? configuredUri;
   if (!candidate) throw new DbtError("Databricks Python models require a workspace host", { code: "INVALID_PROFILE" });
@@ -1325,10 +1455,7 @@ async function databricksAccessToken(profile: DbtProfile, workspaceUrl: string):
       // An invalid connection URI is reported by the connection setup path.
     }
   }
-  const token = stringValue(target.token ?? target.access_token)
-    ?? options["databricks.access_token"]
-    ?? uriToken
-    ?? process.env.DATABRICKS_TOKEN;
+  const token = stringValue(target.token ?? target.access_token) ?? options["databricks.access_token"] ?? uriToken ?? process.env.DATABRICKS_TOKEN;
   if (token) return token;
 
   const clientId = stringValue(target.client_id) ?? options["databricks.client_id"] ?? uriClientId ?? process.env.DATABRICKS_CLIENT_ID;
@@ -1338,9 +1465,9 @@ async function databricksAccessToken(profile: DbtProfile, workspaceUrl: string):
       method: "POST",
       headers: {
         authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`,
-        "content-type": "application/x-www-form-urlencoded"
+        "content-type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({ grant_type: "client_credentials", scope: "all-apis" })
+      body: new URLSearchParams({ grant_type: "client_credentials", scope: "all-apis" }),
     });
     const responseBody = await response.text();
     let result: Record<string, unknown> = {};
@@ -1350,7 +1477,9 @@ async function databricksAccessToken(profile: DbtProfile, workspaceUrl: string):
       // The error below includes the service response when it is not JSON.
     }
     if (!response.ok || typeof result.access_token !== "string") {
-      throw new DbtError(`Databricks OAuth token request failed with HTTP ${response.status}: ${responseBody.slice(0, 1000)}`, { code: "DATABRICKS_AUTH_FAILED" });
+      throw new DbtError(`Databricks OAuth token request failed with HTTP ${response.status}: ${responseBody.slice(0, 1000)}`, {
+        code: "DATABRICKS_AUTH_FAILED",
+      });
     }
     return result.access_token;
   }
@@ -1362,15 +1491,15 @@ async function databricksApiRequest(
   token: string,
   method: DatabricksHttpMethod,
   endpoint: string,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const response = await fetch(new URL(endpoint, workspaceUrl), {
     method,
     headers: {
       authorization: `Bearer ${token}`,
-      ...(body === undefined ? {} : { "content-type": "application/json" })
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const responseBody = await response.text();
   let result: Record<string, unknown> = {};
@@ -1380,7 +1509,9 @@ async function databricksApiRequest(
     // The error below includes the service response when it is not JSON.
   }
   if (!response.ok) {
-    throw new DbtError(`Databricks ${method} ${endpoint.split("?")[0]} failed with HTTP ${response.status}: ${responseBody.slice(0, 1000)}`, { code: "DATABRICKS_PYTHON_SUBMISSION_FAILED" });
+    throw new DbtError(`Databricks ${method} ${endpoint.split("?")[0]} failed with HTTP ${response.status}: ${responseBody.slice(0, 1000)}`, {
+      code: "DATABRICKS_PYTHON_SUBMISSION_FAILED",
+    });
   }
   return result;
 }
@@ -1432,11 +1563,9 @@ export class AdbcAdapter implements DbtAdapter {
 
   private configureNodeConcurrency(profile: DbtProfile): void {
     const threads = profile.threads;
-    this.adaptiveConcurrencyEnabled = this.supportsNodeConcurrency()
-      && (["databricks", "snowflake"].includes(this.type)
-        || threads === 0 && ["bigquery", "redshift"].includes(this.type));
-    this.adaptiveConcurrencyLimit = !this.supportsNodeConcurrency() ? 1
-      : threads > 0 ? threads : ADBC_DEFAULT_MAX_CONCURRENT_NODES;
+    this.adaptiveConcurrencyEnabled =
+      this.supportsNodeConcurrency() && (["databricks", "snowflake"].includes(this.type) || (threads === 0 && ["bigquery", "redshift"].includes(this.type)));
+    this.adaptiveConcurrencyLimit = !this.supportsNodeConcurrency() ? 1 : threads > 0 ? threads : ADBC_DEFAULT_MAX_CONCURRENT_NODES;
     this.adaptiveConcurrencyWindow = this.adaptiveConcurrencyEnabled ? 1 : this.adaptiveConcurrencyLimit;
     this.adaptiveConcurrencySuccesses = 0;
   }
@@ -1497,9 +1626,7 @@ export class AdbcAdapter implements DbtAdapter {
 
   private relationMetadataNamePredicate(column: string, value: string, part: "schema" | "identifier"): string {
     const literal = stringLiteral(value);
-    return this.relationPartIsQuoted(part, value)
-      ? `${column} = ${literal}`
-      : `UPPER(${column}) = UPPER(${literal})`;
+    return this.relationPartIsQuoted(part, value) ? `${column} = ${literal}` : `UPPER(${column}) = UPPER(${literal})`;
   }
 
   setQueryCommentRuntime(runtime: DbtQueryCommentRuntime): void {
@@ -1508,7 +1635,7 @@ export class AdbcAdapter implements DbtAdapter {
   }
 
   private shouldStopQueryRetry(connection: AdbcConnection): boolean {
-    return this.executionInterrupted || this.type === "redshift" && this.openTransactions.has(connection);
+    return this.executionInterrupted || (this.type === "redshift" && this.openTransactions.has(connection));
   }
 
   private recordTransactionBoundary(connection: AdbcConnection, sql: string): void {
@@ -1529,8 +1656,13 @@ export class AdbcAdapter implements DbtAdapter {
   private async retryConnectionQuery<T>(connection: AdbcConnection, run: () => Promise<T>): Promise<T> {
     const feedback = this.executionFeedbackContext.getStore() ?? { pressureObserved: false };
     try {
-      return await retryAdbcQuery(this.type, this.profile?.target ?? {}, run,
-        () => this.shouldStopQueryRetry(connection), (error) => this.observeBackpressure(error, feedback));
+      return await retryAdbcQuery(
+        this.type,
+        this.profile?.target ?? {},
+        run,
+        () => this.shouldStopQueryRetry(connection),
+        (error) => this.observeBackpressure(error, feedback),
+      );
     } catch (error) {
       this.observeBackpressure(error, feedback);
       throw error;
@@ -1576,9 +1708,10 @@ export class AdbcAdapter implements DbtAdapter {
       const runtime = this.queryCommentRuntime;
       const execute = async () => {
         const decoratedSql = runtime?.decorate(sql) ?? sql;
-        const result = this.type === "lakecompute"
-          ? await this.executeLakeComputeQuery(connection, decoratedSql, params)
-          : await this.retryConnectionQuery(connection, () => query(decoratedSql, params));
+        const result =
+          this.type === "lakecompute"
+            ? await this.executeLakeComputeQuery(connection, decoratedSql, params)
+            : await this.retryConnectionQuery(connection, () => query(decoratedSql, params));
         this.recordTransactionBoundary(connection, sql);
         return result;
       };
@@ -1589,9 +1722,10 @@ export class AdbcAdapter implements DbtAdapter {
       const runtime = this.queryCommentRuntime;
       const run = async () => {
         const decoratedSql = runtime?.decorate(sql) ?? sql;
-        const result = this.type === "lakecompute"
-          ? await this.executeLakeComputeUpdate(connection, decoratedSql, params)
-          : await this.retryConnectionQuery(connection, () => execute(decoratedSql, params));
+        const result =
+          this.type === "lakecompute"
+            ? await this.executeLakeComputeUpdate(connection, decoratedSql, params)
+            : await this.retryConnectionQuery(connection, () => execute(decoratedSql, params));
         this.recordTransactionBoundary(connection, sql);
         return result;
       };
@@ -1613,9 +1747,7 @@ export class AdbcAdapter implements DbtAdapter {
     if (!this.supportsNodeConcurrency()) return 1;
     const threads = this.profile?.threads ?? 0;
     if (threads > 0) return threads;
-    return this.adaptiveConcurrencyEnabled
-      ? ADBC_DEFAULT_MAX_CONCURRENT_NODES
-      : Math.max(1, os.availableParallelism());
+    return this.adaptiveConcurrencyEnabled ? ADBC_DEFAULT_MAX_CONCURRENT_NODES : Math.max(1, os.availableParallelism());
   }
 
   get supportsMicrobatchConcurrency(): boolean {
@@ -1635,8 +1767,12 @@ export class AdbcAdapter implements DbtAdapter {
     this.profile = profile;
     this.configureNodeConcurrency(profile);
     try {
-      const connection = await retryAdbcConnection(this.type, profile.target, () => database.connect(),
-        (error) => this.observeBackpressure(error));
+      const connection = await retryAdbcConnection(
+        this.type,
+        profile.target,
+        () => database.connect(),
+        (error) => this.observeBackpressure(error),
+      );
       this.installQueryCommentRuntime(connection);
       await connection.query("SELECT 1");
       if (this.type === "exasol") {
@@ -1645,7 +1781,7 @@ export class AdbcAdapter implements DbtAdapter {
         await connection.execute(`ALTER SESSION SET NLS_TIMESTAMP_FORMAT = ${stringLiteral(timestampFormat)}`);
         this.exasolReservedWords.clear();
         try {
-          const keywords = arrowTableResult(await connection.query("SELECT keyword FROM sys.exa_sql_keywords WHERE reserved = TRUE"));
+          const keywords = arrowTableResult(await connection.query("SELECT keyword FROM sys.exa_sql_keywords WHERE reserved = TRUE"), this.type);
           for (const row of keywords.rows) {
             const keyword = row[0];
             if (typeof keyword === "string") this.exasolReservedWords.add(keyword.toUpperCase());
@@ -1661,7 +1797,10 @@ export class AdbcAdapter implements DbtAdapter {
           this.clickhouseHasLightweightDeletes = true;
         } else {
           try {
-            const settings = arrowTableResult(await connection.query("SELECT value FROM system.settings WHERE name = 'allow_experimental_lightweight_delete' LIMIT 1"));
+            const settings = arrowTableResult(
+              await connection.query("SELECT value FROM system.settings WHERE name = 'allow_experimental_lightweight_delete' LIMIT 1"),
+              this.type,
+            );
             this.clickhouseHasLightweightDeletes = enabled(settings.rows[0]?.[0]) || settings.rows[0]?.[0] === "1";
           } catch {
             this.clickhouseHasLightweightDeletes = false;
@@ -1674,7 +1813,10 @@ export class AdbcAdapter implements DbtAdapter {
     } catch (error) {
       this.profile = undefined;
       await database.close().catch(() => undefined);
-      throw new DbtError(`Could not connect to ${this.type} through ADBC. Check the driver installation and profile connection options.`, { code: "ADBC_CONNECTION_FAILED", cause: error });
+      throw new DbtError(`Could not connect to ${this.type} through ADBC. Check the driver installation and profile connection options.`, {
+        code: "ADBC_CONNECTION_FAILED",
+        cause: error,
+      });
     }
   }
 
@@ -1687,11 +1829,14 @@ export class AdbcAdapter implements DbtAdapter {
     const feedback = { pressureObserved: false };
     let connection: AdbcConnection | undefined;
     try {
-      connection = await retryAdbcConnection(this.type, profile.target, () => database.connect(),
-        (error) => this.observeBackpressure(error, feedback));
+      connection = await retryAdbcConnection(
+        this.type,
+        profile.target,
+        () => database.connect(),
+        (error) => this.observeBackpressure(error, feedback),
+      );
       this.installQueryCommentRuntime(connection);
-      const result = await this.executionFeedbackContext.run(feedback,
-        () => this.connectionContext.run(connection as AdbcConnection, action));
+      const result = await this.executionFeedbackContext.run(feedback, () => this.connectionContext.run(connection as AdbcConnection, action));
       this.recordExecutionSuccess(feedback);
       return result;
     } catch (error) {
@@ -1772,13 +1917,13 @@ export class AdbcAdapter implements DbtAdapter {
       const apiError = mapping(payload.error);
       const message = stringValue(apiError.message) ?? (responseText.slice(0, 1000) || `HTTP ${response.status}`);
       const apiErrors = Array.isArray(apiError.errors) ? apiError.errors.map(mapping) : [];
-      const reasons = [stringValue(apiError.reason), ...apiErrors.map((entry) => stringValue(entry.reason))]
-        .filter((reason): reason is string => reason !== undefined);
+      const reasons = [stringValue(apiError.reason), ...apiErrors.map((entry) => stringValue(entry.reason))].filter(
+        (reason): reason is string => reason !== undefined,
+      );
       const retryable = reasons.some(isBigQueryTransientJobReason);
       const rateLimited = reasons.some((reason) => reason === "rateLimitExceeded" || reason === "jobRateLimitExceeded");
       throw new DbtError(`BigQuery API request failed (HTTP ${response.status}): ${message}`, {
-        code: rateLimited ? "BIGQUERY_RATE_LIMIT_RETRYABLE_QUERY_ERROR"
-          : retryable ? "BIGQUERY_RETRYABLE_QUERY_ERROR" : "BIGQUERY_QUERY_FAILED"
+        code: rateLimited ? "BIGQUERY_RATE_LIMIT_RETRYABLE_QUERY_ERROR" : retryable ? "BIGQUERY_RETRYABLE_QUERY_ERROR" : "BIGQUERY_QUERY_FAILED",
       });
     }
     return payload;
@@ -1786,13 +1931,16 @@ export class AdbcAdapter implements DbtAdapter {
 
   private executeBigQueryJobRetry(sql: string, fetchResults: boolean, locationOverride?: string): Promise<QueryResult> {
     const feedback = this.executionFeedbackContext.getStore() ?? { pressureObserved: false };
-    return retryAdbcQuery(this.type, this.profile?.target ?? {},
+    return retryAdbcQuery(
+      this.type,
+      this.profile?.target ?? {},
       () => this.executeBigQueryJob(sql, fetchResults, locationOverride),
       () => this.executionInterrupted,
-      (error) => this.observeBackpressure(error, feedback)).catch((error: unknown) => {
-        this.observeBackpressure(error, feedback);
-        throw error;
-      });
+      (error) => this.observeBackpressure(error, feedback),
+    ).catch((error: unknown) => {
+      this.observeBackpressure(error, feedback);
+      throw error;
+    });
   }
 
   private bigQueryReservation(): string | undefined {
@@ -1808,20 +1956,19 @@ export class AdbcAdapter implements DbtAdapter {
     if (!profile) throw new DbtError("The BigQuery adapter is not connected", { code: "ADAPTER_NOT_CONNECTED" });
     const target = profile.target;
     const options = optionMap(target.adbc_options ?? target.adbcOptions);
-    const project = stringValue(target.project ?? target.project_id ?? target.database)
-      ?? options["adbc.bigquery.sql.project_id"]
-      ?? profile.database;
+    const project = stringValue(target.project ?? target.project_id ?? target.database) ?? options["adbc.bigquery.sql.project_id"] ?? profile.database;
     if (!project) throw new DbtError("BigQuery job submission requires a project ID in the profile", { code: "INVALID_PROFILE" });
-    const dataset = stringValue(target.dataset ?? target.schema)
-      ?? options["adbc.bigquery.sql.dataset_id"]
-      ?? profile.schema;
+    const dataset = stringValue(target.dataset ?? target.schema) ?? options["adbc.bigquery.sql.dataset_id"] ?? profile.schema;
     const location = locationOverride ?? stringValue(target.location) ?? options["adbc.bigquery.sql.location"];
     const labels = new Map<string, string>();
     for (const [key, value] of Object.entries(this.queryCommentRuntime?.jobLabelsForCurrentQuery?.() ?? {})) {
       const normalizedKey = key.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
       if (!normalizedKey) continue;
       const labelKey = (/^[a-z]/.test(normalizedKey) ? normalizedKey : `dbt_${normalizedKey}`).slice(0, 63);
-      const labelValue = value.toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 63);
+      const labelValue = value
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "_")
+        .slice(0, 63);
       labels.set(labelKey, labelValue);
       if (labels.size >= 64) break;
     }
@@ -1849,9 +1996,9 @@ export class AdbcAdapter implements DbtAdapter {
           ...(labels.size > 0 ? { labels: Object.fromEntries(labels) } : {}),
           ...(reservation ? { reservation } : {}),
           ...(jobTimeoutMs === undefined ? {} : { jobTimeoutMs }),
-          query: queryConfig
-        }
-      })
+          query: queryConfig,
+        },
+      }),
     });
     const createdReference = mapping(createdJob.jobReference);
     const resolvedLocation = location ?? stringValue(createdReference.location);
@@ -1870,9 +2017,12 @@ export class AdbcAdapter implements DbtAdapter {
     const jobError = stringValue(errorResult.message);
     if (jobError) {
       const reason = stringValue(errorResult.reason);
-      const code = reason === "rateLimitExceeded" || reason === "jobRateLimitExceeded"
-        ? "BIGQUERY_RATE_LIMIT_RETRYABLE_QUERY_ERROR"
-        : isBigQueryTransientJobReason(reason) ? "BIGQUERY_RETRYABLE_QUERY_ERROR" : "BIGQUERY_QUERY_FAILED";
+      const code =
+        reason === "rateLimitExceeded" || reason === "jobRateLimitExceeded"
+          ? "BIGQUERY_RATE_LIMIT_RETRYABLE_QUERY_ERROR"
+          : isBigQueryTransientJobReason(reason)
+            ? "BIGQUERY_RETRYABLE_QUERY_ERROR"
+            : "BIGQUERY_QUERY_FAILED";
       throw new DbtError(`BigQuery job ${jobId} failed: ${jobError}`, { code });
     }
 
@@ -1884,7 +2034,7 @@ export class AdbcAdapter implements DbtAdapter {
     const schema = mapping(queryResponse.schema);
     const fields = Array.isArray(schema.fields) ? schema.fields : [];
     const result = bigQueryRows(fields, queryResponse.rows);
-    const columnTypes = fields.map((field) => arrowSqlType(stringValue(field.type) ?? "", "bigquery"));
+    const columnTypes = fields.map((field) => bigQueryApiFieldSqlType(mapping(field)));
     const pageRows = [...result.rows];
     let pageToken = stringValue(queryResponse.pageToken);
     while (pageToken) {
@@ -1907,7 +2057,7 @@ export class AdbcAdapter implements DbtAdapter {
       const execute = () => this.executeBigQueryJobRetry(runtime?.decorate(executableSql) ?? executableSql, options.fetch === true);
       return runtime?.trackAdapterQuery ? runtime.trackAdapterQuery(sql, execute) : execute();
     }
-    if (options.fetch) return arrowTableResult(await connection.query(executableSql));
+    if (options.fetch) return arrowTableResult(await connection.query(executableSql), this.type);
     const rowCount = await connection.execute(executableSql);
     return { columns: [], rows: [], rowCount: Number(rowCount) };
   }
@@ -1945,7 +2095,9 @@ export class AdbcAdapter implements DbtAdapter {
     const temporaryDirectory = temporary
       ? stringValue(config?.s3_tmp_table_dir ?? config?.s3TmpTableDir ?? target?.s3_tmp_table_dir ?? target?.s3TmpTableDir)
       : undefined;
-    const stagingDirectory = stringValue(target?.s3_staging_dir ?? target?.s3StagingDir ?? target?.output_location ?? options["athena.statement.output_location"]);
+    const stagingDirectory = stringValue(
+      target?.s3_staging_dir ?? target?.s3StagingDir ?? target?.output_location ?? options["athena.statement.output_location"],
+    );
     const root = explicitLocation ?? temporaryDirectory ?? dataDirectory ?? stagingDirectory;
     if (!root || !/^s3:\/\/[^/]+(?:\/.*)?$/i.test(root)) {
       throw new DbtError("Athena tables require s3_staging_dir or s3_data_dir with an S3 URI", { code: "INVALID_PROFILE" });
@@ -1953,14 +2105,22 @@ export class AdbcAdapter implements DbtAdapter {
     const rootWithTablePrefix = explicitLocation || temporaryDirectory || dataDirectory ? root : `${root.replace(/\/+$/, "")}/tables`;
     if (explicitLocation) return `${rootWithTablePrefix.replace(/\/+$/, "")}/`;
     const schema = relation.schema ?? this.profile?.schema ?? "default";
-    const naming = (stringValue(config?.s3_data_naming ?? config?.s3DataNaming ?? target?.s3_data_naming ?? target?.s3DataNaming) ?? "schema_table_unique").toLowerCase();
+    const naming = (
+      stringValue(config?.s3_data_naming ?? config?.s3DataNaming ?? target?.s3_data_naming ?? target?.s3DataNaming) ?? "schema_table_unique"
+    ).toLowerCase();
     const table = relation.identifier;
-    const pathParts = naming === "unique" ? [randomUUID()]
-      : naming === "table" ? [table]
-      : naming === "table_unique" ? [table, randomUUID()]
-      : naming === "schema_table" ? [schema, table]
-      : naming === "schema_table_unique" ? [schema, table, randomUUID()]
-      : undefined;
+    const pathParts =
+      naming === "unique"
+        ? [randomUUID()]
+        : naming === "table"
+          ? [table]
+          : naming === "table_unique"
+            ? [table, randomUUID()]
+            : naming === "schema_table"
+              ? [schema, table]
+              : naming === "schema_table_unique"
+                ? [schema, table, randomUUID()]
+                : undefined;
     if (!pathParts) {
       throw new DbtError(`Athena s3_data_naming ${JSON.stringify(naming)} is not supported`, { code: "INVALID_MODEL_CONFIG" });
     }
@@ -1983,13 +2143,9 @@ export class AdbcAdapter implements DbtAdapter {
     const options = optionMap(target?.adbc_options ?? target?.adbcOptions);
     const workGroup = stringValue(target?.work_group ?? target?.workgroup) ?? options["athena.work_group"];
     const skipWorkGroupCheck = enabled(target?.skip_workgroup_check ?? target?.skipWorkgroupCheck);
-    const workGroupOutputLocationEnforced = workGroup !== undefined && !skipWorkGroupCheck
-      ? await this.athenaAws().isWorkGroupOutputLocationEnforced(workGroup)
-      : false;
-    const properties: string[] = [
-      `table_type = '${tableType.toUpperCase()}'`,
-      `is_external = ${tableType === "iceberg" ? "false" : "true"}`
-    ];
+    const workGroupOutputLocationEnforced =
+      workGroup !== undefined && !skipWorkGroupCheck ? await this.athenaAws().isWorkGroupOutputLocationEnforced(workGroup) : false;
+    const properties: string[] = [`table_type = '${tableType.toUpperCase()}'`, `is_external = ${tableType === "iceberg" ? "false" : "true"}`];
     const partitionSpecs = this.athenaPartitionSpecs(config);
     if (partitionSpecs.length > 0) {
       const partitionProperty = tableType === "iceberg" ? "partitioning" : "partitioned_by";
@@ -2011,7 +2167,10 @@ export class AdbcAdapter implements DbtAdapter {
     const bucketCountValue = config?.bucket_count ?? config?.bucketCount;
     let bucketedBy: string[] = [];
     let bucketCount: number | undefined;
-    if (tableType === "iceberg" && (bucketedByValue !== undefined && bucketedByValue !== null || bucketCountValue !== undefined && bucketCountValue !== null)) {
+    if (
+      tableType === "iceberg" &&
+      ((bucketedByValue !== undefined && bucketedByValue !== null) || (bucketCountValue !== undefined && bucketCountValue !== null))
+    ) {
       emitDbtWarning("AthenaIcebergBucketsIgnored", "bucketed_by and bucket_count are ignored for Iceberg tables; use a bucket transform in partitioned_by");
     } else {
       if (bucketedByValue !== undefined && bucketedByValue !== null) {
@@ -2032,7 +2191,7 @@ export class AdbcAdapter implements DbtAdapter {
           throw new DbtError("Athena bucket_count must be a positive integer", { code: "INVALID_MODEL_CONFIG" });
         }
       }
-      if ((bucketedBy.length > 0) !== (bucketCount !== undefined)) {
+      if (bucketedBy.length > 0 !== (bucketCount !== undefined)) {
         throw new DbtError("Athena bucketed_by and bucket_count must be configured together", { code: "INVALID_MODEL_CONFIG" });
       }
       if (bucketedBy.length > 0 && bucketCount !== undefined) {
@@ -2060,25 +2219,48 @@ export class AdbcAdapter implements DbtAdapter {
     }
 
     const tablePropertiesValue = config?.table_properties ?? config?.tableProperties;
-    if (tablePropertiesValue !== undefined && (typeof tablePropertiesValue !== "object" || tablePropertiesValue === null || Array.isArray(tablePropertiesValue))) {
+    if (
+      tablePropertiesValue !== undefined &&
+      (typeof tablePropertiesValue !== "object" || tablePropertiesValue === null || Array.isArray(tablePropertiesValue))
+    ) {
       throw new DbtError("Athena table_properties must be a mapping", { code: "INVALID_MODEL_CONFIG" });
     }
     const tableProperties = mapping(tablePropertiesValue);
     const tablePropertyEntries = Object.entries(tableProperties);
-    if (tablePropertyEntries.some(([key, value]) => !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key) || !(typeof value === "string" || typeof value === "number" || typeof value === "boolean") || typeof value === "number" && !Number.isFinite(value))) {
+    if (
+      tablePropertyEntries.some(
+        ([key, value]) =>
+          !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key) ||
+          !(typeof value === "string" || typeof value === "number" || typeof value === "boolean") ||
+          (typeof value === "number" && !Number.isFinite(value)),
+      )
+    ) {
       throw new DbtError("Athena table_properties must map valid property names to scalar values", { code: "INVALID_MODEL_CONFIG" });
     }
     if (tablePropertyEntries.length > 0 && tableType !== "iceberg") {
       throw new DbtError("Athena table_properties are supported only for Iceberg tables", { code: "INVALID_MODEL_CONFIG" });
     }
-    const reservedProperties = new Set(["table_type", "is_external", "location", "external_location", "partitioned_by", "partitioning", "bucketed_by", "bucket_count", "field_delimiter", "write_compression", "format"]);
+    const reservedProperties = new Set([
+      "table_type",
+      "is_external",
+      "location",
+      "external_location",
+      "partitioned_by",
+      "partitioning",
+      "bucketed_by",
+      "bucket_count",
+      "field_delimiter",
+      "write_compression",
+      "format",
+    ]);
     const duplicateProperty = tablePropertyEntries.find(([key]) => reservedProperties.has(key.toLowerCase()));
     if (duplicateProperty) {
       throw new DbtError(`Athena table_properties cannot override CTAS property ${JSON.stringify(duplicateProperty[0])}`, { code: "INVALID_MODEL_CONFIG" });
     }
     const renderTablePropertyValue = (value: unknown): string => {
       if (typeof value === "boolean" || typeof value === "number") return String(value);
-      if (typeof value !== "string") throw new DbtError("Athena table_properties values must be strings, numbers, or booleans", { code: "INVALID_MODEL_CONFIG" });
+      if (typeof value !== "string")
+        throw new DbtError("Athena table_properties values must be strings, numbers, or booleans", { code: "INVALID_MODEL_CONFIG" });
       if (/^(?:true|false)$/i.test(value.trim())) return value.trim().toLowerCase();
       if (/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(value.trim())) return value.trim();
       return stringLiteral(value);
@@ -2106,11 +2288,13 @@ export class AdbcAdapter implements DbtAdapter {
     this.athenaAwsResources = new AthenaAwsResources({
       ...(region ? { region } : {}),
       ...(authType === "profile" && profileName ? { profileName } : {}),
-      ...(authType === "access_key" ? {
-        ...(accessKeyId ? { accessKeyId } : {}),
-        ...(secretAccessKey ? { secretAccessKey } : {}),
-        ...(sessionToken ? { sessionToken } : {})
-      } : {})
+      ...(authType === "access_key"
+        ? {
+            ...(accessKeyId ? { accessKeyId } : {}),
+            ...(secretAccessKey ? { secretAccessKey } : {}),
+            ...(sessionToken ? { sessionToken } : {}),
+          }
+        : {}),
     });
     return this.athenaAwsResources;
   }
@@ -2120,7 +2304,9 @@ export class AdbcAdapter implements DbtAdapter {
     const catalogName = stringValue(target?.catalog ?? target?.database) ?? this.profile?.database ?? "AwsDataCatalog";
     const catalogId = stringValue(target?.glue_catalog_id ?? target?.catalog_id);
     if (catalogName.toLowerCase() !== "awsdatacatalog" && !catalogId) {
-      throw new DbtError(`Athena Glue operations require AwsDataCatalog or a configured glue_catalog_id; received ${JSON.stringify(catalogName)}`, { code: "UNSUPPORTED_ATHENA_CATALOG_OPERATION" });
+      throw new DbtError(`Athena Glue operations require AwsDataCatalog or a configured glue_catalog_id; received ${JSON.stringify(catalogName)}`, {
+        code: "UNSUPPORTED_ATHENA_CATALOG_OPERATION",
+      });
     }
     return catalogId;
   }
@@ -2130,24 +2316,21 @@ export class AdbcAdapter implements DbtAdapter {
     return {
       databaseName: relation.schema ?? this.defaultSchema() ?? "default",
       tableName: relation.identifier,
-      ...(catalogId ? { catalogId } : {})
+      ...(catalogId ? { catalogId } : {}),
     };
   }
 
-  async persistResourceDocs(options: {
-    node: DbtNode;
-    relation: RelationParts;
-    project: Pick<DbtProjectConfig, "name" | "version">;
-  }): Promise<string[]> {
+  async persistResourceDocs(options: { node: DbtNode; relation: RelationParts; project: Pick<DbtProjectConfig, "name" | "version"> }): Promise<string[]> {
     const { node, relation, project } = options;
-    const columns = node.config.persistDocs?.columns === true
-      ? node.columns.map((column) => ({
-        name: column.name,
-        ...(column.quote !== undefined ? { quote: column.quote } : {}),
-        ...(column.description !== undefined ? { description: column.description } : {}),
-        ...(column.meta ? { meta: column.meta } : {})
-      }))
-      : [];
+    const columns =
+      node.config.persistDocs?.columns === true
+        ? node.columns.map((column) => ({
+            name: column.name,
+            ...(column.quote !== undefined ? { quote: column.quote } : {}),
+            ...(column.description !== undefined ? { description: column.description } : {}),
+            ...(column.meta ? { meta: column.meta } : {}),
+          }))
+        : [];
     return this.athenaAws().persistTableDocs(this.athenaGlueRelation(relation), {
       ...(node.config.persistDocs?.relation === true ? { description: node.description } : {}),
       columns,
@@ -2156,16 +2339,12 @@ export class AdbcAdapter implements DbtAdapter {
         unique_id: node.uniqueId,
         materialized: node.config.materialized,
         dbt_project_name: project.name,
-        dbt_project_version: project.version
-      }
+        dbt_project_version: project.version,
+      },
     });
   }
 
-  async applyResourceLakeFormationTags(options: {
-    relation: RelationParts;
-    config: unknown;
-    filePath: string;
-  }): Promise<void> {
+  async applyResourceLakeFormationTags(options: { relation: RelationParts; config: unknown; filePath: string }): Promise<void> {
     await this.athenaAws().applyLakeFormationTags(this.athenaGlueRelation(options.relation), options.config, options.filePath);
   }
 
@@ -2218,17 +2397,19 @@ export class AdbcAdapter implements DbtAdapter {
     const partitionSet = new Set(partitionColumns.map((column) => column.toLowerCase()));
     const orderedColumns = [
       ...sourceColumns.filter((column) => !partitionSet.has(column.name.toLowerCase())),
-      ...partitionColumns.map((column) => byName.get(column.toLowerCase())!)
+      ...partitionColumns.map((column) => byName.get(column.toLowerCase())!),
     ];
     return `SELECT ${orderedColumns.map((column) => `dbt_athena_source.${this.quote(column.name)}`).join(", ")} FROM (${cleanSql(sql)}) AS dbt_athena_source`;
   }
 
   private async athenaPartitionTuples(sql: string, partitionColumns: string[], sqlHeader?: string): Promise<Array<Array<string | null>>> {
     const projection = partitionColumns.map((column) => `CAST(dbt_athena_partitions.${this.quote(column)} AS VARCHAR)`).join(", ");
-    const result = await this.execute(withSqlHeader(sqlHeader, `SELECT DISTINCT ${projection} FROM (${cleanSql(sql)}) AS dbt_athena_partitions`), { fetch: true });
+    const result = await this.execute(withSqlHeader(sqlHeader, `SELECT DISTINCT ${projection} FROM (${cleanSql(sql)}) AS dbt_athena_partitions`), {
+      fetch: true,
+    });
     const unique = new Map<string, Array<string | null>>();
     for (const row of result.rows) {
-      const values = partitionColumns.map((_, index) => row[index] === null || row[index] === undefined ? null : String(row[index]));
+      const values = partitionColumns.map((_, index) => (row[index] === null || row[index] === undefined ? null : String(row[index])));
       unique.set(JSON.stringify(values), values);
     }
     return [...unique.values()];
@@ -2238,19 +2419,28 @@ export class AdbcAdapter implements DbtAdapter {
     alias: string | undefined,
     partitionColumns: string[],
     tuples: Array<Array<string | null>>,
-    columns: DbtAdapterColumn[]
+    columns: DbtAdapterColumn[],
   ): string {
     const columnTypes = new Map(columns.map((column) => [column.name.toLowerCase(), column.type]));
-    return tuples.map((values) => `(${partitionColumns.map((name, index) => {
-      const field = `${alias ? `${alias}.` : ""}${this.quote(name)}`;
-      const value = values[index];
-      if (value === null) return `${field} IS NULL`;
-      if (value === undefined) throw new DbtError(`Athena partition tuple is missing a value for ${JSON.stringify(name)}`, { code: "INVALID_MODEL_CONFIG" });
-      const type = columnTypes.get(name.toLowerCase());
-      if (!type) throw new DbtError(`Athena partition column ${JSON.stringify(name)} is missing from the model query`, { code: "INVALID_MODEL_CONFIG" });
-      const literal = stringLiteral(value);
-      return /^(?:varchar|string|char)(?:\b|\s|\()/i.test(type) ? `${field} = ${literal}` : `${field} = CAST(${literal} AS ${type})`;
-    }).join(" AND ")})`).join(" OR ");
+    return tuples
+      .map(
+        (values) =>
+          `(${partitionColumns
+            .map((name, index) => {
+              const field = `${alias ? `${alias}.` : ""}${this.quote(name)}`;
+              const value = values[index];
+              if (value === null) return `${field} IS NULL`;
+              if (value === undefined)
+                throw new DbtError(`Athena partition tuple is missing a value for ${JSON.stringify(name)}`, { code: "INVALID_MODEL_CONFIG" });
+              const type = columnTypes.get(name.toLowerCase());
+              if (!type)
+                throw new DbtError(`Athena partition column ${JSON.stringify(name)} is missing from the model query`, { code: "INVALID_MODEL_CONFIG" });
+              const literal = stringLiteral(value);
+              return /^(?:varchar|string|char)(?:\b|\s|\()/i.test(type) ? `${field} = ${literal}` : `${field} = CAST(${literal} AS ${type})`;
+            })
+            .join(" AND ")})`,
+      )
+      .join(" OR ");
   }
 
   private athenaPartitionBatchLimit(config?: ModelConfig): number {
@@ -2281,12 +2471,15 @@ export class AdbcAdapter implements DbtAdapter {
     if (partitionColumns.length === 0) {
       const insertColumns = columns.map((column) => this.quote(column.name)).join(", ");
       const selectColumns = columns.map((column) => `dbt_athena_source.${this.quote(column.name)}`).join(", ");
-      await this.execute(withSqlHeader(sqlHeader, `INSERT INTO ${relationName} (${insertColumns})\nSELECT ${selectColumns} FROM (${cleanSql(sql)}) AS dbt_athena_source`));
+      await this.execute(
+        withSqlHeader(sqlHeader, `INSERT INTO ${relationName} (${insertColumns})\nSELECT ${selectColumns} FROM (${cleanSql(sql)}) AS dbt_athena_source`),
+      );
       return;
     }
     const columnNames = new Set(columns.map((column) => column.name.toLowerCase()));
     const missing = partitionColumns.filter((column) => !columnNames.has(column.toLowerCase()));
-    if (missing.length > 0) throw new DbtError(`Athena partitioned_by columns are missing from the incremental query: ${missing.join(", ")}`, { code: "INVALID_MODEL_CONFIG" });
+    if (missing.length > 0)
+      throw new DbtError(`Athena partitioned_by columns are missing from the incremental query: ${missing.join(", ")}`, { code: "INVALID_MODEL_CONFIG" });
     const tuples = await this.athenaPartitionTuples(sql, partitionColumns, sqlHeader);
     if (tuples.length === 0) return;
     if (shouldOverwrite && !this.athenaUsesGlueCatalog()) {
@@ -2296,7 +2489,7 @@ export class AdbcAdapter implements DbtAdapter {
     const partitionSet = new Set(partitionColumns.map((column) => column.toLowerCase()));
     const orderedColumns = [
       ...columns.filter((column) => !partitionSet.has(column.name.toLowerCase())),
-      ...partitionColumns.map((name) => columns.find((column) => column.name.toLowerCase() === name.toLowerCase())!)
+      ...partitionColumns.map((name) => columns.find((column) => column.name.toLowerCase() === name.toLowerCase())!),
     ];
     const insertColumns = orderedColumns.map((column) => this.quote(column.name)).join(", ");
     const selectColumns = orderedColumns.map((column) => `dbt_athena_source.${this.quote(column.name)}`).join(", ");
@@ -2305,17 +2498,28 @@ export class AdbcAdapter implements DbtAdapter {
       if (shouldOverwrite) {
         const glueRelation = this.athenaGlueRelation(relation);
         for (const values of batch) {
-          await this.athenaAws().deletePartition(glueRelation, values.map((value) => value ?? "__HIVE_DEFAULT_PARTITION__"));
+          await this.athenaAws().deletePartition(
+            glueRelation,
+            values.map((value) => value ?? "__HIVE_DEFAULT_PARTITION__"),
+          );
         }
       }
       const sourcePredicate = this.athenaPartitionPredicate("dbt_athena_source", partitionColumns, batch, columns);
-      await this.execute(withSqlHeader(sqlHeader, `INSERT INTO ${relationName} (${insertColumns})\nSELECT ${selectColumns} FROM (${cleanSql(sql)}) AS dbt_athena_source WHERE ${sourcePredicate}`));
+      await this.execute(
+        withSqlHeader(
+          sqlHeader,
+          `INSERT INTO ${relationName} (${insertColumns})\nSELECT ${selectColumns} FROM (${cleanSql(sql)}) AS dbt_athena_source WHERE ${sourcePredicate}`,
+        ),
+      );
     }
   }
 
   private async athenaRelationTableType(relation: RelationParts): Promise<"hive" | "iceberg" | undefined> {
     const result = await this.execute(`SHOW CREATE TABLE ${this.renderRelation(relation)}`, { fetch: true });
-    const ddl = result.rows.flat().map((value) => String(value ?? "")).join("\n");
+    const ddl = result.rows
+      .flat()
+      .map((value) => String(value ?? ""))
+      .join("\n");
     if (/\btable_type\s*=\s*['"]iceberg['"]/i.test(ddl)) return "iceberg";
     if (/\bCREATE\s+EXTERNAL\s+TABLE\b/i.test(ddl)) return "hive";
     return undefined;
@@ -2334,22 +2538,28 @@ export class AdbcAdapter implements DbtAdapter {
     const targetName = this.renderRelation(relation);
     const targetColumns = await this.getColumnsInRelation(relation);
     const stagedColumnNames = new Set(insertColumns.map((column) => column.toLowerCase()));
-    const retainedProjection = targetColumns.map((column) => column.name.toLowerCase() === isDeleted?.toLowerCase()
-      ? `COALESCE(dbt_snapshot_target.${this.quote(column.name)}, FALSE) AS ${this.quote(column.name)}`
-      : `dbt_snapshot_target.${this.quote(column.name)}`);
-    const stagedProjection = targetColumns.map((column) => stagedColumnNames.has(column.name.toLowerCase())
-      ? `dbt_snapshot_changes.${this.quote(column.name)}`
-      : `CAST(NULL AS ${column.type}) AS ${this.quote(column.name)}`);
-    const replacementQuery = `WITH dbt_snapshot_changes AS (${stageQuery})\n`
-      + `SELECT ${retainedProjection.join(", ")} FROM ${targetName} AS dbt_snapshot_target\n`
-      + `WHERE NOT EXISTS (SELECT 1 FROM dbt_snapshot_changes AS dbt_snapshot_updated WHERE dbt_snapshot_updated.${this.quote(scdId)} = dbt_snapshot_target.${this.quote(scdId)} AND dbt_snapshot_updated.${this.quote(changeType)} = 'update')\n`
-      + `UNION ALL\nSELECT ${stagedProjection.join(", ")} FROM dbt_snapshot_changes WHERE ${this.quote(changeType)} IN ('update', 'insert')`;
+    const retainedProjection = targetColumns.map((column) =>
+      column.name.toLowerCase() === isDeleted?.toLowerCase()
+        ? `COALESCE(dbt_snapshot_target.${this.quote(column.name)}, FALSE) AS ${this.quote(column.name)}`
+        : `dbt_snapshot_target.${this.quote(column.name)}`,
+    );
+    const stagedProjection = targetColumns.map((column) =>
+      stagedColumnNames.has(column.name.toLowerCase())
+        ? `dbt_snapshot_changes.${this.quote(column.name)}`
+        : `CAST(NULL AS ${column.type}) AS ${this.quote(column.name)}`,
+    );
+    const replacementQuery =
+      `WITH dbt_snapshot_changes AS (${stageQuery})\n` +
+      `SELECT ${retainedProjection.join(", ")} FROM ${targetName} AS dbt_snapshot_target\n` +
+      `WHERE NOT EXISTS (SELECT 1 FROM dbt_snapshot_changes AS dbt_snapshot_updated WHERE dbt_snapshot_updated.${this.quote(scdId)} = dbt_snapshot_target.${this.quote(scdId)} AND dbt_snapshot_updated.${this.quote(changeType)} = 'update')\n` +
+      `UNION ALL\nSELECT ${stagedProjection.join(", ")} FROM dbt_snapshot_changes WHERE ${this.quote(changeType)} IN ('update', 'insert')`;
     const suffix = randomUUID().replaceAll("-", "");
     const staged: RelationParts = { ...relation, identifier: `__dbt_snapshot_${suffix}` };
     const backup: RelationParts = { ...relation, identifier: `__dbt_snapshot_backup_${suffix}` };
-    const oldLocation = this.type === "athena" && !this.athenaNativeDrop(modelConfig) && this.athenaUsesGlueCatalog()
-      ? await this.athenaAws().getTableLocation(this.athenaGlueRelation(relation))
-      : undefined;
+    const oldLocation =
+      this.type === "athena" && !this.athenaNativeDrop(modelConfig) && this.athenaUsesGlueCatalog()
+        ? await this.athenaAws().getTableLocation(this.athenaGlueRelation(relation))
+        : undefined;
     let targetMovedToBackup = false;
     try {
       await this.execute(`CREATE TABLE ${this.renderRelation(staged)}${await this.athenaCtasOptions(staged, { table_type: "hive" })} AS\n${replacementQuery}`);
@@ -2404,9 +2614,9 @@ export class AdbcAdapter implements DbtAdapter {
       const response = await fetch(url, {
         headers: {
           authorization: `Bearer ${token}`,
-          ...(quotaProject ? { "x-goog-user-project": quotaProject } : {})
+          ...(quotaProject ? { "x-goog-user-project": quotaProject } : {}),
         },
-        signal: AbortSignal.timeout(10000)
+        signal: AbortSignal.timeout(10000),
       });
       const responseText = await response.text();
       let result: Record<string, unknown> = {};
@@ -2418,7 +2628,9 @@ export class AdbcAdapter implements DbtAdapter {
       }
       if (response.status === 404) return null;
       if (!response.ok) {
-        throw new DbtError(`Could not resolve BigQuery dataset location for ${project}.${dataset}: HTTP ${response.status}: ${responseText.slice(0, 1000)}`, { code: "BIGQUERY_DATASET_LOCATION_FAILED" });
+        throw new DbtError(`Could not resolve BigQuery dataset location for ${project}.${dataset}: HTTP ${response.status}: ${responseText.slice(0, 1000)}`, {
+          code: "BIGQUERY_DATASET_LOCATION_FAILED",
+        });
       }
       const location = stringValue(result.location);
       return location && /^[A-Za-z0-9-]+$/.test(location) ? location : null;
@@ -2451,7 +2663,7 @@ export class AdbcAdapter implements DbtAdapter {
     try {
       connection = await database.connect();
       this.installQueryCommentRuntime(connection);
-      return arrowTableResult(await connection.query(sql));
+      return arrowTableResult(await connection.query(sql), this.type);
     } finally {
       try {
         if (connection) await connection.close();
@@ -2572,14 +2784,16 @@ export class AdbcAdapter implements DbtAdapter {
       const tableSchema = String(row[0] ?? schemaName);
       const identifier = String(row[1] ?? "");
       if (!tableSchema || !identifier) return [];
-      return [{
-        database: schema.database ?? null,
-        schema: tableSchema,
-        identifier,
-        type: metadataType(row[2], this.type === "snowflake" ? row[3] : undefined, interactiveTableNames.has(identifier) ? "Y" : undefined) ?? "table",
-        ...(this.type === "snowflake" && row[4] !== undefined ? { isIceberg: enabled(row[4]) } : {}),
-        ...(this.type === "snowflake" && row[5] !== undefined ? { isTransient: enabled(row[5]) } : {})
-      }];
+      return [
+        {
+          database: schema.database ?? null,
+          schema: tableSchema,
+          identifier,
+          type: metadataType(row[2], this.type === "snowflake" ? row[3] : undefined, interactiveTableNames.has(identifier) ? "Y" : undefined) ?? "table",
+          ...(this.type === "snowflake" && row[4] !== undefined ? { isIceberg: enabled(row[4]) } : {}),
+          ...(this.type === "snowflake" && row[5] !== undefined ? { isTransient: enabled(row[5]) } : {}),
+        },
+      ];
     });
   }
 
@@ -2589,11 +2803,9 @@ export class AdbcAdapter implements DbtAdapter {
       const schemaName = relation.schema ?? this.defaultSchema() ?? "";
       const result = await this.execute(
         `SELECT column_name, column_type FROM sys.exa_all_columns WHERE ${this.relationMetadataNamePredicate("column_schema", schemaName, "schema")} AND ${this.relationMetadataNamePredicate("column_table", relation.identifier, "identifier")} ORDER BY column_ordinal_position`,
-        { fetch: true }
+        { fetch: true },
       );
-      return result.rows.flatMap((row) => typeof row[0] === "string" && typeof row[1] === "string"
-        ? [{ name: row[0], type: row[1] }]
-        : []);
+      return result.rows.flatMap((row) => (typeof row[0] === "string" && typeof row[1] === "string" ? [{ name: row[0], type: row[1] }] : []));
     }
     try {
       const catalog = relation.database ?? this.defaultDatabase();
@@ -2601,9 +2813,9 @@ export class AdbcAdapter implements DbtAdapter {
       const schema = await connection.getTableSchema({
         ...(catalog ? { catalog } : {}),
         ...(dbSchema ? { dbSchema } : {}),
-        tableName: relation.identifier
+        tableName: relation.identifier,
       });
-      if (schema.fields.length > 0) return schema.fields.map((field) => ({ name: field.name, type: arrowSqlType(field.type.toString(), this.type) }));
+      if (schema.fields.length > 0) return schema.fields.map((field) => ({ name: field.name, type: arrowFieldSqlType(field.type, this.type) }));
     } catch {
       return this.queryRelationColumns(relation);
     }
@@ -2615,9 +2827,7 @@ export class AdbcAdapter implements DbtAdapter {
     if (!query) throw new DbtError("Cannot inspect an empty model query", { code: "EMPTY_MODEL" });
     const alias = this.type === "exasol" ? "dbt_columns" : "__dbt_columns";
     const aliasClause = this.type === "exasol" ? alias : `AS ${alias}`;
-    const querySql = this.type === "exasol"
-      ? `SELECT * FROM (${query}) ${aliasClause} WHERE FALSE LIMIT 0`
-      : `SELECT * FROM (${query}) ${aliasClause} LIMIT 0`;
+    const querySql = this.type === "exasol" ? `SELECT * FROM (${query}) ${aliasClause} WHERE FALSE LIMIT 0` : `SELECT * FROM (${query}) ${aliasClause} LIMIT 0`;
     const connection = this.requireConnection();
     const executableSql = await this.prepareSqlHeader(withSqlHeader(sqlHeader, querySql));
     if (this.type === "bigquery" && this.shouldSubmitBigQueryJobs()) {
@@ -2625,7 +2835,7 @@ export class AdbcAdapter implements DbtAdapter {
       return result.columns.map((name, index) => ({ name, type: result.columnTypes?.[index] ?? "STRING" }));
     }
     const table = await connection.query(executableSql);
-    return table.schema.fields.map((field) => ({ name: field.name, type: arrowSqlType(field.type.toString(), this.type) }));
+    return table.schema.fields.map((field) => ({ name: field.name, type: arrowFieldSqlType(field.type, this.type) }));
   }
 
   getModelContractQuery(materialized: string, sql: string): string {
@@ -2649,7 +2859,11 @@ export class AdbcAdapter implements DbtAdapter {
         this.clickhouseDatabaseEngineCache.set(schema, "Atomic");
       }
     } else {
-      await this.execute(`CREATE SCHEMA IF NOT EXISTS ${relation}`);
+      try {
+        await this.execute(`CREATE SCHEMA IF NOT EXISTS ${relation}`);
+      } catch (error) {
+        if (this.type !== "bigquery" || !isIgnorableBigQuerySchemaCreationPermissionError(error)) throw error;
+      }
     }
     if (this.type === "athena") {
       const tags = this.profile?.target.lf_tags_database ?? this.profile?.target.lfTagsDatabase;
@@ -2680,20 +2894,24 @@ export class AdbcAdapter implements DbtAdapter {
   async dropRelation(relation: RelationParts, config?: ModelConfig | Record<string, unknown>): Promise<void> {
     const metadata = await this.getRelationMetadata(relation);
     if (!metadata) return;
-    const athenaLocation = this.type === "athena" && metadata.type === "table" && !this.athenaNativeDrop(config) && this.athenaUsesGlueCatalog()
-      ? await this.athenaAws().getTableLocation(this.athenaGlueRelation(relation))
-      : undefined;
-    const kinds = metadata.type === "dictionary" ? ["DICTIONARY"]
-      : metadata.type === "metric_view" || metadata.type === "view" ? ["VIEW", "TABLE"]
-      : metadata.type === "materialized_view" ? ["MATERIALIZED VIEW", "VIEW", "TABLE"]
-        : metadata.type === "dynamic_table" ? ["DYNAMIC TABLE"]
-          : ["TABLE", "VIEW", "MATERIALIZED VIEW"];
+    const athenaLocation =
+      this.type === "athena" && metadata.type === "table" && !this.athenaNativeDrop(config) && this.athenaUsesGlueCatalog()
+        ? await this.athenaAws().getTableLocation(this.athenaGlueRelation(relation))
+        : undefined;
+    const kinds =
+      metadata.type === "dictionary"
+        ? ["DICTIONARY"]
+        : metadata.type === "metric_view" || metadata.type === "view"
+          ? ["VIEW", "TABLE"]
+          : metadata.type === "materialized_view"
+            ? ["MATERIALIZED VIEW", "VIEW", "TABLE"]
+            : metadata.type === "dynamic_table"
+              ? ["DYNAMIC TABLE"]
+              : ["TABLE", "VIEW", "MATERIALIZED VIEW"];
     let lastError: unknown;
     for (const kind of kinds) {
       try {
-        const clusterClause = this.type === "clickhouse"
-          ? await this.clickhouseOnClusterClause(relation, config)
-          : "";
+        const clusterClause = this.type === "clickhouse" ? await this.clickhouseOnClusterClause(relation, config) : "";
         await this.execute(`DROP ${kind} IF EXISTS ${this.renderRelation(relation)}${clusterClause}`);
       } catch (error) {
         lastError = error;
@@ -2711,7 +2929,12 @@ export class AdbcAdapter implements DbtAdapter {
     let describeError: unknown;
     try {
       const result = await this.execute(`DESCRIBE TABLE EXTENDED ${relationName}`, { fetch: true });
-      viewText = result.rows.find((row) => String(row[0] ?? "").trim().toLowerCase() === "view text")?.[1];
+      viewText = result.rows.find(
+        (row) =>
+          String(row[0] ?? "")
+            .trim()
+            .toLowerCase() === "view text",
+      )?.[1];
     } catch (error) {
       describeError = error;
     }
@@ -2722,7 +2945,7 @@ export class AdbcAdapter implements DbtAdapter {
       } catch (showError) {
         throw new DbtError(`Could not read the existing Databricks metric view definition for ${relation.identifier}`, {
           code: "METRIC_VIEW_METADATA_UNAVAILABLE",
-          cause: describeError === undefined ? showError : new AggregateError([describeError, showError])
+          cause: describeError === undefined ? showError : new AggregateError([describeError, showError]),
         });
       }
     }
@@ -2732,9 +2955,7 @@ export class AdbcAdapter implements DbtAdapter {
     const definition = viewText.trim();
     const opening = definition.indexOf("$$");
     const closing = definition.lastIndexOf("$$");
-    return opening >= 0 && closing > opening
-      ? definition.slice(opening + 2, closing).trim()
-      : definition;
+    return opening >= 0 && closing > opening ? definition.slice(opening + 2, closing).trim() : definition;
   }
 
   private async databricksRelationTags(relation: RelationParts): Promise<Map<string, string>> {
@@ -2743,34 +2964,38 @@ export class AdbcAdapter implements DbtAdapter {
     if (!catalog || !schema) throw new DbtError("Databricks tags require a catalog and schema", { code: "INVALID_MODEL_CONFIG" });
     const result = await this.execute(
       `SELECT tag_name, tag_value FROM system.information_schema.table_tags WHERE LOWER(catalog_name) = LOWER(${stringLiteral(catalog)}) AND LOWER(schema_name) = LOWER(${stringLiteral(schema)}) AND LOWER(table_name) = LOWER(${stringLiteral(relation.identifier)})`,
-      { fetch: true }
+      { fetch: true },
     );
-    return new Map(result.rows.flatMap((row) => typeof row[0] === "string"
-      ? [[row[0], row[1] === null || row[1] === undefined ? "" : String(row[1])] as const]
-      : []));
+    return new Map(
+      result.rows.flatMap((row) => (typeof row[0] === "string" ? [[row[0], row[1] === null || row[1] === undefined ? "" : String(row[1])] as const] : [])),
+    );
   }
 
   private async databricksRelationProperties(relation: RelationParts): Promise<Map<string, string>> {
     const result = await this.execute(`SHOW TBLPROPERTIES ${this.renderRelation(relation)}`, { fetch: true });
-    return new Map(result.rows.flatMap((row) => typeof row[0] === "string"
-      ? [[row[0], row[1] === null || row[1] === undefined ? "" : String(row[1])] as const]
-      : []));
+    return new Map(
+      result.rows.flatMap((row) => (typeof row[0] === "string" ? [[row[0], row[1] === null || row[1] === undefined ? "" : String(row[1])] as const] : [])),
+    );
   }
 
-  private async databricksLakeflowRelationState(
-    relation: RelationParts,
-    config: DatabricksLakeflowRelationConfig
-  ): Promise<DatabricksLakeflowRelationState> {
+  private async databricksLakeflowRelationState(relation: RelationParts, config: DatabricksLakeflowRelationConfig): Promise<DatabricksLakeflowRelationState> {
     const relationName = this.renderRelation(relation);
     const describe = await this.execute("DESCRIBE TABLE EXTENDED " + relationName, { fetch: true });
-    let queryValue = describe.rows.find((row) => String(row[0] ?? "").trim().toLowerCase() === "view text")?.[1];
+    let queryValue = describe.rows.find(
+      (row) =>
+        String(row[0] ?? "")
+          .trim()
+          .toLowerCase() === "view text",
+    )?.[1];
     if (typeof queryValue !== "string" || queryValue.trim().length === 0) {
       const create = await this.execute("SHOW CREATE TABLE " + relationName, { fetch: true });
       const createSql = create.rows[0]?.[0];
       queryValue = typeof createSql === "string" ? databricksStreamingQueryFromCreateSql(createSql) : undefined;
     }
     if (typeof queryValue !== "string" || queryValue.trim().length === 0) {
-      throw new DbtError("Could not read the existing Databricks streaming table definition for " + relation.identifier, { code: "STREAMING_TABLE_METADATA_UNAVAILABLE" });
+      throw new DbtError("Could not read the existing Databricks streaming table definition for " + relation.identifier, {
+        code: "STREAMING_TABLE_METADATA_UNAVAILABLE",
+      });
     }
 
     const properties = await this.databricksRelationProperties(relation);
@@ -2790,9 +3015,13 @@ export class AdbcAdapter implements DbtAdapter {
       }
       if (readingPartitions && label.length > 0) partitionBy.push(label);
     }
-    const property = (name: string): string | undefined => [...properties.entries()]
-      .find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
-    const scheduleValue = describe.rows.find((row) => String(row[0] ?? "").trim().toLowerCase() === "refresh schedule")?.[1];
+    const property = (name: string): string | undefined => [...properties.entries()].find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
+    const scheduleValue = describe.rows.find(
+      (row) =>
+        String(row[0] ?? "")
+          .trim()
+          .toLowerCase() === "refresh schedule",
+    )?.[1];
     return {
       query: queryValue.trim(),
       partitionBy,
@@ -2800,7 +3029,7 @@ export class AdbcAdapter implements DbtAdapter {
       autoLiquidCluster: enabled(property("clusterByAuto")),
       tblproperties: properties,
       tags,
-      schedule: parseDatabricksRefreshSchedule(scheduleValue) ?? { mode: "manual" }
+      schedule: parseDatabricksRefreshSchedule(scheduleValue) ?? { mode: "manual" },
     };
   }
 
@@ -2809,41 +3038,44 @@ export class AdbcAdapter implements DbtAdapter {
     sql: string,
     config: DatabricksLakeflowRelationConfig,
     contract: DbtModelContract | undefined,
-    refresh: boolean
+    refresh: boolean,
   ): string {
     const clauses: string[] = [];
     if (config.partitionBy.length > 0) clauses.push("PARTITIONED BY (" + config.partitionBy.join(", ") + ")");
     if (config.liquidClusteredBy.length > 0) clauses.push("CLUSTER BY (" + config.liquidClusteredBy.join(", ") + ")");
     else if (config.autoLiquidCluster) clauses.push("CLUSTER BY AUTO");
     if (Object.keys(config.tblproperties).length > 0) {
-      clauses.push("TBLPROPERTIES (" + Object.entries(config.tblproperties)
-        .map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(value)).join(", ") + ")");
+      clauses.push(
+        "TBLPROPERTIES (" +
+          Object.entries(config.tblproperties)
+            .map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(value))
+            .join(", ") +
+          ")",
+      );
     }
     const schedule = databricksRefreshScheduleSql(config.schedule);
     if (schedule) clauses.push(schedule);
     const contractSql = contract
       ? renderContractTableSchema(this, {
-        aliasTypes: contract.aliasTypes,
-        columns: contract.columns.map(({ name, dataType }) => ({ name, dataType }))
-      })
+          aliasTypes: contract.aliasTypes,
+          columns: contract.columns.map(({ name, dataType }) => ({ name, dataType })),
+        })
       : "";
     const columnClause = contractSql ? " (\n" + contractSql + "\n)" : "";
     const createPrefix = refresh ? "CREATE OR REFRESH STREAMING TABLE " : "CREATE STREAMING TABLE ";
-    return createPrefix + this.renderRelation(relation) + columnClause
-      + (clauses.length > 0 ? "\n  " + clauses.join("\n  ") : "")
-      + "\nAS\n" + sql;
+    return createPrefix + this.renderRelation(relation) + columnClause + (clauses.length > 0 ? "\n  " + clauses.join("\n  ") : "") + "\nAS\n" + sql;
   }
 
   private async applyDatabricksStreamingTableTags(
     relation: RelationParts,
     config: DatabricksLakeflowRelationConfig,
-    existingTags?: Map<string, string>
+    existingTags?: Map<string, string>,
   ): Promise<void> {
-    const tags = existingTags
-      ? Object.fromEntries(Object.entries(config.tags).filter(([key, value]) => existingTags.get(key) !== value))
-      : config.tags;
+    const tags = existingTags ? Object.fromEntries(Object.entries(config.tags).filter(([key, value]) => existingTags.get(key) !== value)) : config.tags;
     if (Object.keys(tags).length === 0) return;
-    const values = Object.entries(tags).map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(value)).join(", ");
+    const values = Object.entries(tags)
+      .map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(value))
+      .join(", ");
     await this.execute("ALTER TABLE " + this.renderRelation(relation) + " SET TAGS (" + values + ")");
   }
 
@@ -2852,13 +3084,17 @@ export class AdbcAdapter implements DbtAdapter {
     sql: string,
     config: DatabricksLakeflowRelationConfig,
     contract: DbtModelContract | undefined,
-    existingType: string
+    existingType: string,
   ): Promise<void> {
     const backup: RelationParts = { ...relation, identifier: "__dbt_streaming_table_backup_" + randomUUID().replaceAll("-", "") };
-    const relationKind = existingType === "view" || existingType === "metric_view" ? "VIEW"
-      : existingType === "materialized_view" ? "MATERIALIZED VIEW"
-      : existingType === "dynamic_table" ? "DYNAMIC TABLE"
-      : "TABLE";
+    const relationKind =
+      existingType === "view" || existingType === "metric_view"
+        ? "VIEW"
+        : existingType === "materialized_view"
+          ? "MATERIALIZED VIEW"
+          : existingType === "dynamic_table"
+            ? "DYNAMIC TABLE"
+            : "TABLE";
     await this.execute("ALTER " + relationKind + " " + this.renderRelation(relation) + " RENAME TO " + this.quoteRelationPart(backup.identifier, "identifier"));
     try {
       await this.execute(this.databricksStreamingTableDdl(relation, sql, config, contract, false));
@@ -2866,11 +3102,13 @@ export class AdbcAdapter implements DbtAdapter {
     } catch (error) {
       await this.dropRelation(relation).catch(() => undefined);
       try {
-        await this.execute("ALTER " + relationKind + " " + this.renderRelation(backup) + " RENAME TO " + this.quoteRelationPart(relation.identifier, "identifier"));
+        await this.execute(
+          "ALTER " + relationKind + " " + this.renderRelation(backup) + " RENAME TO " + this.quoteRelationPart(relation.identifier, "identifier"),
+        );
       } catch (restoreError) {
         throw new DbtError("Could not restore " + existingType + " relation " + relation.identifier + " after streaming table creation failed", {
           code: "STREAMING_TABLE_REPLACEMENT_FAILED",
-          cause: new AggregateError([error, restoreError])
+          cause: new AggregateError([error, restoreError]),
         });
       }
       throw error;
@@ -2882,40 +3120,50 @@ export class AdbcAdapter implements DbtAdapter {
     relation: RelationParts,
     sql: string,
     config: DatabricksLakeflowRelationConfig,
-    contract: DbtModelContract | undefined
+    contract: DbtModelContract | undefined,
   ): string {
     const clauses: string[] = [];
     if (config.partitionBy.length > 0) clauses.push("PARTITIONED BY (" + config.partitionBy.join(", ") + ")");
     if (config.liquidClusteredBy.length > 0) clauses.push("CLUSTER BY (" + config.liquidClusteredBy.join(", ") + ")");
     else if (config.autoLiquidCluster) clauses.push("CLUSTER BY AUTO");
     if (Object.keys(config.tblproperties).length > 0) {
-      clauses.push("TBLPROPERTIES (" + Object.entries(config.tblproperties)
-        .map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(value)).join(", ") + ")");
+      clauses.push(
+        "TBLPROPERTIES (" +
+          Object.entries(config.tblproperties)
+            .map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(value))
+            .join(", ") +
+          ")",
+      );
     }
     const schedule = databricksRefreshScheduleSql(config.schedule);
     if (schedule) clauses.push(schedule);
     const contractSql = contract
       ? renderContractTableSchema(this, {
-        aliasTypes: contract.aliasTypes,
-        columns: contract.columns.map(({ name, dataType }) => ({ name, dataType }))
-      })
+          aliasTypes: contract.aliasTypes,
+          columns: contract.columns.map(({ name, dataType }) => ({ name, dataType })),
+        })
       : "";
     const columnClause = contractSql ? " (\n" + contractSql + "\n)" : "";
-    return "CREATE OR REPLACE MATERIALIZED VIEW " + this.renderRelation(relation) + columnClause
-      + (clauses.length > 0 ? "\n  " + clauses.join("\n  ") : "")
-      + "\nAS\n" + sql;
+    return (
+      "CREATE OR REPLACE MATERIALIZED VIEW " +
+      this.renderRelation(relation) +
+      columnClause +
+      (clauses.length > 0 ? "\n  " + clauses.join("\n  ") : "") +
+      "\nAS\n" +
+      sql
+    );
   }
 
   private async applyDatabricksMaterializedViewTags(
     relation: RelationParts,
     config: DatabricksLakeflowRelationConfig,
-    existingTags?: Map<string, string>
+    existingTags?: Map<string, string>,
   ): Promise<void> {
-    const tags = existingTags
-      ? Object.fromEntries(Object.entries(config.tags).filter(([key, value]) => existingTags.get(key) !== value))
-      : config.tags;
+    const tags = existingTags ? Object.fromEntries(Object.entries(config.tags).filter(([key, value]) => existingTags.get(key) !== value)) : config.tags;
     if (Object.keys(tags).length === 0) return;
-    const values = Object.entries(tags).map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(value)).join(", ");
+    const values = Object.entries(tags)
+      .map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(value))
+      .join(", ");
     await this.execute("ALTER MATERIALIZED VIEW " + this.renderRelation(relation) + " SET TAGS (" + values + ")");
   }
 
@@ -2925,7 +3173,7 @@ export class AdbcAdapter implements DbtAdapter {
     config: DatabricksLakeflowRelationConfig,
     contract: DbtModelContract | undefined,
     existingType: string,
-    dropBeforeCreate = false
+    dropBeforeCreate = false,
   ): Promise<void> {
     if (existingType === "materialized_view" && !dropBeforeCreate) {
       await this.execute(this.databricksMaterializedViewDdl(relation, sql, config, contract));
@@ -2947,11 +3195,13 @@ export class AdbcAdapter implements DbtAdapter {
     } catch (error) {
       await this.dropRelation(relation).catch(() => undefined);
       try {
-        await this.execute("ALTER " + relationKind + " " + this.renderRelation(backup) + " RENAME TO " + this.quoteRelationPart(relation.identifier, "identifier"));
+        await this.execute(
+          "ALTER " + relationKind + " " + this.renderRelation(backup) + " RENAME TO " + this.quoteRelationPart(relation.identifier, "identifier"),
+        );
       } catch (restoreError) {
         throw new DbtError("Could not restore " + existingType + " relation " + relation.identifier + " after materialized view creation failed", {
           code: "MATERIALIZED_VIEW_REPLACEMENT_FAILED",
-          cause: new AggregateError([error, restoreError])
+          cause: new AggregateError([error, restoreError]),
         });
       }
       throw error;
@@ -2962,7 +3212,7 @@ export class AdbcAdapter implements DbtAdapter {
   private validateDatabricksMaterializedViewRebuild(
     config: DatabricksLakeflowRelationConfig,
     state: DatabricksLakeflowRelationState,
-    partitionsChanged: boolean
+    partitionsChanged: boolean,
   ): void {
     const compatibilityKey = "delta.universalformat.compatibility.location";
     const desiredEntry = Object.entries(config.tblproperties).find(([key]) => key.toLowerCase() === compatibilityKey);
@@ -2971,13 +3221,14 @@ export class AdbcAdapter implements DbtAdapter {
     if (desiredLocation.trim().length === 0) {
       throw new DbtError("Databricks materialized view compatibility location must be a non-empty value", { code: "INVALID_MODEL_CONFIG" });
     }
-    const existingLocation = [...state.tblproperties.entries()]
-      .find(([key]) => key.toLowerCase() === compatibilityKey)?.[1];
+    const existingLocation = [...state.tblproperties.entries()].find(([key]) => key.toLowerCase() === compatibilityKey)?.[1];
     if (existingLocation !== undefined && existingLocation !== desiredLocation) {
       throw new DbtError("Databricks materialized view compatibility location cannot change in place", { code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED" });
     }
     if (partitionsChanged) {
-      throw new DbtError("Databricks materialized views with a compatibility location must keep the configured partition_by during a rebuild", { code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED" });
+      throw new DbtError("Databricks materialized views with a compatibility location must keep the configured partition_by during a rebuild", {
+        code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED",
+      });
     }
   }
 
@@ -2986,7 +3237,7 @@ export class AdbcAdapter implements DbtAdapter {
     sql: string,
     modelConfig: ModelConfig,
     fullRefresh: boolean,
-    contract: DbtModelContract | undefined
+    contract: DbtModelContract | undefined,
   ): Promise<void> {
     const config = databricksLakeflowRelationConfig(modelConfig);
     const existing = await this.getRelationMetadata(relation);
@@ -3012,13 +3263,13 @@ export class AdbcAdapter implements DbtAdapter {
 
     const existingColumns = await this.getColumnsInRelation(relation);
     const queryColumns = await this.getColumnsInQuery(sql);
-    const normalizedColumns = (columns: Array<{ name: string; type: string }>): string => JSON.stringify(
-      columns.map((column) => [column.name.toLowerCase(), normalizeDatabricksSql(column.type)])
-    );
+    const normalizedColumns = (columns: Array<{ name: string; type: string }>): string =>
+      JSON.stringify(columns.map((column) => [column.name.toLowerCase(), normalizeDatabricksSql(column.type)]));
     const schemaDrifted = normalizedColumns(existingColumns) !== normalizedColumns(queryColumns);
     const changes: string[] = [];
-    const clusteringChanged = JSON.stringify(normalizedNames(config.liquidClusteredBy)) !== JSON.stringify(normalizedNames(state.liquidClusteredBy))
-      || config.autoLiquidCluster !== state.autoLiquidCluster;
+    const clusteringChanged =
+      JSON.stringify(normalizedNames(config.liquidClusteredBy)) !== JSON.stringify(normalizedNames(state.liquidClusteredBy)) ||
+      config.autoLiquidCluster !== state.autoLiquidCluster;
     const queryChanged = normalizeDatabricksSql(sql) !== normalizeDatabricksSql(state.query);
     const propertiesChanged = Object.entries(config.tblproperties).some(([key, value]) => state.tblproperties.get(key) !== value);
     const tagsChanged = Object.entries(config.tags).some(([key, value]) => state.tags.get(key) !== value);
@@ -3037,10 +3288,15 @@ export class AdbcAdapter implements DbtAdapter {
       return;
     }
     if (config.onConfigurationChange === "fail") {
-      throw new DbtError("Configuration changes detected for " + this.renderRelation(relation) + ": " + changes.join(", "), { code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED" });
+      throw new DbtError("Configuration changes detected for " + this.renderRelation(relation) + ": " + changes.join(", "), {
+        code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED",
+      });
     }
     if (config.onConfigurationChange === "continue") {
-      emitDbtWarning("MaterializedViewConfigurationChange", "Configuration changes were identified and on_configuration_change was set to continue for " + this.renderRelation(relation) + ".");
+      emitDbtWarning(
+        "MaterializedViewConfigurationChange",
+        "Configuration changes were identified and on_configuration_change was set to continue for " + this.renderRelation(relation) + ".",
+      );
       return;
     }
 
@@ -3051,9 +3307,8 @@ export class AdbcAdapter implements DbtAdapter {
     }
     if (scheduleChanged) {
       const scheduleSql = databricksRefreshScheduleSql(config.schedule);
-      const scheduleAction = config.schedule.mode === "manual" ? "DROP SCHEDULE"
-        : state.schedule.mode === "manual" ? "ADD " + scheduleSql
-        : "ALTER " + scheduleSql;
+      const scheduleAction =
+        config.schedule.mode === "manual" ? "DROP SCHEDULE" : state.schedule.mode === "manual" ? "ADD " + scheduleSql : "ALTER " + scheduleSql;
       await this.execute("ALTER MATERIALIZED VIEW " + this.renderRelation(relation) + " " + scheduleAction);
       if (config.schedule.mode !== "every" && config.schedule.mode !== "on_update") {
         await this.execute("REFRESH MATERIALIZED VIEW " + this.renderRelation(relation));
@@ -3062,31 +3317,25 @@ export class AdbcAdapter implements DbtAdapter {
     if (tagsChanged) await this.applyDatabricksMaterializedViewTags(relation, config, state.tags);
   }
 
-  private async applyDatabricksMetricViewMetadata(
-    relation: RelationParts,
-    config: ModelConfig,
-    compareExisting: boolean
-  ): Promise<void> {
+  private async applyDatabricksMetricViewMetadata(relation: RelationParts, config: ModelConfig, compareExisting: boolean): Promise<void> {
     const configuredTags = databricksConfigMap(config.databricks_tags ?? config.databricksTags, "databricks_tags", true);
     const configuredProperties = databricksConfigMap(config.tblproperties ?? config.tblProperties, "tblproperties");
-    const existingTags = compareExisting && Object.keys(configuredTags).length > 0
-      ? await this.databricksRelationTags(relation)
-      : undefined;
-    const tags = existingTags
-      ? Object.fromEntries(Object.entries(configuredTags).filter(([key, value]) => existingTags.get(key) !== value))
-      : configuredTags;
+    const existingTags = compareExisting && Object.keys(configuredTags).length > 0 ? await this.databricksRelationTags(relation) : undefined;
+    const tags = existingTags ? Object.fromEntries(Object.entries(configuredTags).filter(([key, value]) => existingTags.get(key) !== value)) : configuredTags;
     if (Object.keys(tags).length > 0) {
-      const values = Object.entries(tags).map(([key, value]) => `${stringLiteral(key)} = ${stringLiteral(value)}`).join(", ");
+      const values = Object.entries(tags)
+        .map(([key, value]) => `${stringLiteral(key)} = ${stringLiteral(value)}`)
+        .join(", ");
       await this.execute(`ALTER VIEW ${this.renderRelation(relation)} SET TAGS (${values})`);
     }
-    const existingProperties = compareExisting && Object.keys(configuredProperties).length > 0
-      ? await this.databricksRelationProperties(relation)
-      : undefined;
+    const existingProperties = compareExisting && Object.keys(configuredProperties).length > 0 ? await this.databricksRelationProperties(relation) : undefined;
     const properties = existingProperties
       ? Object.fromEntries(Object.entries(configuredProperties).filter(([key, value]) => existingProperties.get(key) !== value))
       : configuredProperties;
     if (Object.keys(properties).length > 0) {
-      const values = Object.entries(properties).map(([key, value]) => `${stringLiteral(key)} = ${stringLiteral(value)}`).join(", ");
+      const values = Object.entries(properties)
+        .map(([key, value]) => `${stringLiteral(key)} = ${stringLiteral(value)}`)
+        .join(", ");
       await this.execute(`ALTER VIEW ${this.renderRelation(relation)} SET TBLPROPERTIES (${values})`);
     }
   }
@@ -3096,7 +3345,7 @@ export class AdbcAdapter implements DbtAdapter {
     sql: string,
     modelConfig: ModelConfig,
     fullRefresh: boolean,
-    contract: DbtModelContract | undefined
+    contract: DbtModelContract | undefined,
   ): Promise<void> {
     const config = databricksLakeflowRelationConfig(modelConfig);
     const existing = await this.getRelationMetadata(relation);
@@ -3115,8 +3364,9 @@ export class AdbcAdapter implements DbtAdapter {
     const backtick = String.fromCharCode(96);
     const normalizedNames = (values: string[]): string[] => values.map((value) => value.toLowerCase().split(backtick).join("").trim());
     const partitionsChanged = JSON.stringify(normalizedNames(config.partitionBy)) !== JSON.stringify(normalizedNames(state.partitionBy));
-    const clusteringChanged = JSON.stringify(normalizedNames(config.liquidClusteredBy)) !== JSON.stringify(normalizedNames(state.liquidClusteredBy))
-      || config.autoLiquidCluster !== state.autoLiquidCluster;
+    const clusteringChanged =
+      JSON.stringify(normalizedNames(config.liquidClusteredBy)) !== JSON.stringify(normalizedNames(state.liquidClusteredBy)) ||
+      config.autoLiquidCluster !== state.autoLiquidCluster;
     if (partitionsChanged) changes.push("partition_by");
     if (clusteringChanged) changes.push("liquid_clustered_by");
     const queryChanged = normalizeDatabricksSql(sql) !== normalizeDatabricksSql(state.query);
@@ -3143,10 +3393,15 @@ export class AdbcAdapter implements DbtAdapter {
       return;
     }
     if (config.onConfigurationChange === "fail") {
-      throw new DbtError("Configuration changes detected for " + this.renderRelation(relation) + ": " + changes.join(", "), { code: "STREAMING_TABLE_CONFIGURATION_CHANGED" });
+      throw new DbtError("Configuration changes detected for " + this.renderRelation(relation) + ": " + changes.join(", "), {
+        code: "STREAMING_TABLE_CONFIGURATION_CHANGED",
+      });
     }
     if (config.onConfigurationChange === "continue") {
-      emitDbtWarning("StreamingTableConfigurationChange", "Configuration changes were identified and on_configuration_change was set to continue for " + this.renderRelation(relation) + ".");
+      emitDbtWarning(
+        "StreamingTableConfigurationChange",
+        "Configuration changes were identified and on_configuration_change was set to continue for " + this.renderRelation(relation) + ".",
+      );
       return;
     }
     if (partitionsChanged || contractChanged) {
@@ -3159,20 +3414,14 @@ export class AdbcAdapter implements DbtAdapter {
       await this.execute(this.databricksStreamingTableDdl(relation, sql, config, contract, true));
     } else if (scheduleChanged) {
       const scheduleSql = databricksRefreshScheduleSql(config.schedule);
-      const scheduleAction = config.schedule.mode === "manual" ? "DROP SCHEDULE"
-        : state.schedule.mode === "manual" ? "ADD " + scheduleSql
-        : "ALTER " + scheduleSql;
+      const scheduleAction =
+        config.schedule.mode === "manual" ? "DROP SCHEDULE" : state.schedule.mode === "manual" ? "ADD " + scheduleSql : "ALTER " + scheduleSql;
       await this.execute("ALTER STREAMING TABLE " + this.renderRelation(relation) + " " + scheduleAction);
     }
     if (tagsChanged) await this.applyDatabricksStreamingTableTags(relation, config, state.tags);
   }
 
-  private async createDatabricksMetricView(
-    relation: RelationParts,
-    yamlBody: string,
-    config: ModelConfig,
-    fullRefresh: boolean
-  ): Promise<void> {
+  private async createDatabricksMetricView(relation: RelationParts, yamlBody: string, config: ModelConfig, fullRefresh: boolean): Promise<void> {
     const configuredAlter = config.view_update_via_alter ?? config.viewUpdateViaAlter;
     if (configuredAlter !== undefined && typeof configuredAlter !== "boolean") {
       throw new DbtError("Databricks view_update_via_alter must be a boolean", { code: "INVALID_MODEL_CONFIG" });
@@ -3192,9 +3441,7 @@ export class AdbcAdapter implements DbtAdapter {
 
     if (existing && existing.type !== "metric_view") {
       const backup: RelationParts = { ...relation, identifier: `__dbt_metric_view_backup_${randomUUID().replaceAll("-", "")}` };
-      const relationKind = existing.type === "view" ? "VIEW"
-        : existing.type === "materialized_view" ? "MATERIALIZED VIEW"
-        : "TABLE";
+      const relationKind = existing.type === "view" ? "VIEW" : existing.type === "materialized_view" ? "MATERIALIZED VIEW" : "TABLE";
       await this.execute(`ALTER ${relationKind} ${relationName} RENAME TO ${this.quoteRelationPart(backup.identifier, "identifier")}`);
       try {
         await this.execute(createSql);
@@ -3206,7 +3453,7 @@ export class AdbcAdapter implements DbtAdapter {
         } catch (restoreError) {
           throw new DbtError(`Could not restore ${existing.type} relation ${relation.identifier} after metric view creation failed`, {
             code: "METRIC_VIEW_REPLACEMENT_FAILED",
-            cause: new AggregateError([error, restoreError])
+            cause: new AggregateError([error, restoreError]),
           });
         }
         throw error;
@@ -3224,7 +3471,8 @@ export class AdbcAdapter implements DbtAdapter {
     const toSchema = to.schema ?? this.profile?.schema;
     const fromDatabase = from.database ?? this.profile?.database;
     const toDatabase = to.database ?? this.profile?.database;
-    if (fromSchema !== toSchema || fromDatabase !== toDatabase) throw new DbtError(`${this.type} relation renames must stay in the same database and schema`, { code: "UNSUPPORTED_RELATION_RENAME" });
+    if (fromSchema !== toSchema || fromDatabase !== toDatabase)
+      throw new DbtError(`${this.type} relation renames must stay in the same database and schema`, { code: "UNSUPPORTED_RELATION_RENAME" });
     if (this.type === "exasol") {
       const metadata = await this.getRelationMetadata(from);
       const objectType = metadata?.type === "view" ? "VIEW" : "TABLE";
@@ -3244,15 +3492,35 @@ export class AdbcAdapter implements DbtAdapter {
     }
   }
 
-  async createFunction(options: { relation: RelationParts; body: string; metadata: DbtFunctionMetadata; config?: ModelConfig }): Promise<void> {
-    await this.createSchema(options.relation.schema ?? this.defaultSchema() ?? "default");
+  async createFunction(options: {
+    relation: RelationParts;
+    body: string;
+    metadata: DbtFunctionMetadata;
+    config?: ModelConfig;
+    description?: string;
+  }): Promise<void> {
+    const database = options.relation.database ?? this.defaultDatabase();
+    const schema = options.relation.schema ?? this.defaultSchema() ?? "default";
+    if (isTrinoCompatible(this.type) && options.config?.grants !== undefined && options.config.grants !== null) {
+      emitDbtWarning("TrinoFunctionGrantsIgnored", `Trino functions do not support grants; grants for ${this.renderRelation(options.relation)} are ignored.`);
+    }
+    const galaxyFunctionsSchema = this.type === "starburst" && database?.toLowerCase() === "galaxy" && schema.toLowerCase() === "functions";
+    if (!galaxyFunctionsSchema) {
+      const defaultDatabase = this.defaultDatabase();
+      if (isTrinoCompatible(this.type) && database && database.toLowerCase() !== (defaultDatabase ?? "").toLowerCase()) {
+        await this.execute(`CREATE SCHEMA IF NOT EXISTS ${this.quoteRelationPart(database, "database")}.${this.quoteRelationPart(schema, "schema")}`);
+      } else {
+        await this.createSchema(schema);
+      }
+    }
     const sql = renderCreateFunctionSql({
       adapterType: this.type,
       relation: this.renderRelation(options.relation),
       body: options.body,
       metadata: options.metadata,
       config: options.config ?? {},
-      quote: (identifier) => this.quote(identifier)
+      ...(options.description === undefined ? {} : { description: options.description }),
+      quote: (identifier) => this.quote(identifier),
     });
     await this.execute(sql);
   }
@@ -3261,7 +3529,9 @@ export class AdbcAdapter implements DbtAdapter {
     if (this.type === "bigquery") {
       if (!this.profile) throw new DbtError("BigQuery profile is unavailable before connecting", { code: "INVALID_PROFILE" });
       await this.createSchema(options.relation.schema ?? this.defaultSchema() ?? "default");
-      const submissionMethod = stringValue(options.config.submission_method ?? this.profile.target.python_submission_method ?? this.profile.target.submission_method);
+      const submissionMethod = stringValue(
+        options.config.submission_method ?? this.profile.target.python_submission_method ?? this.profile.target.submission_method,
+      );
       if (submissionMethod === "bigframes") await executeBigQueryBigFramesPythonModel({ model: options, profile: this.profile });
       else await executeBigQueryDataprocPythonModel({ model: options, profile: this.profile });
       return;
@@ -3354,17 +3624,18 @@ export class AdbcAdapter implements DbtAdapter {
       "    dbt = dbtObj(session.table)",
       "    df = model(dbt, session)",
       `    materialize(session, df, ${pythonString(outputRelationName)})`,
-      "    return 'OK'"
+      "    return 'OK'",
     ].join("\n");
-    const integrationClause = integrationNames.length > 0
-      ? `EXTERNAL_ACCESS_INTEGRATIONS = (${integrationNames.map((name) => snowflakeIdentifierReference(name, (identifier) => this.quote(identifier), "Snowflake external_access_integrations", 1)).join(", ")})`
-      : "";
-    const secretsClause = secrets.length > 0
-      ? `SECRETS = (${secrets.map(([name, value]) => `${stringLiteral(name)} = ${snowflakeIdentifierReference(value as string, (identifier) => this.quote(identifier), `Snowflake secret ${JSON.stringify(name)}`, 3)}`).join(", ")})`
-      : "";
-    const importsClause = Array.isArray(importsValue) && importsValue.length > 0
-      ? `IMPORTS = (${(importsValue as string[]).map(stringLiteral).join(", ")})`
-      : "";
+    const integrationClause =
+      integrationNames.length > 0
+        ? `EXTERNAL_ACCESS_INTEGRATIONS = (${integrationNames.map((name) => snowflakeIdentifierReference(name, (identifier) => this.quote(identifier), "Snowflake external_access_integrations", 1)).join(", ")})`
+        : "";
+    const secretsClause =
+      secrets.length > 0
+        ? `SECRETS = (${secrets.map(([name, value]) => `${stringLiteral(name)} = ${snowflakeIdentifierReference(value as string, (identifier) => this.quote(identifier), `Snowflake secret ${JSON.stringify(name)}`, 3)}`).join(", ")})`
+        : "";
+    const importsClause =
+      Array.isArray(importsValue) && importsValue.length > 0 ? `IMPORTS = (${(importsValue as string[]).map(stringLiteral).join(", ")})` : "";
     const procedureOptions = [
       "RETURNS STRING",
       "LANGUAGE PYTHON",
@@ -3374,8 +3645,10 @@ export class AdbcAdapter implements DbtAdapter {
       secretsClause,
       importsClause,
       "HANDLER = 'main'",
-      "EXECUTE AS CALLER"
-    ].filter(Boolean).join("\n");
+      "EXECUTE AS CALLER",
+    ]
+      .filter(Boolean)
+      .join("\n");
     const useAnonymousProcedure = options.config.use_anonymous_sproc !== false;
     const procedureIdentifier = this.quote(`${options.relation.identifier}__dbt_sp`);
     const procedureName = useAnonymousProcedure
@@ -3396,9 +3669,12 @@ export class AdbcAdapter implements DbtAdapter {
     const profile = this.profile;
     if (!profile) throw new DbtError("Databricks profile is unavailable before connecting", { code: "INVALID_PROFILE" });
     const mlflowConfig = parseDatabricksMlflowConfig(options.config.mlflow, options.modelPath ?? options.relation.identifier);
-    const submissionMethod = stringValue(options.config.submission_method ?? profile.target.python_submission_method ?? profile.target.submission_method) ?? "all_purpose_cluster";
+    const submissionMethod =
+      stringValue(options.config.submission_method ?? profile.target.python_submission_method ?? profile.target.submission_method) ?? "all_purpose_cluster";
     if (!["all_purpose_cluster", "job_cluster", "serverless_cluster", "workflow_job"].includes(submissionMethod)) {
-      throw new DbtError(`Databricks Python submission method ${JSON.stringify(submissionMethod)} is not supported`, { code: "UNSUPPORTED_PYTHON_SUBMISSION_METHOD" });
+      throw new DbtError(`Databricks Python submission method ${JSON.stringify(submissionMethod)} is not supported`, {
+        code: "UNSUPPORTED_PYTHON_SUBMISSION_METHOD",
+      });
     }
     const packagesValue = options.config.packages;
     if (packagesValue !== undefined && (!Array.isArray(packagesValue) || packagesValue.some((value) => typeof value !== "string"))) {
@@ -3417,19 +3693,24 @@ export class AdbcAdapter implements DbtAdapter {
         profile,
         submissionMethod: submissionMethod as "all_purpose_cluster" | "job_cluster" | "serverless_cluster" | "workflow_job",
         code,
-        request: (method, endpoint, body) => databricksApiRequest(workspaceUrl, token, method, endpoint, body)
+        request: (method, endpoint, body) => databricksApiRequest(workspaceUrl, token, method, endpoint, body),
       });
       return;
     }
     if (packages.length > 0 && !notebookScopedLibraries) {
-      throw new DbtError("Databricks Command API models require Python packages to be installed on the selected cluster", { code: "UNSUPPORTED_PYTHON_CONFIG" });
+      throw new DbtError("Databricks Command API models require Python packages to be installed on the selected cluster", {
+        code: "UNSUPPORTED_PYTHON_CONFIG",
+      });
     }
     const pythonJobConfig = options.config.python_job_config;
     const additionalLibs = options.config.additional_libs;
     if (pythonJobConfig !== undefined && (typeof pythonJobConfig !== "object" || pythonJobConfig === null || Array.isArray(pythonJobConfig))) {
       throw new DbtError("Databricks python_job_config must be a mapping", { code: "INVALID_PYTHON_CONFIG" });
     }
-    if (additionalLibs !== undefined && (!Array.isArray(additionalLibs) || additionalLibs.some((value) => typeof value !== "object" || value === null || Array.isArray(value)))) {
+    if (
+      additionalLibs !== undefined &&
+      (!Array.isArray(additionalLibs) || additionalLibs.some((value) => typeof value !== "object" || value === null || Array.isArray(value)))
+    ) {
       throw new DbtError("Databricks additional_libs must be a list of library specifications", { code: "INVALID_PYTHON_CONFIG" });
     }
     if (Object.keys(mapping(pythonJobConfig)).length > 0 || (Array.isArray(additionalLibs) && additionalLibs.length > 0)) {
@@ -3437,10 +3718,8 @@ export class AdbcAdapter implements DbtAdapter {
     }
     const httpPath = stringValue(options.config.http_path) ?? stringValue(profile.target.http_path);
     const clusterFromHttpPath = httpPath?.match(/\/sql\/protocolv1\/o\/[^/]+\/([^/?]+)/)?.[1];
-    const clusterId = stringValue(options.config.cluster_id)
-      ?? stringValue(profile.target.cluster_id)
-      ?? stringValue(profile.target.cluster)
-      ?? clusterFromHttpPath;
+    const clusterId =
+      stringValue(options.config.cluster_id) ?? stringValue(profile.target.cluster_id) ?? stringValue(profile.target.cluster) ?? clusterFromHttpPath;
     if (!clusterId) throw new DbtError("Databricks Python models require cluster_id in the model config or profile target", { code: "INVALID_PROFILE" });
 
     const timeoutValue = options.config.timeout ?? 0;
@@ -3454,7 +3733,7 @@ export class AdbcAdapter implements DbtAdapter {
     const command = prepareDatabricksPythonCode(
       buildDatabricksPythonModelCode(options, relationName, outputRelationName, mlflowConfig),
       options.config,
-      options.relation.identifier
+      options.relation.identifier,
     );
     const context = await databricksApiRequest(workspaceUrl, token, "POST", "/api/1.2/contexts/create", { clusterId, language: "python" });
     const contextId = stringValue(context.id) ?? stringValue(context.contextId);
@@ -3462,9 +3741,11 @@ export class AdbcAdapter implements DbtAdapter {
 
     const deadline = timeoutValue === 0 ? Number.POSITIVE_INFINITY : Date.now() + timeoutValue * 1000;
     const pause = async (): Promise<void> => {
-      if (Date.now() >= deadline) throw new DbtError(`Databricks Python model exceeded its ${timeoutValue} second timeout`, { code: "DATABRICKS_PYTHON_TIMEOUT" });
+      if (Date.now() >= deadline)
+        throw new DbtError(`Databricks Python model exceeded its ${timeoutValue} second timeout`, { code: "DATABRICKS_PYTHON_TIMEOUT" });
       await new Promise<void>((resolve) => setTimeout(resolve, 1000));
-      if (Date.now() >= deadline) throw new DbtError(`Databricks Python model exceeded its ${timeoutValue} second timeout`, { code: "DATABRICKS_PYTHON_TIMEOUT" });
+      if (Date.now() >= deadline)
+        throw new DbtError(`Databricks Python model exceeded its ${timeoutValue} second timeout`, { code: "DATABRICKS_PYTHON_TIMEOUT" });
     };
     let commandId: string | undefined;
     let completed = false;
@@ -3473,15 +3754,28 @@ export class AdbcAdapter implements DbtAdapter {
         const status = await databricksApiRequest(workspaceUrl, token, "GET", `/api/1.2/contexts/status?${new URLSearchParams({ clusterId, contextId })}`);
         const contextStatus = stringValue(status.status);
         if (contextStatus === "Running") break;
-        if (contextStatus === "Error") throw new DbtError(`Databricks Python context failed: ${stringValue(status.error) ?? "unknown context error"}`, { code: "DATABRICKS_PYTHON_SUBMISSION_FAILED" });
+        if (contextStatus === "Error")
+          throw new DbtError(`Databricks Python context failed: ${stringValue(status.error) ?? "unknown context error"}`, {
+            code: "DATABRICKS_PYTHON_SUBMISSION_FAILED",
+          });
         await pause();
       }
 
-      const execution = await databricksApiRequest(workspaceUrl, token, "POST", "/api/1.2/commands/execute", { clusterId, contextId, language: "python", command });
+      const execution = await databricksApiRequest(workspaceUrl, token, "POST", "/api/1.2/commands/execute", {
+        clusterId,
+        contextId,
+        language: "python",
+        command,
+      });
       commandId = stringValue(execution.id) ?? stringValue(execution.commandId);
       if (!commandId) throw new DbtError("Databricks did not return a Python command ID", { code: "DATABRICKS_PYTHON_SUBMISSION_FAILED" });
       while (true) {
-        const status = await databricksApiRequest(workspaceUrl, token, "GET", `/api/1.2/commands/status?${new URLSearchParams({ clusterId, contextId, commandId })}`);
+        const status = await databricksApiRequest(
+          workspaceUrl,
+          token,
+          "GET",
+          `/api/1.2/commands/status?${new URLSearchParams({ clusterId, contextId, commandId })}`,
+        );
         const commandStatus = stringValue(status.status);
         if (commandStatus === "Error" || commandStatus === "Cancelled") {
           const results = mapping(status.results);
@@ -3533,7 +3827,10 @@ export class AdbcAdapter implements DbtAdapter {
     if (this.type === "exasol" && (stringValue(modelConfig.catalog) || stringValue(modelConfig.catalog_name ?? modelConfig.catalogName))) {
       throw new DbtError("Exasol models cannot configure a catalog integration", { code: "UNSUPPORTED_MODEL_CONFIG" });
     }
-    if (this.type === "clickhouse" && ["table", "incremental", "distributed_table", "distributed_incremental", "materialized_view"].includes(options.materialized)) {
+    if (
+      this.type === "clickhouse" &&
+      ["table", "incremental", "distributed_table", "distributed_incremental", "materialized_view"].includes(options.materialized)
+    ) {
       await this.clickhouseIndexProjectionClauses(modelConfig);
     }
     if (this.type === "clickhouse" && options.materialized === "view") this.clickhouseViewSecurityClause(modelConfig);
@@ -3558,7 +3855,7 @@ export class AdbcAdapter implements DbtAdapter {
         sql,
         modelConfig,
         options.fullRefresh === true,
-        options.contractEnforced ? options.contract : undefined
+        options.contractEnforced ? options.contract : undefined,
       );
       return;
     }
@@ -3569,11 +3866,7 @@ export class AdbcAdapter implements DbtAdapter {
       if (options.contractEnforced) {
         throw new DbtError("Snowflake dynamic_table models do not support enforced model contracts", { code: "UNSUPPORTED_MODEL_CONTRACT_MATERIALIZATION" });
       }
-      const dynamicTableConfig = this.snowflakeDynamicTableConfig(
-        modelConfig,
-        options.relation,
-        options.snowflakeDefaultTransientDynamicTables === true
-      );
+      const dynamicTableConfig = this.snowflakeDynamicTableConfig(modelConfig, options.relation, options.snowflakeDefaultTransientDynamicTables === true);
       await this.createSchema(options.relation.schema ?? this.profile?.schema ?? "default");
       await this.createSnowflakeDynamicTable(options.relation, sql, dynamicTableConfig, options.fullRefresh === true);
       return;
@@ -3583,13 +3876,14 @@ export class AdbcAdapter implements DbtAdapter {
         throw new DbtError(`${this.type} does not support the interactive_table materialization`, { code: "UNSUPPORTED_MATERIALIZATION" });
       }
       if (options.contractEnforced) {
-        throw new DbtError("Snowflake interactive_table models do not support enforced model contracts", { code: "UNSUPPORTED_MODEL_CONTRACT_MATERIALIZATION" });
+        throw new DbtError("Snowflake interactive_table models do not support enforced model contracts", {
+          code: "UNSUPPORTED_MODEL_CONTRACT_MATERIALIZATION",
+        });
       }
       const interactiveTableConfig = this.snowflakeInteractiveTableConfig(modelConfig, options.relation);
       await this.createSchema(options.relation.schema ?? this.profile?.schema ?? "default");
-      await this.withSnowflakeWarehouse(
-        optionalSnowflakeConfigValue(modelConfig.snowflake_warehouse ?? modelConfig.snowflakeWarehouse),
-        () => this.createSnowflakeInteractiveTable(options.relation, sql, interactiveTableConfig, options.fullRefresh === true)
+      await this.withSnowflakeWarehouse(optionalSnowflakeConfigValue(modelConfig.snowflake_warehouse ?? modelConfig.snowflakeWarehouse), () =>
+        this.createSnowflakeInteractiveTable(options.relation, sql, interactiveTableConfig, options.fullRefresh === true),
       );
       return;
     }
@@ -3623,7 +3917,7 @@ export class AdbcAdapter implements DbtAdapter {
           modelConfig: config,
           cluster,
           ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
-          ...(options.contractEnforced ? { contract: options.contract } : {})
+          ...(options.contractEnforced ? { contract: options.contract } : {}),
         });
       } else {
         await this.createClickhouseDistributedIncremental({
@@ -3638,16 +3932,17 @@ export class AdbcAdapter implements DbtAdapter {
           ...(options.onSchemaChange ? { onSchemaChange: options.onSchemaChange } : {}),
           ...(options.uniqueKey === undefined ? {} : { uniqueKey: options.uniqueKey }),
           fullRefresh: options.fullRefresh === true,
-          ...(options.renderIncrementalStrategySql ? { renderIncrementalStrategySql: options.renderIncrementalStrategySql } : {})
+          ...(options.renderIncrementalStrategySql ? { renderIncrementalStrategySql: options.renderIncrementalStrategySql } : {}),
         });
       }
       return;
     }
     const tableFormat = (stringValue(modelConfig.table_format ?? modelConfig.tableFormat) ?? "").toLowerCase();
     const lakehouseCatalog = stringValue(modelConfig.lakehouse_catalog ?? modelConfig.lakehouseCatalog);
-    const snowflakeCatalogLinkedDatabase = this.type === "snowflake"
-      && tableFormat === "iceberg"
-      && (stringValue(modelConfig.catalog_type ?? modelConfig.catalogType) ?? "horizon").toLowerCase() !== "horizon";
+    const snowflakeCatalogLinkedDatabase =
+      this.type === "snowflake" &&
+      tableFormat === "iceberg" &&
+      (stringValue(modelConfig.catalog_type ?? modelConfig.catalogType) ?? "horizon").toLowerCase() !== "horizon";
     if (["bigquery", "databricks", "snowflake"].includes(this.type) && tableFormat === "iceberg") {
       if (options.materialized !== "table" && options.materialized !== "incremental") {
         throw new DbtError(`${this.type} Iceberg models support table and incremental materializations`, { code: "UNSUPPORTED_MATERIALIZATION" });
@@ -3665,25 +3960,28 @@ export class AdbcAdapter implements DbtAdapter {
         const clusterClause = await this.clickhouseOnClusterClause(options.relation, modelConfig);
         const securityClause = this.clickhouseViewSecurityClause(modelConfig);
         const querySettings = this.clickhouseQuerySettings(modelConfig);
-        await this.execute(withSqlHeader(options.sqlHeader,
-          `CREATE VIEW ${this.renderRelation(options.relation)}${clusterClause}${securityClause ? ` ${securityClause}` : ""} AS (\n${sql}${querySettings}\n)`));
+        await this.execute(
+          withSqlHeader(
+            options.sqlHeader,
+            `CREATE VIEW ${this.renderRelation(options.relation)}${clusterClause}${securityClause ? ` ${securityClause}` : ""} AS (\n${sql}${querySettings}\n)`,
+          ),
+        );
       } else if (this.type === "exasol") {
         const documentation = options.documentation;
         const documentedColumns = documentation?.columns ?? [];
         const hasColumnDescriptions = documentedColumns.some((column) => typeof column.description === "string" && column.description.trim().length > 0);
         const queryColumns = hasColumnDescriptions ? await this.getColumnsInQuery(sql, options.sqlHeader) : [];
         const columnDefinitions = queryColumns.map((queryColumn) => {
-          const documented = documentedColumns.find((column) => column.quote
-            ? column.name === queryColumn.name
-            : column.name.toLowerCase() === queryColumn.name.toLowerCase());
+          const documented = documentedColumns.find((column) =>
+            column.quote ? column.name === queryColumn.name : column.name.toLowerCase() === queryColumn.name.toLowerCase(),
+          );
           return `${this.quote(queryColumn.name)} COMMENT IS ${stringLiteral(documented?.description ?? "")}`;
         });
         const viewColumns = columnDefinitions.length > 0 ? ` (${columnDefinitions.join(", ")})` : "";
-        const viewComment = documentation?.description?.trim()
-          ? `\nCOMMENT IS ${stringLiteral(documentation.description)}`
-          : "";
-        await this.execute(withSqlHeader(options.sqlHeader,
-          `CREATE OR REPLACE VIEW ${this.renderRelation(options.relation)}${viewColumns} AS\n(\n${sql}\n)${viewComment}`));
+        const viewComment = documentation?.description?.trim() ? `\nCOMMENT IS ${stringLiteral(documentation.description)}` : "";
+        await this.execute(
+          withSqlHeader(options.sqlHeader, `CREATE OR REPLACE VIEW ${this.renderRelation(options.relation)}${viewColumns} AS\n(\n${sql}\n)${viewComment}`),
+        );
       } else {
         await this.execute(withSqlHeader(options.sqlHeader, `CREATE VIEW ${this.renderRelation(options.relation)} AS\n${sql}`));
       }
@@ -3701,7 +3999,7 @@ export class AdbcAdapter implements DbtAdapter {
           sql,
           modelConfig,
           options.fullRefresh === true,
-          options.contractEnforced ? options.contract : undefined
+          options.contractEnforced ? options.contract : undefined,
         );
         return;
       }
@@ -3710,72 +4008,86 @@ export class AdbcAdapter implements DbtAdapter {
         return;
       }
       if (this.type === "exasol") throw new DbtError("Exasol does not provide a materialized-view object type", { code: "UNSUPPORTED_MATERIALIZATION" });
-      if (this.type === "spark") throw new DbtError(`${this.type} does not support dbt materialized_view models through the ADBC adapter`, { code: "UNSUPPORTED_MATERIALIZATION" });
+      if (this.type === "spark")
+        throw new DbtError(`${this.type} does not support dbt materialized_view models through the ADBC adapter`, { code: "UNSUPPORTED_MATERIALIZATION" });
       await this.dropRelation(options.relation, modelConfig);
       await this.execute(`CREATE MATERIALIZED VIEW ${this.renderRelation(options.relation)} AS\n${sql}`);
       return;
     }
     if (options.materialized === "table") {
-      if (this.type === "clickhouse" && await this.createClickhouseManagedMaterializedViewTargetTable({
-        relation: options.relation,
-        sql,
-        modelConfig,
-        ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
-        ...(options.contract ? { contract: options.contract } : {}),
-        fullRefresh: options.fullRefresh === true,
-        managedViews: options.clickhouseManagedMaterializedViews ?? []
-      })) return;
+      if (
+        this.type === "clickhouse" &&
+        (await this.createClickhouseManagedMaterializedViewTargetTable({
+          relation: options.relation,
+          sql,
+          modelConfig,
+          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
+          ...(options.contract ? { contract: options.contract } : {}),
+          fullRefresh: options.fullRefresh === true,
+          managedViews: options.clickhouseManagedMaterializedViews ?? [],
+        }))
+      )
+        return;
       await this.createTable(options.relation, sql, options.contract, options.modelConfig, options.sqlHeader);
       return;
     }
-    if (options.materialized !== "incremental") throw new DbtError(`${this.type} materialization ${JSON.stringify(options.materialized)} is not supported`, { code: "UNSUPPORTED_MATERIALIZATION" });
-    const keys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : options.uniqueKey ?? [];
+    if (options.materialized !== "incremental")
+      throw new DbtError(`${this.type} materialization ${JSON.stringify(options.materialized)} is not supported`, { code: "UNSUPPORTED_MATERIALIZATION" });
+    const keys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : (options.uniqueKey ?? []);
     const normalizedKeys = keys.map((key) => key.trim()).filter((key) => key.length > 0);
     const hasUniqueKey = normalizedKeys.length > 0;
-    const clickhouseInsertsOnly = this.type === "clickhouse"
-      && enabled(options.modelConfig?.insertsOnly ?? options.modelConfig?.inserts_only);
-    const clickhouseDefaultStrategy = hasUniqueKey
-      ? this.clickhouseUsesLightweightDeletes ? "delete+insert" : "legacy"
-      : "append";
+    const clickhouseInsertsOnly = this.type === "clickhouse" && enabled(options.modelConfig?.insertsOnly ?? options.modelConfig?.inserts_only);
+    const clickhouseDefaultStrategy = hasUniqueKey ? (this.clickhouseUsesLightweightDeletes ? "delete+insert" : "legacy") : "append";
     const athenaTableType = this.type === "athena" ? this.athenaTableType(options.modelConfig) : undefined;
-    const athenaHivePartitioned = this.type === "athena"
-      && athenaTableType === "hive"
-      && this.athenaPartitionColumns(options.modelConfig).length > 0;
-    const defaultStrategy = this.type === "athena" ? "insert_overwrite"
-      : this.type === "clickhouse" ? clickhouseDefaultStrategy
-      : this.type === "bigquery" || this.type === "snowflake" || this.type === "databricks" || this.type === "exasol"
-      ? "merge"
-      : this.type === "redshift" && hasUniqueKey ? "delete+insert" : "append";
+    const athenaHivePartitioned = this.type === "athena" && athenaTableType === "hive" && this.athenaPartitionColumns(options.modelConfig).length > 0;
+    const defaultStrategy =
+      this.type === "athena"
+        ? "insert_overwrite"
+        : this.type === "clickhouse"
+          ? clickhouseDefaultStrategy
+          : this.type === "bigquery" || this.type === "snowflake" || this.type === "databricks" || this.type === "exasol"
+            ? "merge"
+            : this.type === "redshift" && hasUniqueKey
+              ? "delete+insert"
+              : "append";
     const requestedStrategy = options.incrementalStrategy ?? defaultStrategy;
     const normalizedRequestedStrategy = this.type === "athena" && requestedStrategy === "default" ? defaultStrategy : requestedStrategy;
     const configuredStrategy = clickhouseInsertsOnly
       ? "append"
-      : this.type === "clickhouse" && requestedStrategy === "default" ? defaultStrategy
-      : this.type === "athena" && athenaTableType === "hive" && normalizedRequestedStrategy === "insert_overwrite" && !athenaHivePartitioned
-      ? "append" : normalizedRequestedStrategy;
+      : this.type === "clickhouse" && requestedStrategy === "default"
+        ? defaultStrategy
+        : this.type === "athena" && athenaTableType === "hive" && normalizedRequestedStrategy === "insert_overwrite" && !athenaHivePartitioned
+          ? "append"
+          : normalizedRequestedStrategy;
     if (this.type === "athena") {
       const supportedStrategies = athenaTableType === "iceberg" ? ["append", "merge"] : ["append", "insert_overwrite"];
       if (!supportedStrategies.includes(configuredStrategy) && !options.renderIncrementalStrategySql) {
-        throw new DbtError(`Athena ${athenaTableType} incremental strategy ${JSON.stringify(configuredStrategy)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+        throw new DbtError(`Athena ${athenaTableType} incremental strategy ${JSON.stringify(configuredStrategy)} is not supported`, {
+          code: "UNSUPPORTED_INCREMENTAL_STRATEGY",
+        });
       }
     }
     if (this.type === "athena" && ["merge", "delete+insert"].includes(configuredStrategy) && athenaTableType !== "iceberg") {
       throw new DbtError(`Athena ${configuredStrategy} incremental strategy requires table_type iceberg`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
     }
-    const customMicrobatchWithoutBatch = configuredStrategy === "microbatch"
-      && options.microbatch === undefined
-      && options.renderIncrementalStrategySql !== undefined;
+    const customMicrobatchWithoutBatch =
+      configuredStrategy === "microbatch" && options.microbatch === undefined && options.renderIncrementalStrategySql !== undefined;
     const incrementalPredicates = resolveIncrementalPredicates(options.modelConfig);
     if (this.type === "clickhouse" && !clickhouseInsertsOnly) {
       const clickhouseStrategies = ["append", "legacy", "delete+insert", "insert_overwrite", "microbatch"];
       if (!clickhouseStrategies.includes(configuredStrategy) && !options.renderIncrementalStrategySql) {
-        throw new DbtError(`ClickHouse incremental strategy ${JSON.stringify(configuredStrategy)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+        throw new DbtError(`ClickHouse incremental strategy ${JSON.stringify(configuredStrategy)} is not supported`, {
+          code: "UNSUPPORTED_INCREMENTAL_STRATEGY",
+        });
       }
       if (!customMicrobatchWithoutBatch && ["legacy", "delete+insert", "microbatch"].includes(configuredStrategy) && !hasUniqueKey) {
         throw new DbtError(`ClickHouse ${configuredStrategy} strategy requires a non-empty unique_key`, { code: "INVALID_INCREMENTAL_CONFIG" });
       }
       if (!customMicrobatchWithoutBatch && ["delete+insert", "microbatch"].includes(configuredStrategy) && !this.clickhouseHasLightweightDeletes) {
-        throw new DbtError(`ClickHouse ${configuredStrategy} requires lightweight deletes; enable use_lw_deletes in the profile or allow_experimental_lightweight_delete on the server`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+        throw new DbtError(
+          `ClickHouse ${configuredStrategy} requires lightweight deletes; enable use_lw_deletes in the profile or allow_experimental_lightweight_delete on the server`,
+          { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" },
+        );
       }
       if (configuredStrategy === "insert_overwrite") {
         const partitionValue = options.modelConfig?.partitionBy ?? options.modelConfig?.partition_by;
@@ -3785,8 +4097,16 @@ export class AdbcAdapter implements DbtAdapter {
         if (hasUniqueKey) throw new DbtError("ClickHouse insert_overwrite does not support unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
       }
     }
-    if (this.type === "clickhouse" && !clickhouseInsertsOnly && !options.renderIncrementalStrategySql && incrementalPredicates.length > 0 && !["delete+insert", "microbatch"].includes(configuredStrategy)) {
-      throw new DbtError(`ClickHouse incremental_predicates are only supported with delete+insert or microbatch, not ${JSON.stringify(configuredStrategy)}`, { code: "INVALID_INCREMENTAL_CONFIG" });
+    if (
+      this.type === "clickhouse" &&
+      !clickhouseInsertsOnly &&
+      !options.renderIncrementalStrategySql &&
+      incrementalPredicates.length > 0 &&
+      !["delete+insert", "microbatch"].includes(configuredStrategy)
+    ) {
+      throw new DbtError(`ClickHouse incremental_predicates are only supported with delete+insert or microbatch, not ${JSON.stringify(configuredStrategy)}`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
     }
     if (configuredStrategy === "microbatch" && !customMicrobatchWithoutBatch) {
       if (!options.microbatch) throw new DbtError(`${this.type} microbatch execution requires a batch context`, { code: "INVALID_MICROBATCH_CONFIG" });
@@ -3796,56 +4116,84 @@ export class AdbcAdapter implements DbtAdapter {
         const partition = mapping(partitionValue);
         const granularity = (stringValue(partition.granularity) ?? "day").toLowerCase();
         if (granularity !== options.modelConfig?.batchSize) {
-          throw new DbtError(`BigQuery microbatch requires partition_by granularity ${JSON.stringify(options.modelConfig?.batchSize)} to match batch_size`, { code: "INVALID_INCREMENTAL_CONFIG" });
+          throw new DbtError(`BigQuery microbatch requires partition_by granularity ${JSON.stringify(options.modelConfig?.batchSize)} to match batch_size`, {
+            code: "INVALID_INCREMENTAL_CONFIG",
+          });
         }
         this.bigQueryPartitionExpression(partitionValue);
       } else if (this.type === "spark") {
         const partitionValue = options.modelConfig?.partitionBy ?? options.modelConfig?.partition_by;
-        if (!(typeof partitionValue === "string" && partitionValue.trim().length > 0)
-          && !(Array.isArray(partitionValue) && partitionValue.length > 0)) {
+        if (!(typeof partitionValue === "string" && partitionValue.trim().length > 0) && !(Array.isArray(partitionValue) && partitionValue.length > 0)) {
           throw new DbtError("Spark microbatch requires partition_by", { code: "INVALID_INCREMENTAL_CONFIG" });
         }
       } else if (this.type === "clickhouse") {
         if (!hasUniqueKey) throw new DbtError("ClickHouse microbatch requires a non-empty unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
-        if (!this.clickhouseHasLightweightDeletes) throw new DbtError("ClickHouse microbatch requires lightweight deletes; enable use_lw_deletes in the profile or allow_experimental_lightweight_delete on the server", { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+        if (!this.clickhouseHasLightweightDeletes)
+          throw new DbtError(
+            "ClickHouse microbatch requires lightweight deletes; enable use_lw_deletes in the profile or allow_experimental_lightweight_delete on the server",
+            { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" },
+          );
       } else if (!["databricks", "exasol", "redshift", "snowflake", "spark", "trino", "starburst"].includes(this.type)) {
-        throw new DbtError(`${this.type} does not support the microbatch incremental strategy through the ADBC adapter`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+        throw new DbtError(`${this.type} does not support the microbatch incremental strategy through the ADBC adapter`, {
+          code: "UNSUPPORTED_INCREMENTAL_STRATEGY",
+        });
       }
     } else if (options.microbatch && !(this.type === "clickhouse" && clickhouseInsertsOnly)) {
       throw new DbtError(`${this.type} batch context requires incremental_strategy='microbatch'`, { code: "INVALID_MICROBATCH_CONFIG" });
     }
     const microbatchQueryColumns = options.microbatch ? await this.getColumnsInQuery(sql, options.sqlHeader) : undefined;
     if (options.microbatch && !microbatchQueryColumns?.some((column) => column.name.toLowerCase() === options.microbatch!.eventTime.toLowerCase())) {
-      throw new DbtError(`Microbatch event_time ${JSON.stringify(options.microbatch.eventTime)} must be returned by the model query`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      throw new DbtError(`Microbatch event_time ${JSON.stringify(options.microbatch.eventTime)} must be returned by the model query`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
     }
     const existing = await this.getRelationMetadata(options.relation);
     if (options.fullRefresh || !existing || existing.type !== "table") {
       await this.createTable(options.relation, sql, options.contract, options.modelConfig, options.sqlHeader);
       return;
     }
-    const strategy = options.microbatch && !(this.type === "clickhouse" && clickhouseInsertsOnly)
-      ? this.type === "bigquery" ? "insert_overwrite" : "delete+insert"
-      : configuredStrategy;
+    const strategy =
+      options.microbatch && !(this.type === "clickhouse" && clickhouseInsertsOnly)
+        ? this.type === "bigquery"
+          ? "insert_overwrite"
+          : "delete+insert"
+        : configuredStrategy;
     if (this.type === "bigquery" && !["merge", "insert_overwrite", "microbatch"].includes(strategy)) {
       throw new DbtError(`BigQuery incremental strategy ${JSON.stringify(strategy)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
     }
     const allSourceColumns = await this.getColumnsInQuery(sql, options.sqlHeader);
     const ingestionPartitionField = this.bigQueryIngestionPartitionField(options.modelConfig);
-    const ingestionPartitionColumn = ingestionPartitionField === undefined
-      ? undefined
-      : allSourceColumns.find((column) => column.name.toLowerCase() === ingestionPartitionField.toLowerCase());
+    const ingestionPartitionColumn =
+      ingestionPartitionField === undefined
+        ? undefined
+        : allSourceColumns.find((column) => column.name.toLowerCase() === ingestionPartitionField.toLowerCase());
     if (ingestionPartitionField !== undefined && !ingestionPartitionColumn) {
-      throw new DbtError(`BigQuery ingestion partition field ${JSON.stringify(ingestionPartitionField)} is not returned by the model query`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      throw new DbtError(`BigQuery ingestion partition field ${JSON.stringify(ingestionPartitionField)} is not returned by the model query`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
     }
-    const sourceColumns = ingestionPartitionField === undefined
-      ? allSourceColumns
-      : allSourceColumns.filter((column) => column.name.toLowerCase() !== ingestionPartitionField.toLowerCase());
+    const sourceColumns =
+      ingestionPartitionField === undefined
+        ? allSourceColumns
+        : allSourceColumns.filter((column) => column.name.toLowerCase() !== ingestionPartitionField.toLowerCase());
     const targetColumns = await this.getColumnsInRelation(options.relation);
-    if (options.microbatch && this.bigQueryIngestionPartitionField(options.modelConfig)?.toLowerCase() !== options.microbatch.eventTime.toLowerCase()
-      && !targetColumns.some((column) => column.name.toLowerCase() === options.microbatch!.eventTime.toLowerCase())) {
-      throw new DbtError(`Microbatch event_time ${JSON.stringify(options.microbatch.eventTime)} does not exist in the target table`, { code: "INVALID_INCREMENTAL_CONFIG" });
+    if (
+      options.microbatch &&
+      this.bigQueryIngestionPartitionField(options.modelConfig)?.toLowerCase() !== options.microbatch.eventTime.toLowerCase() &&
+      !targetColumns.some((column) => column.name.toLowerCase() === options.microbatch!.eventTime.toLowerCase())
+    ) {
+      throw new DbtError(`Microbatch event_time ${JSON.stringify(options.microbatch.eventTime)} does not exist in the target table`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
     }
-    const columns = await this.reconcileIncrementalColumns(options.relation, sourceColumns, targetColumns, options.onSchemaChange ?? "ignore", "", options.contract);
+    const columns = await this.reconcileIncrementalColumns(
+      options.relation,
+      sourceColumns,
+      targetColumns,
+      options.onSchemaChange ?? "ignore",
+      "",
+      options.contract,
+    );
     if (options.renderIncrementalStrategySql) {
       if (this.type === "bigquery" || this.type === "spark") {
         throw new DbtError(`${this.type} does not support custom incremental strategy macros`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
@@ -3853,9 +4201,7 @@ export class AdbcAdapter implements DbtAdapter {
       const stageName = `__dbt_incremental_${randomUUID().replaceAll("-", "")}`;
       const quotedStageName = this.quote(stageName);
       const stageType = this.type === "databricks" ? "view" : "table";
-      const createStageSql = stageType === "view"
-        ? `CREATE TEMP VIEW ${quotedStageName} AS\n${sql}`
-        : `CREATE TEMPORARY TABLE ${quotedStageName} AS\n${sql}`;
+      const createStageSql = stageType === "view" ? `CREATE TEMP VIEW ${quotedStageName} AS\n${sql}` : `CREATE TEMPORARY TABLE ${quotedStageName} AS\n${sql}`;
       await this.execute(withSqlHeader(options.sqlHeader, createStageSql));
       try {
         const customSql = await options.renderIncrementalStrategySql({
@@ -3864,7 +4210,7 @@ export class AdbcAdapter implements DbtAdapter {
           ...(options.uniqueKey === undefined ? {} : { uniqueKey: options.uniqueKey }),
           destColumns: columns,
           incrementalPredicates,
-          ...(options.microbatch === undefined ? {} : { microbatch: options.microbatch })
+          ...(options.microbatch === undefined ? {} : { microbatch: options.microbatch }),
         });
         await this.execute(customSql);
       } finally {
@@ -3876,26 +4222,44 @@ export class AdbcAdapter implements DbtAdapter {
     const deleteInsertWithoutKeyFallback = this.type !== "clickhouse" && strategy === "delete+insert" && !hasUniqueKey && !options.microbatch;
     if (strategy === "append" || deleteInsertWithoutKeyFallback || mergeWithoutKey) {
       if (this.type === "athena") {
-        await this.athenaWriteIncremental({ relation: options.relation, sql, columns, ...(options.modelConfig ? { config: options.modelConfig } : {}), ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}), overwrite: false });
+        await this.athenaWriteIncremental({
+          relation: options.relation,
+          sql,
+          columns,
+          ...(options.modelConfig ? { config: options.modelConfig } : {}),
+          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
+          overwrite: false,
+        });
         return;
       }
       const querySettings = this.type === "clickhouse" ? this.clickhouseQuerySettings(options.modelConfig) : "";
-      await this.execute(withSqlHeader(options.sqlHeader, `INSERT INTO ${this.renderRelation(options.relation)} (${columns.map((column) => this.quote(column.name)).join(", ")})\nSELECT ${columns.map((column) => `dbt_source.${this.quote(column.name)}`).join(", ")} FROM (${sql}) AS dbt_source${querySettings}`));
+      await this.execute(
+        withSqlHeader(
+          options.sqlHeader,
+          `INSERT INTO ${this.renderRelation(options.relation)} (${columns.map((column) => this.quote(column.name)).join(", ")})\nSELECT ${columns.map((column) => `dbt_source.${this.quote(column.name)}`).join(", ")} FROM (${sql}) AS dbt_source${querySettings}`,
+        ),
+      );
       return;
     }
     if (strategy === "insert_overwrite") {
       if (this.type === "clickhouse") await this.clickhouseInsertOverwrite(options.relation, sql, options.modelConfig, options.sqlHeader);
       else if (this.type === "athena") {
-        await this.athenaWriteIncremental({ relation: options.relation, sql, columns, ...(options.modelConfig ? { config: options.modelConfig } : {}), ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}), overwrite: true });
-      }
-      else if (this.type === "bigquery") {
+        await this.athenaWriteIncremental({
+          relation: options.relation,
+          sql,
+          columns,
+          ...(options.modelConfig ? { config: options.modelConfig } : {}),
+          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
+          overwrite: true,
+        });
+      } else if (this.type === "bigquery") {
         await this.insertOverwriteBigQuery({
           relation: options.relation,
           sql,
           columns,
           ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
           ...(ingestionPartitionColumn ? { ingestionPartitionField: ingestionPartitionColumn.name } : {}),
-          ...(options.modelConfig ? { modelConfig: options.modelConfig } : {})
+          ...(options.modelConfig ? { modelConfig: options.modelConfig } : {}),
         });
       } else throw new DbtError(`${this.type} does not support insert_overwrite through the ADBC adapter`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
       return;
@@ -3918,10 +4282,7 @@ export class AdbcAdapter implements DbtAdapter {
         return;
       }
       if (this.type === "clickhouse") {
-        const predicates = [
-          ...incrementalPredicates,
-          `${this.quote(eventTime)} >= '${start}' AND ${this.quote(eventTime)} < '${end}'`
-        ];
+        const predicates = [...incrementalPredicates, `${this.quote(eventTime)} >= '${start}' AND ${this.quote(eventTime)} < '${end}'`];
         await this.clickhouseDeleteInsert(options.relation, sql, columns, normalizedKeys, predicates, options.modelConfig, options.sqlHeader);
         return;
       }
@@ -3945,9 +4306,12 @@ export class AdbcAdapter implements DbtAdapter {
     }
     if (this.type === "clickhouse" && strategy === "legacy") {
       if (!hasUniqueKey || normalizedKeys.some((key) => !columns.some((column) => column.name.toLowerCase() === key.toLowerCase()))) {
-        throw new DbtError("ClickHouse legacy incremental strategy requires unique_key columns returned by the model query", { code: "INVALID_INCREMENTAL_CONFIG" });
+        throw new DbtError("ClickHouse legacy incremental strategy requires unique_key columns returned by the model query", {
+          code: "INVALID_INCREMENTAL_CONFIG",
+        });
       }
-      if (incrementalPredicates.length > 0) throw new DbtError("ClickHouse incremental_predicates are not supported with the legacy strategy", { code: "INVALID_INCREMENTAL_CONFIG" });
+      if (incrementalPredicates.length > 0)
+        throw new DbtError("ClickHouse incremental_predicates are not supported with the legacy strategy", { code: "INVALID_INCREMENTAL_CONFIG" });
       await this.clickhouseLegacyIncremental(options.relation, sql, columns, normalizedKeys, options.modelConfig, options.sqlHeader);
       return;
     }
@@ -3955,42 +4319,71 @@ export class AdbcAdapter implements DbtAdapter {
       if (!hasUniqueKey || normalizedKeys.some((key) => !columns.some((column) => column.name.toLowerCase() === key.toLowerCase()))) {
         throw new DbtError("ClickHouse delete+insert strategy requires unique_key columns returned by the model query", { code: "INVALID_INCREMENTAL_CONFIG" });
       }
-      if (!this.clickhouseHasLightweightDeletes) throw new DbtError("ClickHouse delete+insert requires lightweight deletes; enable use_lw_deletes in the profile or allow_experimental_lightweight_delete on the server", { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+      if (!this.clickhouseHasLightweightDeletes)
+        throw new DbtError(
+          "ClickHouse delete+insert requires lightweight deletes; enable use_lw_deletes in the profile or allow_experimental_lightweight_delete on the server",
+          { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" },
+        );
       await this.clickhouseDeleteInsert(options.relation, sql, columns, normalizedKeys, incrementalPredicates, options.modelConfig, options.sqlHeader);
       return;
     }
-    if (strategy !== "merge" && strategy !== "delete+insert") throw new DbtError(`${this.type} incremental strategy ${JSON.stringify(strategy)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+    if (strategy !== "merge" && strategy !== "delete+insert")
+      throw new DbtError(`${this.type} incremental strategy ${JSON.stringify(strategy)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
     if (keys.length === 0 || keys.some((key) => !columns.some((column) => column.name === key))) {
-      throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires unique_key columns returned by the model query`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires unique_key columns returned by the model query`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
     }
     const relation = this.renderRelation(options.relation);
     const condition = this.keyMatch(keys, "DBT_INTERNAL_DEST", "DBT_INTERNAL_SOURCE", options.nullSafeKeyEquality === true);
     const mergeCondition = [condition, ...incrementalPredicates.map((predicate) => `(${predicate})`)].join(" AND ");
     if (strategy === "merge") {
-    if (this.type === "clickhouse") throw new DbtError("ClickHouse does not support the merge incremental strategy through the ADBC adapter", { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
-      const updateColumns = incrementalMergeUpdateColumns(columns.map((column) => column.name), options.modelConfig);
-      const matched = updateColumns.length > 0 ? ` WHEN MATCHED THEN UPDATE SET ${updateColumns.map((column) => `${this.quote(column)} = DBT_INTERNAL_SOURCE.${this.quote(column)}`).join(", ")}` : "";
+      if (this.type === "clickhouse")
+        throw new DbtError("ClickHouse does not support the merge incremental strategy through the ADBC adapter", { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+      const updateColumns = incrementalMergeUpdateColumns(
+        columns.map((column) => column.name),
+        options.modelConfig,
+      );
+      const matched =
+        updateColumns.length > 0
+          ? ` WHEN MATCHED THEN UPDATE SET ${updateColumns.map((column) => `${this.quote(column)} = DBT_INTERNAL_SOURCE.${this.quote(column)}`).join(", ")}`
+          : "";
       const ingestionTimeMerge = this.type === "bigquery" && ingestionPartitionColumn !== undefined;
-      const insertColumns = [
-        ...(ingestionTimeMerge ? ["_PARTITIONTIME"] : []),
-        ...columns.map((column) => column.name)
-      ].map((column) => this.quote(column)).join(", ");
+      const insertColumns = [...(ingestionTimeMerge ? ["_PARTITIONTIME"] : []), ...columns.map((column) => column.name)]
+        .map((column) => this.quote(column))
+        .join(", ");
       const values = [
         ...(ingestionTimeMerge ? ["DBT_INTERNAL_SOURCE._PARTITIONTIME"] : []),
-        ...columns.map((column) => `DBT_INTERNAL_SOURCE.${this.quote(column.name)}`)
+        ...columns.map((column) => `DBT_INTERNAL_SOURCE.${this.quote(column.name)}`),
       ].join(", ");
       const sourceSql = ingestionTimeMerge
         ? `SELECT dbt_source.${this.quote(ingestionPartitionColumn.name)} AS _PARTITIONTIME, ${columns.map((column) => `dbt_source.${this.quote(column.name)}`).join(", ")} FROM (${sql}) AS dbt_source`
         : sql;
       const aliasKeyword = this.type === "exasol" ? "" : " AS";
-      await this.execute(withSqlHeader(options.sqlHeader, `MERGE INTO ${relation}${aliasKeyword} DBT_INTERNAL_DEST USING (${sourceSql})${aliasKeyword} DBT_INTERNAL_SOURCE ON ${mergeCondition}${matched} WHEN NOT MATCHED THEN INSERT (${insertColumns}) VALUES (${values})`));
+      await this.execute(
+        withSqlHeader(
+          options.sqlHeader,
+          `MERGE INTO ${relation}${aliasKeyword} DBT_INTERNAL_DEST USING (${sourceSql})${aliasKeyword} DBT_INTERNAL_SOURCE ON ${mergeCondition}${matched} WHEN NOT MATCHED THEN INSERT (${insertColumns}) VALUES (${values})`,
+        ),
+      );
       return;
     }
-    if (this.type === "clickhouse") throw new DbtError("ClickHouse delete+insert strategy was not resolved before SQL generation", { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+    if (this.type === "clickhouse")
+      throw new DbtError("ClickHouse delete+insert strategy was not resolved before SQL generation", { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
     const deletePredicates = incrementalPredicates.map((predicate) => `AND (${predicate})`).join(" ");
     const deleteAlias = this.type === "exasol" ? " DBT_INTERNAL_DEST" : " AS DBT_INTERNAL_DEST";
-    await this.execute(withSqlHeader(options.sqlHeader, `DELETE FROM ${relation}${deleteAlias} WHERE EXISTS (SELECT 1 FROM (${sql}) AS DBT_INTERNAL_SOURCE WHERE ${condition}) ${deletePredicates}`.trim()));
-    await this.execute(withSqlHeader(options.sqlHeader, `INSERT INTO ${relation} (${columns.map((column) => this.quote(column.name)).join(", ")})\nSELECT ${columns.map((column) => `DBT_INTERNAL_SOURCE.${this.quote(column.name)}`).join(", ")} FROM (${sql}) AS DBT_INTERNAL_SOURCE`));
+    await this.execute(
+      withSqlHeader(
+        options.sqlHeader,
+        `DELETE FROM ${relation}${deleteAlias} WHERE EXISTS (SELECT 1 FROM (${sql}) AS DBT_INTERNAL_SOURCE WHERE ${condition}) ${deletePredicates}`.trim(),
+      ),
+    );
+    await this.execute(
+      withSqlHeader(
+        options.sqlHeader,
+        `INSERT INTO ${relation} (${columns.map((column) => this.quote(column.name)).join(", ")})\nSELECT ${columns.map((column) => `DBT_INTERNAL_SOURCE.${this.quote(column.name)}`).join(", ")} FROM (${sql}) AS DBT_INTERNAL_SOURCE`,
+      ),
+    );
   }
 
   async createSnapshot(options: SnapshotOptions): Promise<void> {
@@ -4002,8 +4395,10 @@ export class AdbcAdapter implements DbtAdapter {
     const uniqueKey = stringList(config.uniqueKey ?? config.unique_key);
     const updatedAt = stringValue(config.updated_at ?? config.updatedAt) ?? "";
     if (uniqueKey.length === 0) throw new DbtError(`Snapshot ${options.relation.identifier} requires a unique_key`, { code: "INVALID_SNAPSHOT_CONFIG" });
-    if (strategy !== "timestamp" && strategy !== "check") throw new DbtError(`Snapshot ${options.relation.identifier} requires the timestamp or check strategy`, { code: "INVALID_SNAPSHOT_CONFIG" });
-    if (strategy === "timestamp" && !updatedAt) throw new DbtError(`Timestamp snapshot ${options.relation.identifier} requires updated_at`, { code: "INVALID_SNAPSHOT_CONFIG" });
+    if (strategy !== "timestamp" && strategy !== "check")
+      throw new DbtError(`Snapshot ${options.relation.identifier} requires the timestamp or check strategy`, { code: "INVALID_SNAPSHOT_CONFIG" });
+    if (strategy === "timestamp" && !updatedAt)
+      throw new DbtError(`Timestamp snapshot ${options.relation.identifier} requires updated_at`, { code: "INVALID_SNAPSHOT_CONFIG" });
     const names = mapping(config.snapshot_meta_column_names ?? config.snapshotMetaColumnNames);
     const validFrom = stringValue(names.dbt_valid_from) ?? "dbt_valid_from";
     const validTo = stringValue(names.dbt_valid_to) ?? "dbt_valid_to";
@@ -4015,20 +4410,35 @@ export class AdbcAdapter implements DbtAdapter {
     const sourceColumns = await this.getColumnsInQuery(sql);
     const sourceNames = sourceColumns.map((column) => column.name);
     const checkValue = config.check_cols ?? config.checkCols;
-    const checkColumns = checkValue === "all" || checkValue === undefined
-      ? sourceNames
-      : typeof checkValue === "string" ? [checkValue] : Array.isArray(checkValue) ? checkValue.filter((value): value is string => typeof value === "string") : [];
+    const requestedCheckColumns =
+      checkValue === "all" || checkValue === undefined
+        ? sourceNames
+        : typeof checkValue === "string"
+          ? [checkValue]
+          : Array.isArray(checkValue)
+            ? checkValue.filter((value): value is string => typeof value === "string")
+            : [];
+    const sourceNameByFoldedName = this.type === "bigquery" ? new Map(sourceNames.map((name) => [name.toLowerCase(), name])) : undefined;
+    const checkColumns = sourceNameByFoldedName
+      ? requestedCheckColumns.map((name) => sourceNameByFoldedName.get(name.toLowerCase()) ?? name)
+      : requestedCheckColumns;
     const hardDeletes = (stringValue(config.hard_deletes ?? config.hardDeletes) ?? "ignore").toLowerCase();
     if (!["ignore", "invalidate", "new_record"].includes(hardDeletes)) {
       throw new DbtError(`Snapshot ${options.relation.identifier} hard_deletes must be ignore, invalidate, or new_record`, { code: "INVALID_SNAPSHOT_CONFIG" });
     }
-    if (strategy === "check" && checkColumns.length === 0) throw new DbtError(`Check snapshot ${options.relation.identifier} requires non-empty check_cols`, { code: "INVALID_SNAPSHOT_CONFIG" });
-    if (strategy === "timestamp" && !sourceNames.includes(updatedAt)) throw new DbtError(`Snapshot query does not return updated_at column ${JSON.stringify(updatedAt)}`, { code: "INVALID_SNAPSHOT_CONFIG" });
-    if (strategy === "check" && updatedAt && !sourceNames.includes(updatedAt)) throw new DbtError(`Snapshot query does not return updated_at column ${JSON.stringify(updatedAt)}`, { code: "INVALID_SNAPSHOT_CONFIG" });
-    if (uniqueKey.some((key) => !sourceNames.includes(key))) throw new DbtError("Snapshot query does not return all unique_key columns", { code: "INVALID_SNAPSHOT_CONFIG" });
-    if (checkColumns.some((column) => !sourceNames.includes(column))) throw new DbtError("Snapshot query does not return all check_cols", { code: "INVALID_SNAPSHOT_CONFIG" });
+    if (strategy === "check" && checkColumns.length === 0)
+      throw new DbtError(`Check snapshot ${options.relation.identifier} requires non-empty check_cols`, { code: "INVALID_SNAPSHOT_CONFIG" });
+    if (strategy === "timestamp" && !sourceNames.includes(updatedAt))
+      throw new DbtError(`Snapshot query does not return updated_at column ${JSON.stringify(updatedAt)}`, { code: "INVALID_SNAPSHOT_CONFIG" });
+    if (strategy === "check" && updatedAt && !sourceNames.includes(updatedAt))
+      throw new DbtError(`Snapshot query does not return updated_at column ${JSON.stringify(updatedAt)}`, { code: "INVALID_SNAPSHOT_CONFIG" });
+    if (uniqueKey.some((key) => !sourceNames.includes(key)))
+      throw new DbtError("Snapshot query does not return all unique_key columns", { code: "INVALID_SNAPSHOT_CONFIG" });
+    if (checkColumns.some((column) => !sourceNames.includes(column)))
+      throw new DbtError("Snapshot query does not return all check_cols", { code: "INVALID_SNAPSHOT_CONFIG" });
     const metadataNames = [validFrom, validTo, scdId, updatedAtColumn, isDeleted];
-    if (new Set(metadataNames).size !== metadataNames.length) throw new DbtError("Snapshot metadata column names must be unique", { code: "INVALID_SNAPSHOT_CONFIG" });
+    if (new Set(metadataNames).size !== metadataNames.length)
+      throw new DbtError("Snapshot metadata column names must be unique", { code: "INVALID_SNAPSHOT_CONFIG" });
     if (new Set(sourceNames).size !== sourceNames.length || [...metadataNames, "__dbt_change_type"].some((name) => sourceNames.includes(name))) {
       throw new DbtError("Snapshot query returns duplicate or reserved column names", { code: "INVALID_SNAPSHOT_CONFIG" });
     }
@@ -4051,7 +4461,7 @@ export class AdbcAdapter implements DbtAdapter {
       validToCurrent,
       validToOpen,
       hardDeletes,
-      fileFormat: this.type === "spark" || this.type === "databricks" ? this.snapshotFileFormat(config) : undefined
+      fileFormat: this.type === "spark" || this.type === "databricks" ? this.snapshotFileFormat(config) : undefined,
     });
     return;
   }
@@ -4065,7 +4475,7 @@ export class AdbcAdapter implements DbtAdapter {
         this.type === "databricks"
           ? `Databricks snapshots require file_format delta or hudi, received ${JSON.stringify(format || undefined)}`
           : `Spark snapshots require file_format delta, iceberg, or hudi, received ${JSON.stringify(format || undefined)}`,
-        { code: "UNSUPPORTED_SNAPSHOT_FORMAT" }
+        { code: "UNSUPPORTED_SNAPSHOT_FORMAT" },
       );
     }
     return format;
@@ -4085,14 +4495,19 @@ export class AdbcAdapter implements DbtAdapter {
     const options = optionMap(config.options);
     if (fileFormat === "hudi") {
       const configuredPrimaryKeyValue = mapping(config.options).primaryKey;
-      const configuredPrimaryKey = typeof configuredPrimaryKeyValue === "string"
-        ? configuredPrimaryKeyValue
-        : Array.isArray(configuredPrimaryKeyValue)
-          ? stringList(configuredPrimaryKeyValue).join(",")
-          : options.primaryKey;
-      const primaryKey = configuredPrimaryKey === undefined
-        ? uniqueKey.join(",")
-        : configuredPrimaryKey.split(",").map((key) => key.trim()).join(",");
+      const configuredPrimaryKey =
+        typeof configuredPrimaryKeyValue === "string"
+          ? configuredPrimaryKeyValue
+          : Array.isArray(configuredPrimaryKeyValue)
+            ? stringList(configuredPrimaryKeyValue).join(",")
+            : options.primaryKey;
+      const primaryKey =
+        configuredPrimaryKey === undefined
+          ? uniqueKey.join(",")
+          : configuredPrimaryKey
+              .split(",")
+              .map((key) => key.trim())
+              .join(",");
       if (primaryKey !== uniqueKey.join(",")) {
         throw new DbtError("Hudi snapshot options.primaryKey must match unique_key", { code: "INVALID_SNAPSHOT_CONFIG" });
       }
@@ -4102,9 +4517,12 @@ export class AdbcAdapter implements DbtAdapter {
     if (entries.some(([key]) => !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(key))) {
       throw new DbtError("Snapshot table option names must use letters, numbers, underscores, dots, or hyphens", { code: "INVALID_SNAPSHOT_CONFIG" });
     }
-    return entries.length > 0
-      ? ` OPTIONS (${entries.map(([key, value]) => `${key} ${JSON.stringify(value)}`).join(", ")})`
-      : "";
+    const resourceTagsOption = this.type === "bigquery" ? this.bigQueryResourceTagsOption(config) : undefined;
+    const renderedEntries = entries
+      .filter(([key]) => !(resourceTagsOption && key.toLowerCase() === "tags"))
+      .map(([key, value]) => `${key} ${JSON.stringify(value)}`);
+    if (resourceTagsOption) renderedEntries.push(resourceTagsOption);
+    return renderedEntries.length > 0 ? ` OPTIONS (${renderedEntries.join(", ")})` : "";
   }
 
   private async createMergeBasedSnapshot(options: {
@@ -4145,7 +4563,7 @@ export class AdbcAdapter implements DbtAdapter {
       validToCurrent,
       validToOpen,
       hardDeletes,
-      fileFormat
+      fileFormat,
     } = options;
     const relation = this.renderRelation(snapshot.relation);
     await this.createSchema(snapshot.relation.schema ?? this.profile?.schema ?? "default");
@@ -4153,14 +4571,18 @@ export class AdbcAdapter implements DbtAdapter {
     const target = "dbt_target";
     const timestampExpression = updatedAt
       ? `CAST(${source}.${this.quote(updatedAt)} AS ${this.type === "clickhouse" ? "DateTime64(6)" : "TIMESTAMP"})`
-      : this.type === "clickhouse" ? "now64(6)" : "CURRENT_TIMESTAMP";
-    const active = validToCurrent === undefined
-      ? `${target}.${this.quote(validTo)} IS NULL`
-      : `(${target}.${this.quote(validTo)} = ${validToCurrent} OR ${target}.${this.quote(validTo)} IS NULL)`;
+      : this.type === "clickhouse"
+        ? "now64(6)"
+        : "CURRENT_TIMESTAMP";
+    const active =
+      validToCurrent === undefined
+        ? `${target}.${this.quote(validTo)} IS NULL`
+        : `(${target}.${this.quote(validTo)} = ${validToCurrent} OR ${target}.${this.quote(validTo)} IS NULL)`;
     const keyMatch = this.keyMatch(uniqueKey, target, source, snapshot.nullSafeKeyEquality === true);
-    const changed = strategy === "timestamp"
-      ? `${timestampExpression} > ${target}.${this.quote(updatedAtColumn)}`
-      : checkColumns.map((column) => this.distinctPredicate(`${target}.${this.quote(column)}`, `${source}.${this.quote(column)}`)).join(" OR ");
+    const changed =
+      strategy === "timestamp"
+        ? `${timestampExpression} > ${target}.${this.quote(updatedAtColumn)}`
+        : checkColumns.map((column) => this.distinctPredicate(`${target}.${this.quote(column)}`, `${source}.${this.quote(column)}`)).join(" OR ");
     const sourceScd = this.snapshotScdExpression(uniqueKey, source, timestampExpression);
     const snapshotHasDeletes = hardDeletes === "new_record";
     const metadataNames = [scdId, updatedAtColumn, validFrom, validTo, ...(snapshotHasDeletes ? [isDeleted] : [])];
@@ -4173,7 +4595,7 @@ export class AdbcAdapter implements DbtAdapter {
     const sourceInsertCondition = [
       `${target}.${this.quote(scdId)} IS NULL`,
       ...(snapshotHasDeletes ? [`COALESCE(${target}.${this.quote(isDeleted)}, FALSE) = TRUE`] : []),
-      `(${changed})`
+      `(${changed})`,
     ].join(" OR ");
     const sourceInsert = `SELECT ${[
       ...sourceRefs,
@@ -4182,12 +4604,10 @@ export class AdbcAdapter implements DbtAdapter {
       `${timestampExpression} AS ${this.quote(validFrom)}`,
       `${validToOpen} AS ${this.quote(validTo)}`,
       ...(snapshotHasDeletes ? [`FALSE AS ${this.quote(isDeleted)}`] : []),
-      `${stringLiteral("insert")} AS ${this.quote(changeType)}`
+      `${stringLiteral("insert")} AS ${this.quote(changeType)}`,
     ].join(", ")} FROM dbt_snapshot_source AS ${source} LEFT JOIN ${relation} AS ${target} ON ${activeTargetMatch} WHERE ${sourceInsertCondition}`;
 
-    const sourceUpdateCondition = snapshotHasDeletes
-      ? `((${changed}) OR COALESCE(${target}.${this.quote(isDeleted)}, FALSE) = TRUE)`
-      : `(${changed})`;
+    const sourceUpdateCondition = snapshotHasDeletes ? `((${changed}) OR COALESCE(${target}.${this.quote(isDeleted)}, FALSE) = TRUE)` : `(${changed})`;
     const sourceUpdate = `SELECT ${[
       ...targetRefs,
       `${target}.${this.quote(scdId)} AS ${this.quote(scdId)}`,
@@ -4195,7 +4615,7 @@ export class AdbcAdapter implements DbtAdapter {
       `${target}.${this.quote(validFrom)} AS ${this.quote(validFrom)}`,
       `${timestampExpression} AS ${this.quote(validTo)}`,
       ...(snapshotHasDeletes ? [`COALESCE(${target}.${this.quote(isDeleted)}, FALSE) AS ${this.quote(isDeleted)}`] : []),
-      `${stringLiteral("update")} AS ${this.quote(changeType)}`
+      `${stringLiteral("update")} AS ${this.quote(changeType)}`,
     ].join(", ")} FROM ${relation} AS ${target} INNER JOIN dbt_snapshot_source AS ${source} ON ${activeTargetMatch} WHERE ${sourceUpdateCondition}`;
 
     const branches = [sourceInsert, sourceUpdate];
@@ -4207,7 +4627,7 @@ export class AdbcAdapter implements DbtAdapter {
         `${target}.${this.quote(validFrom)} AS ${this.quote(validFrom)}`,
         `${snapshotTimestamp} AS ${this.quote(validTo)}`,
         ...(snapshotHasDeletes ? [`COALESCE(${target}.${this.quote(isDeleted)}, FALSE) AS ${this.quote(isDeleted)}`] : []),
-        `${stringLiteral("update")} AS ${this.quote(changeType)}`
+        `${stringLiteral("update")} AS ${this.quote(changeType)}`,
       ];
       const missingFromSource = `NOT EXISTS (SELECT 1 FROM dbt_snapshot_source AS ${source} WHERE ${this.keyMatch(uniqueKey, target, source, snapshot.nullSafeKeyEquality === true)})`;
       const deletedFilter = snapshotHasDeletes ? ` AND COALESCE(${target}.${this.quote(isDeleted)}, FALSE) = FALSE` : "";
@@ -4215,15 +4635,17 @@ export class AdbcAdapter implements DbtAdapter {
 
       if (snapshotHasDeletes) {
         const deletedScd = this.snapshotScdExpression(uniqueKey, target, snapshotTimestamp);
-        branches.push(`SELECT ${[
-          ...targetRefs,
-          `${deletedScd} AS ${this.quote(scdId)}`,
-          `${snapshotTimestamp} AS ${this.quote(updatedAtColumn)}`,
-          `${snapshotTimestamp} AS ${this.quote(validFrom)}`,
-          `${validToOpen} AS ${this.quote(validTo)}`,
-          `TRUE AS ${this.quote(isDeleted)}`,
-          `${stringLiteral("insert")} AS ${this.quote(changeType)}`
-        ].join(", ")} FROM ${relation} AS ${target} WHERE ${active} AND ${missingFromSource} AND COALESCE(${target}.${this.quote(isDeleted)}, FALSE) = FALSE`);
+        branches.push(
+          `SELECT ${[
+            ...targetRefs,
+            `${deletedScd} AS ${this.quote(scdId)}`,
+            `${snapshotTimestamp} AS ${this.quote(updatedAtColumn)}`,
+            `${snapshotTimestamp} AS ${this.quote(validFrom)}`,
+            `${validToOpen} AS ${this.quote(validTo)}`,
+            `TRUE AS ${this.quote(isDeleted)}`,
+            `${stringLiteral("insert")} AS ${this.quote(changeType)}`,
+          ].join(", ")} FROM ${relation} AS ${target} WHERE ${active} AND ${missingFromSource} AND COALESCE(${target}.${this.quote(isDeleted)}, FALSE) = FALSE`,
+        );
       }
     }
 
@@ -4234,7 +4656,7 @@ export class AdbcAdapter implements DbtAdapter {
         `${timestampExpression} AS ${this.quote(updatedAtColumn)}`,
         `${timestampExpression} AS ${this.quote(validFrom)}`,
         `${validToOpen} AS ${this.quote(validTo)}`,
-        ...(snapshotHasDeletes ? [`FALSE AS ${this.quote(isDeleted)}`] : [])
+        ...(snapshotHasDeletes ? [`FALSE AS ${this.quote(isDeleted)}`] : []),
       ].join(", ");
       const formatClause = fileFormat === undefined ? "" : ` USING ${fileFormat}`;
       const tableOptions = this.snapshotTableOptions(config, uniqueKey, fileFormat);
@@ -4254,7 +4676,9 @@ export class AdbcAdapter implements DbtAdapter {
       const actualType = await this.athenaRelationTableType(snapshot.relation);
       const configuredType = this.athenaTableType(config);
       if (actualType !== undefined && actualType !== configuredType) {
-        throw new DbtError(`Athena snapshot target ${snapshot.relation.identifier} is ${actualType} but table_type is configured as ${configuredType}`, { code: "INVALID_SNAPSHOT_TARGET" });
+        throw new DbtError(`Athena snapshot target ${snapshot.relation.identifier} is ${actualType} but table_type is configured as ${configuredType}`, {
+          code: "INVALID_SNAPSHOT_TARGET",
+        });
       }
     }
 
@@ -4262,7 +4686,10 @@ export class AdbcAdapter implements DbtAdapter {
       const actualFormat = await this.snapshotRelationFileFormat(snapshot.relation);
       const allowedFormats = this.type === "databricks" ? ["delta", "hudi"] : ["delta", "iceberg", "hudi"];
       if (!actualFormat || !allowedFormats.includes(actualFormat)) {
-        throw new DbtError(`${this.type} snapshot target ${snapshot.relation.identifier} must use ${allowedFormats.join(", ")}; found ${JSON.stringify(actualFormat ?? "unknown")}`, { code: "UNSUPPORTED_SNAPSHOT_FORMAT" });
+        throw new DbtError(
+          `${this.type} snapshot target ${snapshot.relation.identifier} must use ${allowedFormats.join(", ")}; found ${JSON.stringify(actualFormat ?? "unknown")}`,
+          { code: "UNSUPPORTED_SNAPSHOT_FORMAT" },
+        );
       }
     }
 
@@ -4270,21 +4697,25 @@ export class AdbcAdapter implements DbtAdapter {
     const targetNames = new Set(targetColumns.map((column) => column.name));
     const missingMetadata = [validFrom, validTo, scdId, updatedAtColumn].filter((name) => !targetNames.has(name));
     if (missingMetadata.length > 0) {
-      throw new DbtError(`Snapshot target ${snapshot.relation.identifier} is missing metadata columns: ${missingMetadata.join(", ")}`, { code: "INVALID_SNAPSHOT_TARGET" });
+      throw new DbtError(`Snapshot target ${snapshot.relation.identifier} is missing metadata columns: ${missingMetadata.join(", ")}`, {
+        code: "INVALID_SNAPSHOT_TARGET",
+      });
     }
     for (const column of sourceColumns) {
       if (!targetNames.has(column.name)) {
-        const addColumnSql = this.type === "spark" || this.type === "databricks"
-          ? `ALTER TABLE ${relation} ADD COLUMNS (${this.quote(column.name)} ${column.type})`
-          : `ALTER TABLE ${relation} ADD COLUMN ${this.quote(column.name)} ${column.type}`;
+        const addColumnSql =
+          this.type === "spark" || this.type === "databricks"
+            ? `ALTER TABLE ${relation} ADD COLUMNS (${this.quote(column.name)} ${column.type})`
+            : `ALTER TABLE ${relation} ADD COLUMN ${this.quote(column.name)} ${column.type}`;
         await this.execute(addColumnSql);
         targetNames.add(column.name);
       }
     }
     if (snapshotHasDeletes && !targetNames.has(isDeleted)) {
-      const addDeletedColumnSql = this.type === "spark" || this.type === "databricks"
-        ? `ALTER TABLE ${relation} ADD COLUMNS (${this.quote(isDeleted)} BOOLEAN)`
-        : `ALTER TABLE ${relation} ADD COLUMN ${this.quote(isDeleted)} BOOLEAN`;
+      const addDeletedColumnSql =
+        this.type === "spark" || this.type === "databricks"
+          ? `ALTER TABLE ${relation} ADD COLUMNS (${this.quote(isDeleted)} BOOLEAN)`
+          : `ALTER TABLE ${relation} ADD COLUMN ${this.quote(isDeleted)} BOOLEAN`;
       await this.execute(addDeletedColumnSql);
       if (!(this.type === "athena" && this.athenaTableType(config) === "hive")) {
         await this.execute(`UPDATE ${relation} SET ${this.quote(isDeleted)} = FALSE WHERE ${this.quote(isDeleted)} IS NULL`);
@@ -4292,15 +4723,18 @@ export class AdbcAdapter implements DbtAdapter {
       targetNames.add(isDeleted);
     }
     const stageQuery = `WITH dbt_snapshot_source AS (${sql})\n${branches.join("\nUNION ALL\n")}`;
-    const mergeActive = validToCurrent === undefined
-      ? `dbt_target.${this.quote(validTo)} IS NULL`
-      : `(dbt_target.${this.quote(validTo)} = ${validToCurrent} OR dbt_target.${this.quote(validTo)} IS NULL)`;
-    const updateClause = this.type === "exasol"
-      ? `WHEN MATCHED THEN UPDATE SET ${this.quote(validTo)} = dbt_stage.${this.quote(validTo)} WHERE ${mergeActive} AND dbt_stage.${this.quote(changeType)} = 'update'`
-      : `WHEN MATCHED AND ${mergeActive} AND dbt_stage.${this.quote(changeType)} = 'update' THEN UPDATE SET ${this.quote(validTo)} = dbt_stage.${this.quote(validTo)}`;
-    const insertClause = this.type === "exasol"
-      ? `WHEN NOT MATCHED THEN INSERT (${insertColumns.map((name) => this.quote(name)).join(", ")}) VALUES (${insertColumns.map((name) => `dbt_stage.${this.quote(name)}`).join(", ")}) WHERE dbt_stage.${this.quote(changeType)} = 'insert'`
-      : `WHEN NOT MATCHED AND dbt_stage.${this.quote(changeType)} = 'insert' THEN INSERT (${insertColumns.map((name) => this.quote(name)).join(", ")}) VALUES (${insertColumns.map((name) => `dbt_stage.${this.quote(name)}`).join(", ")})`;
+    const mergeActive =
+      validToCurrent === undefined
+        ? `dbt_target.${this.quote(validTo)} IS NULL`
+        : `(dbt_target.${this.quote(validTo)} = ${validToCurrent} OR dbt_target.${this.quote(validTo)} IS NULL)`;
+    const updateClause =
+      this.type === "exasol"
+        ? `WHEN MATCHED THEN UPDATE SET ${this.quote(validTo)} = dbt_stage.${this.quote(validTo)} WHERE ${mergeActive} AND dbt_stage.${this.quote(changeType)} = 'update'`
+        : `WHEN MATCHED AND ${mergeActive} AND dbt_stage.${this.quote(changeType)} = 'update' THEN UPDATE SET ${this.quote(validTo)} = dbt_stage.${this.quote(validTo)}`;
+    const insertClause =
+      this.type === "exasol"
+        ? `WHEN NOT MATCHED THEN INSERT (${insertColumns.map((name) => this.quote(name)).join(", ")}) VALUES (${insertColumns.map((name) => `dbt_stage.${this.quote(name)}`).join(", ")}) WHERE dbt_stage.${this.quote(changeType)} = 'insert'`
+        : `WHEN NOT MATCHED AND dbt_stage.${this.quote(changeType)} = 'insert' THEN INSERT (${insertColumns.map((name) => this.quote(name)).join(", ")}) VALUES (${insertColumns.map((name) => `dbt_stage.${this.quote(name)}`).join(", ")})`;
     if (this.type === "clickhouse") {
       await this.clickhouseSnapshotMerge({
         relation: snapshot.relation,
@@ -4309,12 +4743,20 @@ export class AdbcAdapter implements DbtAdapter {
         scdId,
         validTo,
         changeType,
-        modelConfig: config
+        modelConfig: config,
       });
       return;
     }
     if (this.type === "athena" && this.athenaTableType(config) === "hive") {
-      await this.replaceAthenaHiveSnapshot({ relation: snapshot.relation, stageQuery, insertColumns, scdId, changeType, ...(snapshotHasDeletes ? { isDeleted } : {}), modelConfig: config });
+      await this.replaceAthenaHiveSnapshot({
+        relation: snapshot.relation,
+        stageQuery,
+        insertColumns,
+        scdId,
+        changeType,
+        ...(snapshotHasDeletes ? { isDeleted } : {}),
+        modelConfig: config,
+      });
       return;
     }
     const stageName = this.quote(`__dbt_snapshot_${randomUUID().replaceAll("-", "")}`);
@@ -4322,8 +4764,12 @@ export class AdbcAdapter implements DbtAdapter {
       await this.execute(`CREATE TEMP TABLE ${stageName} AS ${stageQuery}`);
       try {
         await this.execute("BEGIN TRANSACTION");
-        await this.execute(`UPDATE ${relation} AS dbt_target SET ${this.quote(validTo)} = dbt_stage.${this.quote(validTo)} FROM ${stageName} AS dbt_stage WHERE dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} AND ${mergeActive} AND dbt_stage.${this.quote(changeType)} = 'update'`);
-        await this.execute(`INSERT INTO ${relation} (${insertColumns.map((name) => this.quote(name)).join(", ")}) SELECT ${insertColumns.map((name) => `dbt_stage.${this.quote(name)}`).join(", ")} FROM ${stageName} AS dbt_stage WHERE dbt_stage.${this.quote(changeType)} = 'insert' AND NOT EXISTS (SELECT 1 FROM ${relation} AS dbt_target WHERE dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)})`);
+        await this.execute(
+          `UPDATE ${relation} AS dbt_target SET ${this.quote(validTo)} = dbt_stage.${this.quote(validTo)} FROM ${stageName} AS dbt_stage WHERE dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} AND ${mergeActive} AND dbt_stage.${this.quote(changeType)} = 'update'`,
+        );
+        await this.execute(
+          `INSERT INTO ${relation} (${insertColumns.map((name) => this.quote(name)).join(", ")}) SELECT ${insertColumns.map((name) => `dbt_stage.${this.quote(name)}`).join(", ")} FROM ${stageName} AS dbt_stage WHERE dbt_stage.${this.quote(changeType)} = 'insert' AND NOT EXISTS (SELECT 1 FROM ${relation} AS dbt_target WHERE dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)})`,
+        );
         await this.execute("COMMIT");
       } catch (error) {
         await this.execute("ROLLBACK").catch(() => undefined);
@@ -4336,7 +4782,9 @@ export class AdbcAdapter implements DbtAdapter {
     if (this.type === "spark" || this.type === "databricks") {
       await this.execute(`CREATE OR REPLACE TEMP VIEW ${stageName} AS ${stageQuery}`);
       try {
-        await this.execute(`MERGE INTO ${relation} AS dbt_target USING ${stageName} AS dbt_stage ON dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} ${updateClause} ${insertClause}`);
+        await this.execute(
+          `MERGE INTO ${relation} AS dbt_target USING ${stageName} AS dbt_stage ON dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} ${updateClause} ${insertClause}`,
+        );
       } finally {
         await this.execute(`DROP VIEW IF EXISTS ${stageName}`).catch(() => undefined);
       }
@@ -4344,7 +4792,9 @@ export class AdbcAdapter implements DbtAdapter {
     }
     const mergeSource = `(${stageQuery})`;
     const aliasKeyword = this.type === "exasol" ? "" : " AS";
-    await this.execute(`MERGE INTO ${relation}${aliasKeyword} dbt_target USING ${mergeSource}${aliasKeyword} dbt_stage ON dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} ${updateClause} ${insertClause}`);
+    await this.execute(
+      `MERGE INTO ${relation}${aliasKeyword} dbt_target USING ${mergeSource}${aliasKeyword} dbt_stage ON dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} ${updateClause} ${insertClause}`,
+    );
   }
 
   private async clickhouseSnapshotMerge(options: {
@@ -4369,14 +4819,22 @@ export class AdbcAdapter implements DbtAdapter {
     try {
       await this.createClickhouseTableFromQuery(stage, options.stageQuery, options.modelConfig);
       await this.execute(`CREATE TABLE ${upsertName} AS ${targetName}`);
-      await this.execute(`INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${insertColumns} FROM ${targetName} WHERE ${this.quote(options.scdId)} NOT IN (SELECT ${this.quote(options.scdId)} FROM ${stageName})${querySettings}`);
+      await this.execute(
+        `INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${insertColumns} FROM ${targetName} WHERE ${this.quote(options.scdId)} NOT IN (SELECT ${this.quote(options.scdId)} FROM ${stageName})${querySettings}`,
+      );
 
       const changedRows = `SELECT ${this.quote(options.scdId)}, ${this.quote(options.validTo)} FROM ${stageName} WHERE ${this.quote(options.changeType)} IN ('update', 'delete')`;
-      const updatedColumns = options.insertColumns.map((column) => column.toLowerCase() === options.validTo.toLowerCase()
-        ? `dbt_snapshot_changes.${this.quote(options.validTo)}`
-        : `dbt_snapshot_target.${this.quote(column)}`);
-      await this.execute(`INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${updatedColumns.join(", ")} FROM ${targetName} AS dbt_snapshot_target INNER JOIN (${changedRows}) AS dbt_snapshot_changes ON dbt_snapshot_target.${this.quote(options.scdId)} = dbt_snapshot_changes.${this.quote(options.scdId)}${querySettings}`);
-      await this.execute(`INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${insertColumns} FROM ${stageName} WHERE ${this.quote(options.changeType)} = 'insert'${querySettings}`);
+      const updatedColumns = options.insertColumns.map((column) =>
+        column.toLowerCase() === options.validTo.toLowerCase()
+          ? `dbt_snapshot_changes.${this.quote(options.validTo)}`
+          : `dbt_snapshot_target.${this.quote(column)}`,
+      );
+      await this.execute(
+        `INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${updatedColumns.join(", ")} FROM ${targetName} AS dbt_snapshot_target INNER JOIN (${changedRows}) AS dbt_snapshot_changes ON dbt_snapshot_target.${this.quote(options.scdId)} = dbt_snapshot_changes.${this.quote(options.scdId)}${querySettings}`,
+      );
+      await this.execute(
+        `INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${insertColumns} FROM ${stageName} WHERE ${this.quote(options.changeType)} = 'insert'${querySettings}`,
+      );
 
       const database = options.relation.schema ?? this.defaultSchema() ?? options.relation.database ?? this.defaultDatabase() ?? "default";
       let atomicDatabase = false;
@@ -4414,9 +4872,14 @@ export class AdbcAdapter implements DbtAdapter {
   private async snapshotRelationFileFormat(relation: RelationParts): Promise<string | undefined> {
     const result = await this.execute(`DESCRIBE TABLE EXTENDED ${this.renderRelation(relation)}`, { fetch: true });
     for (const row of result.rows) {
-      const label = String(row[0] ?? "").trim().replace(/:$/, "").toLowerCase();
+      const label = String(row[0] ?? "")
+        .trim()
+        .replace(/:$/, "")
+        .toLowerCase();
       if (label === "provider" || label === "format") {
-        const format = String(row[1] ?? "").trim().toLowerCase();
+        const format = String(row[1] ?? "")
+          .trim()
+          .toLowerCase();
         if (format) return format;
       }
     }
@@ -4438,28 +4901,25 @@ export class AdbcAdapter implements DbtAdapter {
     const delimiter = typeof config.delimiter === "string" ? config.delimiter : ",";
     const quote = typeof config.quote === "string" ? config.quote : '"';
     const escape = typeof config.escape === "string" ? config.escape : quote;
-    const csvRows = [
-      seed.columns,
-      ...(empty ? [] : seed.rows.map((row) => row.map((value) => nullValues.has(value) ? "" : value)))
-    ];
+    const csvRows = [seed.columns, ...(empty ? [] : seed.rows.map((row) => row.map((value) => (nullValues.has(value) ? "" : value))))];
     const body = new TextEncoder().encode(serializeSeedCsvTable(csvRows, delimiter, quote, escape));
     const uploadArgs = mapping(
-      config.seed_s3_upload_args ?? config.seedS3UploadArgs
-        ?? this.profile?.target.seed_s3_upload_args ?? this.profile?.target.seedS3UploadArgs
+      config.seed_s3_upload_args ?? config.seedS3UploadArgs ?? this.profile?.target.seed_s3_upload_args ?? this.profile?.target.seedS3UploadArgs,
     );
     const aws = this.athenaAws();
     let uploadAttempted = false;
     let loadFailed = false;
+    let loadError: unknown;
     try {
       uploadAttempted = true;
       await aws.uploadSeedCsv(stagingLocation, "seed.csv", body, uploadArgs);
       const serdeLiteral = (value: string): string => `'${value.replaceAll("\\", "\\\\").replaceAll("'", "''")}'`;
       const stagingDefinitions = columns.map((column) => `${this.quote(column.name)} STRING`).join(", ");
       await this.execute(
-        `CREATE EXTERNAL TABLE ${this.renderRelation(stagingRelation)} (${stagingDefinitions}) `
-        + `ROW FORMAT SERDE 'org.apache.hadoop.hive.serde2.OpenCSVSerde' `
-        + `WITH SERDEPROPERTIES ('separatorChar' = ${serdeLiteral(delimiter)}, 'quoteChar' = ${serdeLiteral(quote)}, 'escapeChar' = ${serdeLiteral(escape)}) `
-        + `STORED AS TEXTFILE LOCATION ${stringLiteral(stagingLocation)} TBLPROPERTIES ('skip.header.line.count' = '1')`
+        `CREATE EXTERNAL TABLE ${this.renderRelation(stagingRelation)} (${stagingDefinitions}) ` +
+          `ROW FORMAT SERDE 'org.apache.hadoop.hive.serde2.OpenCSVSerde' ` +
+          `WITH SERDEPROPERTIES ('separatorChar' = ${serdeLiteral(delimiter)}, 'quoteChar' = ${serdeLiteral(quote)}, 'escapeChar' = ${serdeLiteral(escape)}) ` +
+          `STORED AS TEXTFILE LOCATION ${stringLiteral(stagingLocation)} TBLPROPERTIES ('skip.header.line.count' = '1')`,
       );
       const timestampFormats = [
         "%Y-%m-%d %H:%i:%s",
@@ -4476,33 +4936,38 @@ export class AdbcAdapter implements DbtAdapter {
         "%Y-%m-%dT%H:%i:%s",
         "%Y-%m-%d %H:%i",
         "%Y-%m-%dT%H:%i",
-        "%Y-%m-%d"
+        "%Y-%m-%d",
       ];
-      const projection = columns.map((column) => {
-        const source = `dbt_athena_seed_source.${this.quote(column.name)}`;
-        const value = `NULLIF(${source}, '')`;
-        const targetType = /^string$/i.test(column.type) ? "VARCHAR" : column.type;
-        const cast = /^timestamp(?:\s*\(\s*\d+\s*\))?$/i.test(column.type)
-          ? `COALESCE(${timestampFormats.map((format) => `TRY(date_parse(${value}, ${stringLiteral(format)}))`).join(", ")})`
-          : `CAST(${value} AS ${targetType})`;
-        return `${cast} AS ${this.quote(column.name)}`;
-      }).join(", ");
+      const projection = columns
+        .map((column) => {
+          const source = `dbt_athena_seed_source.${this.quote(column.name)}`;
+          const value = `NULLIF(${source}, '')`;
+          const targetType = /^string$/i.test(column.type) ? "VARCHAR" : column.type;
+          const cast = /^timestamp(?:\s*\(\s*\d+\s*\))?$/i.test(column.type)
+            ? `COALESCE(${timestampFormats.map((format) => `TRY(date_parse(${value}, ${stringLiteral(format)}))`).join(", ")})`
+            : `CAST(${value} AS ${targetType})`;
+          return `${cast} AS ${this.quote(column.name)}`;
+        })
+        .join(", ");
       const select = `SELECT ${projection} FROM ${this.renderRelation(stagingRelation)} AS dbt_athena_seed_source`;
       const ctasQuery = await this.athenaCtasQuery(select, config);
       await this.execute(`CREATE TABLE ${this.renderRelation(relation)}${ctasOptions} AS\n${ctasQuery}`);
     } catch (error) {
       loadFailed = true;
-      throw error;
-    } finally {
-      const cleanup = await Promise.allSettled([
-        this.dropRelation(stagingRelation, { native_drop: true }),
-        ...(uploadAttempted ? [aws.deleteS3Prefix(stagingLocation)] : [])
-      ]);
-      const cleanupErrors = cleanup.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-      if (cleanupErrors.length > 0 && !loadFailed) {
-        const message = cleanupErrors.map((error) => error instanceof Error ? error.message : String(error)).join("; ");
-        throw new DbtError(`Athena seed loaded, but its temporary S3 data could not be fully removed: ${message}`, { code: "ATHENA_SEED_CLEANUP_FAILED", cause: cleanupErrors[0] });
-      }
+      loadError = error;
+    }
+    const cleanup = await Promise.allSettled([
+      this.dropRelation(stagingRelation, { native_drop: true }),
+      ...(uploadAttempted ? [aws.deleteS3Prefix(stagingLocation)] : []),
+    ]);
+    const cleanupErrors = cleanup.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+    if (loadFailed) throw loadError;
+    if (cleanupErrors.length > 0) {
+      const message = cleanupErrors.map((error) => (error instanceof Error ? error.message : String(error))).join("; ");
+      throw new DbtError(`Athena seed loaded, but its temporary S3 data could not be fully removed: ${message}`, {
+        code: "ATHENA_SEED_CLEANUP_FAILED",
+        cause: cleanupErrors[0],
+      });
     }
   }
 
@@ -4512,24 +4977,34 @@ export class AdbcAdapter implements DbtAdapter {
     const seed = parseSeedCsv(await readFile(options.filePath, "utf8"), config);
     const columnTypes = mapping(config.columnTypes ?? config.column_types);
     const nullValuesValue = config.null_values ?? config.nullValues ?? [""];
-    const nullValues = new Set(typeof nullValuesValue === "string" ? [nullValuesValue] : Array.isArray(nullValuesValue) ? nullValuesValue.filter((value): value is string => typeof value === "string") : []);
+    const nullValues = new Set(
+      typeof nullValuesValue === "string"
+        ? [nullValuesValue]
+        : Array.isArray(nullValuesValue)
+          ? nullValuesValue.filter((value): value is string => typeof value === "string")
+          : [],
+    );
     const columns = seed.columns.map((name, index) => ({
       name,
-      type: typeof columnTypes[name] === "string" && String(columnTypes[name]).trim().length > 0
-        ? String(columnTypes[name])
-        : inferSeedType(seed.rows.map((row) => row[index] ?? ""), this.type)
+      type:
+        typeof columnTypes[name] === "string" && String(columnTypes[name]).trim().length > 0
+          ? this.type === "bigquery"
+            ? normalizeBigQuerySeedType(String(columnTypes[name]))
+            : String(columnTypes[name])
+          : inferSeedType(
+              seed.rows.map((row) => row[index] ?? ""),
+              this.type,
+            ),
     }));
-    const athenaSeedByS3 = this.type === "athena" && !enabled(
-      config.seed_by_insert ?? config.seedByInsert ?? this.profile?.target.seed_by_insert ?? this.profile?.target.seedByInsert
-    );
-    const multilineSeedRow = athenaSeedByS3 && options.empty !== true
-      ? seed.rows.findIndex((row) => row.some((value) => /[\r\n]/.test(value)))
-      : -1;
+    const athenaSeedByS3 =
+      this.type === "athena" &&
+      !enabled(config.seed_by_insert ?? config.seedByInsert ?? this.profile?.target.seed_by_insert ?? this.profile?.target.seedByInsert);
+    const multilineSeedRow = athenaSeedByS3 && options.empty !== true ? seed.rows.findIndex((row) => row.some((value) => /[\r\n]/.test(value))) : -1;
     if (multilineSeedRow >= 0) {
       const sourceRow = multilineSeedRow + (config.header === false ? 1 : 2);
       throw new DbtError(
         `Athena S3 seed uploads cannot read embedded line breaks in row ${sourceRow}; set seed_by_insert: true to load this seed with SQL statements`,
-        { code: "INVALID_SEED_CSV" }
+        { code: "INVALID_SEED_CSV" },
       );
     }
     const athenaSeedCtasOptions = athenaSeedByS3 ? await this.athenaCtasOptions(options.relation, config) : undefined;
@@ -4545,7 +5020,7 @@ export class AdbcAdapter implements DbtAdapter {
         config,
         nullValues,
         empty: options.empty === true,
-        ctasOptions: athenaSeedCtasOptions!
+        ctasOptions: athenaSeedCtasOptions!,
       });
       return;
     }
@@ -4558,7 +5033,8 @@ export class AdbcAdapter implements DbtAdapter {
         await this.execute(`CREATE EXTERNAL TABLE ${relation} (${definitions}) STORED AS PARQUET LOCATION ${stringLiteral(location)}`);
       }
     } else {
-      await this.execute(`CREATE TABLE ${relation} (${definitions})`);
+      const tableOptions = this.type === "bigquery" ? this.bigQueryResourceTagsConfig(config) : "";
+      await this.execute(`CREATE TABLE ${relation} (${definitions})${tableOptions}`);
     }
     const names = columns.map((column) => this.quote(column.name)).join(", ");
     const insertPrefix = `INSERT INTO ${relation} (${names}) VALUES `;
@@ -4576,36 +5052,41 @@ export class AdbcAdapter implements DbtAdapter {
     for (let rowIndex = 0; !options.empty && rowIndex < seed.rows.length; rowIndex += 1) {
       if (batchValues.length >= 200) await flushSeedBatch();
       const row = seed.rows[rowIndex]!;
-      const rowValue = `(${row.map((value, index) => {
-        if (nullValues.has(value)) return "NULL";
-        const type = columns[index]?.type ?? "";
-        if (/^(?:true|false)$/i.test(value) && /bool/i.test(type)) return value.toLowerCase();
-        if (isNumericType(type) && /^[-+]?(?:\d+\.?\d*|\d*\.\d+)(?:[eE][-+]?\d+)?$/.test(value)) return value;
-        if (this.type === "exasol" && /^(?:date|timestamp(?:\s*\(\s*\d+\s*\))?|hashtype(?:\s*\([^)]*\))?)$/i.test(type)) {
-          const timestamp = /^timestamp/i.test(type) && exasolTimestampFormat === undefined
-            ? /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?(?:\.(\d+))?$/.exec(value)
-            : undefined;
-          const fraction = timestamp?.[4] ?? "";
-          const typedValue = timestamp
-            ? `${timestamp[1]}T${timestamp[2]}:${timestamp[3] ?? "00"}.${fraction.padEnd(6, "0")}`
-            : value;
-          return `CAST(${stringLiteral(typedValue)} AS ${type})`;
-        }
-        if (this.type === "athena" && /^(?:tinyint|smallint|int|integer|bigint|float|real|double|decimal(?:\s*\([^)]*\))?|date|timestamp)$/i.test(type)) {
-          return `CAST(${stringLiteral(value)} AS ${type})`;
-        }
-        return stringLiteral(value);
-      }).join(", ")})`;
+      const rowValue = `(${row
+        .map((value, index) => {
+          if (nullValues.has(value)) return "NULL";
+          const type = columns[index]?.type ?? "";
+          if (/^(?:true|false)$/i.test(value) && /bool/i.test(type)) return value.toLowerCase();
+          if (isNumericType(type) && /^[-+]?(?:\d+\.?\d*|\d*\.\d+)(?:[eE][-+]?\d+)?$/.test(value)) return value;
+          if (this.type === "exasol" && /^(?:date|timestamp(?:\s*\(\s*\d+\s*\))?|hashtype(?:\s*\([^)]*\))?)$/i.test(type)) {
+            const timestamp =
+              /^timestamp/i.test(type) && exasolTimestampFormat === undefined
+                ? /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?(?:\.(\d+))?$/.exec(value)
+                : undefined;
+            const fraction = timestamp?.[4] ?? "";
+            const typedValue = timestamp ? `${timestamp[1]}T${timestamp[2]}:${timestamp[3] ?? "00"}.${fraction.padEnd(6, "0")}` : value;
+            return `CAST(${stringLiteral(typedValue)} AS ${type})`;
+          }
+          if (this.type === "athena" && /^(?:tinyint|smallint|int|integer|bigint|float|real|double|decimal(?:\s*\([^)]*\))?|date|timestamp)$/i.test(type)) {
+            return `CAST(${stringLiteral(value)} AS ${type})`;
+          }
+          return stringLiteral(value);
+        })
+        .join(", ")})`;
       const separatorLength = batchValues.length > 0 ? 2 : 0;
       const rowBytes = textEncoder.encode(rowValue).byteLength;
       if (this.type === "athena" && statementLength + separatorLength + rowBytes > maxAthenaStatementBytes) {
         if (batchValues.length === 0) {
-          throw new DbtError(`Athena seed row ${rowIndex + 1} exceeds the ${maxAthenaStatementBytes}-byte insert statement limit`, { code: "SEED_ROW_TOO_LARGE" });
+          throw new DbtError(`Athena seed row ${rowIndex + 1} exceeds the ${maxAthenaStatementBytes}-byte insert statement limit`, {
+            code: "SEED_ROW_TOO_LARGE",
+          });
         }
         await flushSeedBatch();
       }
       if (this.type === "athena" && insertPrefixBytes + rowBytes > maxAthenaStatementBytes) {
-        throw new DbtError(`Athena seed row ${rowIndex + 1} exceeds the ${maxAthenaStatementBytes}-byte insert statement limit`, { code: "SEED_ROW_TOO_LARGE" });
+        throw new DbtError(`Athena seed row ${rowIndex + 1} exceeds the ${maxAthenaStatementBytes}-byte insert statement limit`, {
+          code: "SEED_ROW_TOO_LARGE",
+        });
       }
       if (batchValues.length > 0) statementLength += 2;
       batchValues.push(rowValue);
@@ -4621,36 +5102,49 @@ export class AdbcAdapter implements DbtAdapter {
     }
     const queryColumns = await this.getColumnsInQuery(sql, sqlHeader);
     const expectedColumns = contract.columns.map((column) => column.name);
-    if (queryColumns.length !== expectedColumns.length || expectedColumns.some((name, index) => queryColumns[index]?.name.toLowerCase() !== name.toLowerCase())) {
+    if (
+      queryColumns.length !== expectedColumns.length ||
+      expectedColumns.some((name, index) => queryColumns[index]?.name.toLowerCase() !== name.toLowerCase())
+    ) {
       throw new DbtError(`Model query columns do not match the enforced contract for ${relation.identifier}`, { code: "MODEL_CONTRACT_MISMATCH" });
     }
     const ingestionPartitionField = this.type === "bigquery" ? this.bigQueryIngestionPartitionField(modelConfig) : undefined;
-    const ingestionPartitionColumn = ingestionPartitionField === undefined
-      ? undefined
-      : queryColumns.find((column) => column.name.toLowerCase() === ingestionPartitionField.toLowerCase());
+    const ingestionPartitionColumn =
+      ingestionPartitionField === undefined ? undefined : queryColumns.find((column) => column.name.toLowerCase() === ingestionPartitionField.toLowerCase());
     if (ingestionPartitionField !== undefined && !ingestionPartitionColumn) {
-      throw new DbtError(`BigQuery ingestion partition field ${JSON.stringify(ingestionPartitionField)} is not returned by the model query`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      throw new DbtError(`BigQuery ingestion partition field ${JSON.stringify(ingestionPartitionField)} is not returned by the model query`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
     }
-    const physicalContractColumns = ingestionPartitionField === undefined
-      ? contract.columns
-      : contract.columns.filter((column) => column.name.toLowerCase() !== ingestionPartitionField.toLowerCase());
+    const physicalContractColumns =
+      ingestionPartitionField === undefined
+        ? contract.columns
+        : contract.columns.filter((column) => column.name.toLowerCase() !== ingestionPartitionField.toLowerCase());
     if (ingestionPartitionField !== undefined && physicalContractColumns.length === 0) {
       throw new DbtError("BigQuery ingestion-time partitioned tables require at least one stored model column", { code: "INVALID_INCREMENTAL_CONFIG" });
     }
     await this.dropRelation(relation, modelConfig);
-    const tableContract = ingestionPartitionField === undefined
-      ? contract
-      : {
-        ...contract,
-        columns: physicalContractColumns
-      };
+    const tableContract =
+      ingestionPartitionField === undefined
+        ? contract
+        : {
+            ...contract,
+            columns: physicalContractColumns,
+          };
     const schema = renderContractTableSchema(this, tableContract);
     const snowflakeTableConfig = this.type === "snowflake" ? this.snowflakeIcebergConfig(modelConfig, relation) : undefined;
     const tableKind = snowflakeTableConfig === undefined ? "TABLE" : "ICEBERG TABLE";
-    const tableConfig = snowflakeTableConfig ?? (this.type === "bigquery" ? this.bigQueryTableConfig(modelConfig, relation)
-      : this.type === "clickhouse" ? this.clickhouseTableConfig(modelConfig)
-        : this.type === "databricks" ? await this.databricksTableConfig(modelConfig, relation)
-          : this.type === "athena" ? "" : "");
+    const tableConfig =
+      snowflakeTableConfig ??
+      (this.type === "bigquery"
+        ? this.bigQueryTableConfig(modelConfig, relation)
+        : this.type === "clickhouse"
+          ? this.clickhouseTableConfig(modelConfig)
+          : this.type === "databricks"
+            ? await this.databricksTableConfig(modelConfig, relation)
+            : this.type === "athena"
+              ? ""
+              : "");
     if (this.type === "athena") {
       const tableType = this.athenaTableType(modelConfig);
       const location = this.athenaTableLocation(relation, modelConfig);
@@ -4658,30 +5152,39 @@ export class AdbcAdapter implements DbtAdapter {
       const partitionColumns = this.athenaPartitionColumns(modelConfig);
       const partitionSet = new Set(partitionColumns.map((column) => column.toLowerCase()));
       if (tableType === "iceberg") {
-        const partitioning = partitionSpecs.length > 0
-          ? ` PARTITIONED BY (${partitionSpecs.map((spec) => this.athenaIcebergPartitionExpression(spec)).join(", ")})`
-          : "";
-        await this.execute(`CREATE TABLE ${this.renderRelation(relation)} (${schema})${partitioning} LOCATION ${stringLiteral(location)} TBLPROPERTIES ('table_type' = 'ICEBERG')`);
+        const partitioning =
+          partitionSpecs.length > 0 ? ` PARTITIONED BY (${partitionSpecs.map((spec) => this.athenaIcebergPartitionExpression(spec)).join(", ")})` : "";
+        await this.execute(
+          `CREATE TABLE ${this.renderRelation(relation)} (${schema})${partitioning} LOCATION ${stringLiteral(location)} TBLPROPERTIES ('table_type' = 'ICEBERG')`,
+        );
       } else {
         const dataColumns = contract.columns.filter((column) => !partitionSet.has(column.name.toLowerCase()));
-        if (dataColumns.length === 0) throw new DbtError("Athena Hive contract tables require at least one non-partition column", { code: "INVALID_MODEL_CONFIG" });
-        const partitionDefinitions = contract.columns.filter((column) => partitionSet.has(column.name.toLowerCase()))
+        if (dataColumns.length === 0)
+          throw new DbtError("Athena Hive contract tables require at least one non-partition column", { code: "INVALID_MODEL_CONFIG" });
+        const partitionDefinitions = contract.columns
+          .filter((column) => partitionSet.has(column.name.toLowerCase()))
           .map((column) => `${this.quote(column.name)} ${column.dataType.trim()}`);
         const dataDefinitions = dataColumns.map((column) => `${this.quote(column.name)} ${column.dataType.trim()}`);
         const partitioning = partitionDefinitions.length > 0 ? ` PARTITIONED BY (${partitionDefinitions.join(", ")})` : "";
-        await this.execute(`CREATE EXTERNAL TABLE ${this.renderRelation(relation)} (${dataDefinitions.join(", ")})${partitioning} STORED AS PARQUET LOCATION ${stringLiteral(location)}`);
+        await this.execute(
+          `CREATE EXTERNAL TABLE ${this.renderRelation(relation)} (${dataDefinitions.join(", ")})${partitioning} STORED AS PARQUET LOCATION ${stringLiteral(location)}`,
+        );
       }
     } else {
       await this.execute(`CREATE ${tableKind} ${this.renderRelation(relation)} (${schema})${tableConfig}`);
     }
     if (ingestionPartitionField !== undefined) {
-      const physicalColumns = physicalContractColumns
-        .map((column) => ({ name: column.name, type: column.dataType }));
+      const physicalColumns = physicalContractColumns.map((column) => ({ name: column.name, type: column.dataType }));
       await this.insertBigQueryIngestionRows(relation, sql, physicalColumns, ingestionPartitionColumn?.name ?? ingestionPartitionField, sqlHeader);
       return;
     }
     const querySettings = this.type === "clickhouse" ? this.clickhouseQuerySettings(modelConfig) : "";
-    await this.execute(withSqlHeader(sqlHeader, `INSERT INTO ${this.renderRelation(relation)} (${expectedColumns.map((name) => this.quote(name)).join(", ")})\n${sql}${querySettings}`));
+    await this.execute(
+      withSqlHeader(
+        sqlHeader,
+        `INSERT INTO ${this.renderRelation(relation)} (${expectedColumns.map((name) => this.quote(name)).join(", ")})\n${sql}${querySettings}`,
+      ),
+    );
     await this.applyExasolTableConfiguration(relation, modelConfig, contract);
   }
 
@@ -4693,7 +5196,8 @@ export class AdbcAdapter implements DbtAdapter {
     const field = stringValue(partition.field);
     if (!field) throw new DbtError("BigQuery ingestion-time partitioning requires partition_by.field", { code: "INVALID_INCREMENTAL_CONFIG" });
     const dataType = (stringValue(partition.data_type ?? partition.dataType) ?? "timestamp").toLowerCase();
-    if (dataType !== "timestamp") throw new DbtError("BigQuery ingestion-time partitioning requires data_type timestamp", { code: "INVALID_INCREMENTAL_CONFIG" });
+    if (dataType !== "timestamp")
+      throw new DbtError("BigQuery ingestion-time partitioning requires data_type timestamp", { code: "INVALID_INCREMENTAL_CONFIG" });
     return field;
   }
 
@@ -4724,7 +5228,10 @@ export class AdbcAdapter implements DbtAdapter {
     if (!truncation) throw new DbtError(`BigQuery does not support partition data type ${JSON.stringify(dataType)}`, { code: "INVALID_INCREMENTAL_CONFIG" });
     const granularity = (stringValue(partition.granularity) ?? "day").toUpperCase();
     const validGranularities = dataType === "date" ? ["DAY", "MONTH", "YEAR"] : ["HOUR", "DAY", "MONTH", "YEAR"];
-    if (!validGranularities.includes(granularity)) throw new DbtError(`BigQuery does not support ${granularity.toLowerCase()} partition granularity for ${dataType}`, { code: "INVALID_INCREMENTAL_CONFIG" });
+    if (!validGranularities.includes(granularity))
+      throw new DbtError(`BigQuery does not support ${granularity.toLowerCase()} partition granularity for ${dataType}`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
     return `${truncation}(${field}, ${granularity})`;
   }
 
@@ -4763,7 +5270,7 @@ export class AdbcAdapter implements DbtAdapter {
       }
       maxStaleness = {
         sql: maxStalenessValue.trim(),
-        signature
+        signature,
       };
     }
 
@@ -4773,7 +5280,9 @@ export class AdbcAdapter implements DbtAdapter {
       const partition = mapping(partitionValue);
       const ingestionPartitioning = partition.time_ingestion_partitioning ?? partition.timeIngestionPartitioning;
       if (ingestionPartitioning === true || partition.copy_partitions === true || partition.copyPartitions === true) {
-        throw new DbtError("BigQuery materialized_view partition_by does not support ingestion-time partitioning or copy_partitions", { code: "INVALID_MODEL_CONFIG" });
+        throw new DbtError("BigQuery materialized_view partition_by does not support ingestion-time partitioning or copy_partitions", {
+          code: "INVALID_MODEL_CONFIG",
+        });
       }
       const field = typeof partitionValue === "string" ? partitionValue.trim() : stringValue(partition.field)?.trim();
       if (!field) throw new DbtError("BigQuery materialized_view partition_by requires a field", { code: "INVALID_MODEL_CONFIG" });
@@ -4784,17 +5293,19 @@ export class AdbcAdapter implements DbtAdapter {
         const end = Number(range.end);
         const interval = Number(range.interval);
         if (![start, end, interval].every(Number.isSafeInteger) || start >= end || interval <= 0) {
-          throw new DbtError("BigQuery materialized_view int64 partition_by requires integer range start, end, and interval values", { code: "INVALID_MODEL_CONFIG" });
+          throw new DbtError("BigQuery materialized_view int64 partition_by requires integer range start, end, and interval values", {
+            code: "INVALID_MODEL_CONFIG",
+          });
         }
         partitionBy = {
           sql: this.bigQueryPartitionExpression(partitionValue),
-          signature: JSON.stringify(["range", field.toLowerCase(), start, end, interval])
+          signature: JSON.stringify(["range", field.toLowerCase(), start, end, interval]),
         };
       } else {
         const granularity = (stringValue(partition.granularity) ?? "day").toUpperCase();
         partitionBy = {
           sql: this.bigQueryPartitionExpression(partitionValue),
-          signature: JSON.stringify(["time", field.toLowerCase(), granularity])
+          signature: JSON.stringify(["time", field.toLowerCase(), granularity]),
         };
       }
     }
@@ -4840,7 +5351,7 @@ export class AdbcAdapter implements DbtAdapter {
       labels: stringMap(config.labels, "materialized_view labels"),
       resourceTags: stringMap(config.resource_tags ?? config.resourceTags, "materialized_view resource_tags"),
       ...(hoursToExpiration === undefined ? {} : { hoursToExpiration }),
-      ...(typeof kmsKeyNameValue === "string" && kmsKeyNameValue.length > 0 ? { kmsKeyName: kmsKeyNameValue } : {})
+      ...(typeof kmsKeyNameValue === "string" && kmsKeyNameValue.length > 0 ? { kmsKeyName: kmsKeyNameValue } : {}),
     };
   }
 
@@ -4853,10 +5364,18 @@ export class AdbcAdapter implements DbtAdapter {
     if (config.description !== undefined) options.push(`description=${stringLiteral(config.description)}`);
     else if (includeUnset) options.push("description=NULL");
     if (Object.keys(config.labels).length > 0) {
-      options.push(`labels=[${Object.entries(config.labels).map(([key, value]) => `(${stringLiteral(key)}, ${stringLiteral(value)})`).join(", ")}]`);
+      options.push(
+        `labels=[${Object.entries(config.labels)
+          .map(([key, value]) => `(${stringLiteral(key)}, ${stringLiteral(value)})`)
+          .join(", ")}]`,
+      );
     } else if (includeUnset) options.push("labels=NULL");
     if (Object.keys(config.resourceTags).length > 0) {
-      options.push(`tags=[${Object.entries(config.resourceTags).map(([key, value]) => `(${stringLiteral(key)}, ${stringLiteral(value)})`).join(", ")}]`);
+      options.push(
+        `tags=[${Object.entries(config.resourceTags)
+          .map(([key, value]) => `(${stringLiteral(key)}, ${stringLiteral(value)})`)
+          .join(", ")}]`,
+      );
     } else if (includeUnset) options.push("tags=NULL");
     if (config.hoursToExpiration !== undefined) {
       options.push(`expiration_timestamp=TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL ${config.hoursToExpiration} HOUR)`);
@@ -4885,7 +5404,7 @@ export class AdbcAdapter implements DbtAdapter {
 
   private bigQueryMaterializedViewChanges(
     table: Record<string, unknown>,
-    config: BigQueryMaterializedViewConfig
+    config: BigQueryMaterializedViewConfig,
   ): { changes: string[]; requiresReplacement: boolean; enableRefresh: boolean } {
     const materializedView = mapping(table.materializedView);
     const currentEnableRefresh = materializedView.enableRefresh !== false;
@@ -4913,13 +5432,13 @@ export class AdbcAdapter implements DbtAdapter {
         (stringValue(rangePartitioning.field) ?? "").toLowerCase(),
         Number(range.start),
         Number(range.end),
-        Number(range.interval)
+        Number(range.interval),
       ]);
     } else if (Object.keys(timePartitioning).length > 0) {
       currentPartitionSignature = JSON.stringify([
         "time",
         (stringValue(timePartitioning.field) ?? "").toLowerCase(),
-        (stringValue(timePartitioning.type) ?? "DAY").toUpperCase()
+        (stringValue(timePartitioning.type) ?? "DAY").toUpperCase(),
       ]);
     }
     if (config.partitionBy?.signature !== currentPartitionSignature) {
@@ -4927,7 +5446,9 @@ export class AdbcAdapter implements DbtAdapter {
       requiresReplacement = true;
     }
 
-    const currentClusters = stringList(mapping(table.clustering).fields).map((field) => field.toLowerCase()).sort();
+    const currentClusters = stringList(mapping(table.clustering).fields)
+      .map((field) => field.toLowerCase())
+      .sort();
     const desiredClusters = config.clusterBy.map((field) => field.toLowerCase()).sort();
     if (JSON.stringify(currentClusters) !== JSON.stringify(desiredClusters)) {
       changes.push("cluster_by");
@@ -4956,12 +5477,7 @@ export class AdbcAdapter implements DbtAdapter {
     await this.execute(`CALL BQ.REFRESH_MATERIALIZED_VIEW(${stringLiteral(`${project}.${dataset}.${relation.identifier}`)})`);
   }
 
-  private async createBigQueryMaterializedView(
-    relation: RelationParts,
-    sql: string,
-    modelConfig: ModelConfig,
-    fullRefresh: boolean
-  ): Promise<void> {
+  private async createBigQueryMaterializedView(relation: RelationParts, sql: string, modelConfig: ModelConfig, fullRefresh: boolean): Promise<void> {
     const config = this.bigQueryMaterializedViewConfig(modelConfig);
     const existing = await this.getRelationMetadata(relation);
     if (existing && existing.type !== "materialized_view") {
@@ -4973,13 +5489,13 @@ export class AdbcAdapter implements DbtAdapter {
       const { changes, requiresReplacement, enableRefresh } = this.bigQueryMaterializedViewChanges(table, config);
       if (changes.length > 0 && config.onConfigurationChange === "fail") {
         throw new DbtError(`Configuration changes detected for ${this.renderRelation(relation)}: ${changes.join(", ")}`, {
-          code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED"
+          code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED",
         });
       }
       if (changes.length > 0 && config.onConfigurationChange === "continue") {
         emitDbtWarning(
           "MaterializedViewConfigurationChange",
-          `Configuration changes were identified and on_configuration_change was set to continue for ${this.renderRelation(relation)}.`
+          `Configuration changes were identified and on_configuration_change was set to continue for ${this.renderRelation(relation)}.`,
         );
         if (!enableRefresh) await this.refreshBigQueryMaterializedView(relation);
         return;
@@ -4987,7 +5503,9 @@ export class AdbcAdapter implements DbtAdapter {
       if (changes.length > 0 && requiresReplacement) {
         await this.dropRelation(relation, modelConfig);
       } else if (changes.length > 0) {
-        await this.execute(`ALTER MATERIALIZED VIEW ${this.renderRelation(relation)} SET OPTIONS (${this.bigQueryMaterializedViewOptions(config, true).join(", ")})`);
+        await this.execute(
+          `ALTER MATERIALIZED VIEW ${this.renderRelation(relation)} SET OPTIONS (${this.bigQueryMaterializedViewOptions(config, true).join(", ")})`,
+        );
         if (!config.enableRefresh) await this.refreshBigQueryMaterializedView(relation);
         return;
       } else {
@@ -4998,6 +5516,17 @@ export class AdbcAdapter implements DbtAdapter {
 
     await this.execute(this.bigQueryMaterializedViewDdl(relation, sql, config));
     if (!config.enableRefresh) await this.refreshBigQueryMaterializedView(relation);
+  }
+
+  private bigQueryResourceTagsOption(config?: ModelConfig): string | undefined {
+    const resourceTags = stringMap(config?.resource_tags ?? config?.resourceTags, "resource_tags");
+    const entries = Object.entries(resourceTags);
+    return entries.length > 0 ? `tags=[${entries.map(([key, value]) => `(${stringLiteral(key)}, ${stringLiteral(value)})`).join(", ")}]` : undefined;
+  }
+
+  private bigQueryResourceTagsConfig(config?: ModelConfig): string {
+    const option = this.bigQueryResourceTagsOption(config);
+    return option === undefined ? "" : ` OPTIONS(${option})`;
   }
 
   private bigQueryTableConfig(modelConfig?: ModelConfig, relation?: RelationParts): string {
@@ -5042,16 +5571,17 @@ export class AdbcAdapter implements DbtAdapter {
           .filter((value) => value.length > 0);
         storageUri = externalVolume!.replace(/\/+$/, "") + "/" + locationParts.join("/");
       }
-      if (!storageUri.startsWith("gs://")) throw new DbtError("BigQuery Iceberg storage_uri must be a fully qualified gs:// URI", { code: "INVALID_MODEL_CONFIG" });
+      if (!storageUri.startsWith("gs://"))
+        throw new DbtError("BigQuery Iceberg storage_uri must be a fully qualified gs:// URI", { code: "INVALID_MODEL_CONFIG" });
       options.push("file_format='PARQUET'");
       options.push("table_format='ICEBERG'");
       options.push(`storage_uri=${stringLiteral(storageUri)}`);
       const connectionId = stringValue(config.connection_id ?? config.connectionId);
       connectionClause = ` WITH CONNECTION ${connectionId && connectionId.toUpperCase() !== "DEFAULT" ? this.quote(connectionId) : "DEFAULT"}`;
     } else if (tableFormat === "iceberg" && lakehouseCatalog) {
-      const invalidExternalSetting = ["storage_uri", "storageUri"]
-        .find((key) => config[key] !== undefined);
-      if (invalidExternalSetting) throw new DbtError(`BigQuery Lakehouse Runtime Catalogs do not use ${invalidExternalSetting}`, { code: "INVALID_MODEL_CONFIG" });
+      const invalidExternalSetting = ["storage_uri", "storageUri"].find((key) => config[key] !== undefined);
+      if (invalidExternalSetting)
+        throw new DbtError(`BigQuery Lakehouse Runtime Catalogs do not use ${invalidExternalSetting}`, { code: "INVALID_MODEL_CONFIG" });
     }
     const requirePartitionFilter = config.require_partition_filter ?? config.requirePartitionFilter;
     if (requirePartitionFilter !== undefined) {
@@ -5072,32 +5602,31 @@ export class AdbcAdapter implements DbtAdapter {
     const hoursToExpiration = config.hours_to_expiration ?? config.hoursToExpiration;
     if (hoursToExpiration !== undefined) {
       const hours = Number(hoursToExpiration);
-      if (!Number.isSafeInteger(hours) || hours < 0) throw new DbtError("BigQuery hours_to_expiration must be a non-negative integer", { code: "INVALID_MODEL_CONFIG" });
+      if (!Number.isSafeInteger(hours) || hours < 0)
+        throw new DbtError("BigQuery hours_to_expiration must be a non-negative integer", { code: "INVALID_MODEL_CONFIG" });
       options.push(`expiration_timestamp=TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL ${hours} HOUR)`);
     }
     const description = stringValue(config.description);
     if (description) options.push(`description=${stringLiteral(description)}`);
     const kmsKeyName = stringValue(config.kms_key_name ?? config.kmsKeyName);
     if (kmsKeyName) options.push(`kms_key_name=${stringLiteral(kmsKeyName)}`);
-    for (const [configKey, optionKey] of [["labels", "labels"], ["resource_tags", "tags"]] as const) {
-      const value = config[configKey] ?? (configKey === "resource_tags" ? config.resourceTags : undefined);
-      if (value === undefined) continue;
+    const labels = config.labels;
+    if (labels !== undefined) {
+      const value = labels;
       const entries = Object.entries(mapping(value));
       if (entries.some(([_key, entry]) => typeof entry !== "string")) {
-        throw new DbtError(`BigQuery ${configKey} values must be strings`, { code: "INVALID_MODEL_CONFIG" });
+        throw new DbtError("BigQuery labels values must be strings", { code: "INVALID_MODEL_CONFIG" });
       }
-      if (entries.length > 0) options.push(`${optionKey}=[${entries.map(([key, entry]) => `(${stringLiteral(key)}, ${stringLiteral(entry as string)})`).join(", ")}]`);
+      if (entries.length > 0)
+        options.push(`labels=[${entries.map(([key, entry]) => `(${stringLiteral(key)}, ${stringLiteral(entry as string)})`).join(", ")}]`);
     }
-    const optionsClause = options.length > 0 || (tableFormat === "iceberg" && !!lakehouseCatalog)
-      ? ` OPTIONS(${options.join(", ")})`
-      : "";
+    const resourceTagsOption = this.bigQueryResourceTagsOption(config);
+    if (resourceTagsOption) options.push(resourceTagsOption);
+    const optionsClause = options.length > 0 || (tableFormat === "iceberg" && !!lakehouseCatalog) ? ` OPTIONS(${options.join(", ")})` : "";
     return `${partition}${clustering}${connectionClause}${optionsClause}`;
   }
 
-  private snowflakeInteractiveTableConfig(
-    modelConfig: ModelConfig,
-    relation: RelationParts
-  ): SnowflakeInteractiveTableConfig {
+  private snowflakeInteractiveTableConfig(modelConfig: ModelConfig, relation: RelationParts): SnowflakeInteractiveTableConfig {
     const configuredFormat = (stringValue(modelConfig.table_format ?? modelConfig.tableFormat) ?? "").trim().toLowerCase();
     if (configuredFormat === "iceberg") {
       throw new DbtError(`Snowflake interactive_table does not support table_format iceberg: ${relation.identifier}`, { code: "INVALID_MODEL_CONFIG" });
@@ -5121,9 +5650,7 @@ export class AdbcAdapter implements DbtAdapter {
     if (Array.isArray(clusterValue) && clusterValue.some((entry) => typeof entry !== "string")) {
       throw new DbtError("Snowflake interactive_table cluster_by must contain only strings", { code: "INVALID_MODEL_CONFIG" });
     }
-    const clusterBy = clusterValue === undefined || clusterValue === null
-      ? []
-      : stringList(clusterValue).map((value) => value.trim());
+    const clusterBy = clusterValue === undefined || clusterValue === null ? [] : stringList(clusterValue).map((value) => value.trim());
     if (clusterBy.length === 0 || clusterBy.some((value) => value.length === 0)) {
       throw new DbtError(`Snowflake interactive_table requires non-empty cluster_by entries: ${relation.identifier}`, { code: "INVALID_MODEL_CONFIG" });
     }
@@ -5137,23 +5664,27 @@ export class AdbcAdapter implements DbtAdapter {
     const refreshWarehouse = optionalSnowflakeConfigValue(modelConfig.refresh_warehouse ?? modelConfig.refreshWarehouse);
     const warehouseValue = refreshWarehouse ?? modelWarehouse;
     if (targetLag !== undefined && !warehouseValue?.trim()) {
-      throw new DbtError(`Snowflake interactive_table target_lag requires refresh_warehouse or snowflake_warehouse: ${relation.identifier}`, { code: "INVALID_MODEL_CONFIG" });
+      throw new DbtError(`Snowflake interactive_table target_lag requires refresh_warehouse or snowflake_warehouse: ${relation.identifier}`, {
+        code: "INVALID_MODEL_CONFIG",
+      });
     }
-    const warehouse = targetLag === undefined || warehouseValue === undefined
-      ? undefined
-      : snowflakeWarehouseIdentifier(warehouseValue, "interactive table refresh warehouse");
+    const warehouse =
+      targetLag === undefined || warehouseValue === undefined ? undefined : snowflakeWarehouseIdentifier(warehouseValue, "interactive table refresh warehouse");
 
-    const initializationWarehouseValue = optionalSnowflakeConfigValue(modelConfig.snowflake_initialization_warehouse ?? modelConfig.snowflakeInitializationWarehouse);
+    const initializationWarehouseValue = optionalSnowflakeConfigValue(
+      modelConfig.snowflake_initialization_warehouse ?? modelConfig.snowflakeInitializationWarehouse,
+    );
     const hasInitializationWarehouse = initializationWarehouseValue !== undefined;
     if (targetLag === undefined && hasInitializationWarehouse) {
       emitDbtWarning(
         "InteractiveTableInitializationWarehouse",
-        "snowflake_initialization_warehouse is ignored on an interactive table without target_lag; it only applies when the table self-refreshes."
+        "snowflake_initialization_warehouse is ignored on an interactive table without target_lag; it only applies when the table self-refreshes.",
       );
     }
-    const initializationWarehouse = targetLag === undefined || !hasInitializationWarehouse
-      ? undefined
-      : snowflakeWarehouseIdentifier(initializationWarehouseValue!, "snowflake_initialization_warehouse");
+    const initializationWarehouse =
+      targetLag === undefined || !hasInitializationWarehouse
+        ? undefined
+        : snowflakeWarehouseIdentifier(initializationWarehouseValue!, "snowflake_initialization_warehouse");
 
     const onConfigurationChangeValue = stringValue(modelConfig.on_configuration_change ?? modelConfig.onConfigurationChange) ?? "apply";
     const onConfigurationChange = onConfigurationChangeValue.trim().toLowerCase();
@@ -5166,15 +5697,11 @@ export class AdbcAdapter implements DbtAdapter {
       onConfigurationChange,
       ...(targetLag !== undefined ? { targetLag } : {}),
       ...(warehouse !== undefined ? { warehouse } : {}),
-      ...(initializationWarehouse !== undefined ? { initializationWarehouse } : {})
+      ...(initializationWarehouse !== undefined ? { initializationWarehouse } : {}),
     };
   }
 
-  private snowflakeDynamicTableConfig(
-    modelConfig: ModelConfig,
-    relation: RelationParts,
-    defaultTransient: boolean
-  ): SnowflakeDynamicTableConfig {
+  private snowflakeDynamicTableConfig(modelConfig: ModelConfig, relation: RelationParts, defaultTransient: boolean): SnowflakeDynamicTableConfig {
     const configuredFormat = (stringValue(modelConfig.table_format ?? modelConfig.tableFormat) ?? "").trim().toLowerCase();
     if (configuredFormat !== "" && configuredFormat !== "default" && configuredFormat !== "iceberg") {
       throw new DbtError(`Snowflake dynamic_table does not support table_format ${JSON.stringify(configuredFormat)}`, { code: "INVALID_MODEL_CONFIG" });
@@ -5191,13 +5718,9 @@ export class AdbcAdapter implements DbtAdapter {
     if (targetLagValue !== undefined && targetLagValue !== null && typeof targetLagValue !== "string") {
       throw new DbtError("Snowflake dynamic table target_lag must be a string", { code: "INVALID_MODEL_CONFIG" });
     }
-    const targetLag = targetLagValue === undefined || targetLagValue === null
-      ? undefined
-      : snowflakeTargetLag(targetLagValue);
+    const targetLag = targetLagValue === undefined || targetLagValue === null ? undefined : snowflakeTargetLag(targetLagValue);
     const schedulerValue = stringValue(modelConfig.scheduler);
-    const scheduler = schedulerValue === undefined
-      ? targetLag === undefined ? "DISABLE" : "ENABLE"
-      : schedulerValue.trim().toUpperCase();
+    const scheduler = schedulerValue === undefined ? (targetLag === undefined ? "DISABLE" : "ENABLE") : schedulerValue.trim().toUpperCase();
     if (scheduler !== "ENABLE" && scheduler !== "DISABLE") {
       throw new DbtError("Snowflake dynamic table scheduler must be ENABLE or DISABLE", { code: "INVALID_MODEL_CONFIG" });
     }
@@ -5213,14 +5736,15 @@ export class AdbcAdapter implements DbtAdapter {
     const profileWarehouse = this.profile ? stringValue(this.profile.target.warehouse) : undefined;
     const warehouse = modelWarehouse ?? profileWarehouse ?? refreshWarehouse;
     const warehouseParameter = refreshWarehouse ?? warehouse;
-    if (!warehouse || !warehouseParameter || !warehouseParameter.trim()) {
-      throw new DbtError("Snowflake dynamic tables require a warehouse from snowflake_warehouse, refresh_warehouse, or the profile", { code: "INVALID_MODEL_CONFIG" });
+    if (!warehouse || !warehouseParameter?.trim()) {
+      throw new DbtError("Snowflake dynamic tables require a warehouse from snowflake_warehouse, refresh_warehouse, or the profile", {
+        code: "INVALID_MODEL_CONFIG",
+      });
     }
     const warehouseIdentifier = snowflakeWarehouseIdentifier(warehouseParameter, "dynamic table warehouse");
     const initializationWarehouseValue = stringValue(modelConfig.snowflake_initialization_warehouse ?? modelConfig.snowflakeInitializationWarehouse);
-    const initializationWarehouse = initializationWarehouseValue === undefined
-      ? undefined
-      : snowflakeWarehouseIdentifier(initializationWarehouseValue, "snowflake_initialization_warehouse");
+    const initializationWarehouse =
+      initializationWarehouseValue === undefined ? undefined : snowflakeWarehouseIdentifier(initializationWarehouseValue, "snowflake_initialization_warehouse");
 
     const refreshModeValue = stringValue(modelConfig.refresh_mode ?? modelConfig.refreshMode) ?? "AUTO";
     const refreshMode = refreshModeValue.trim().toUpperCase();
@@ -5258,7 +5782,7 @@ export class AdbcAdapter implements DbtAdapter {
     if (iceberg && transientExplicit && transientValue === true) {
       throw new DbtError("Snowflake dynamic Iceberg tables cannot be transient", { code: "INVALID_MODEL_CONFIG" });
     }
-    const transient = iceberg ? false : (transientExplicit ? transientValue === true : defaultTransient);
+    const transient = iceberg ? false : transientExplicit ? transientValue === true : defaultTransient;
 
     const copyGrantsValue = modelConfig.copy_grants ?? modelConfig.copyGrants;
     if (copyGrantsValue !== undefined && typeof copyGrantsValue !== "boolean") {
@@ -5275,9 +5799,10 @@ export class AdbcAdapter implements DbtAdapter {
     let icebergVersion: number | undefined;
     if (iceberg) {
       externalVolume = stringValue(modelConfig.external_volume ?? modelConfig.externalVolume) ?? "SNOWFLAKE_MANAGED";
-      icebergVersion = modelConfig.iceberg_version === undefined && modelConfig.icebergVersion === undefined
-        ? 2
-        : Number(modelConfig.iceberg_version ?? modelConfig.icebergVersion);
+      icebergVersion =
+        modelConfig.iceberg_version === undefined && modelConfig.icebergVersion === undefined
+          ? 2
+          : Number(modelConfig.iceberg_version ?? modelConfig.icebergVersion);
       if (!Number.isSafeInteger(icebergVersion) || (icebergVersion !== 2 && icebergVersion !== 3)) {
         throw new DbtError("Snowflake dynamic Iceberg iceberg_version must be 2 or 3", { code: "INVALID_MODEL_CONFIG" });
       }
@@ -5309,7 +5834,7 @@ export class AdbcAdapter implements DbtAdapter {
       ...(immutableWhere !== undefined ? { immutableWhere } : {}),
       ...(externalVolume !== undefined ? { externalVolume } : {}),
       ...(baseLocation !== undefined ? { baseLocation } : {}),
-      ...(icebergVersion !== undefined ? { icebergVersion } : {})
+      ...(icebergVersion !== undefined ? { icebergVersion } : {}),
     };
     return config;
   }
@@ -5322,7 +5847,7 @@ export class AdbcAdapter implements DbtAdapter {
     }
     const result = await this.execute(
       `SHOW DYNAMIC TABLES IN SCHEMA ${this.quoteRelationPart(database, "database")}.${this.quoteRelationPart(schema, "schema")}`,
-      { fetch: true }
+      { fetch: true },
     );
     const indexes = new Map(result.columns.map((column, index) => [column.toLowerCase(), index]));
     const field = (row: unknown[], ...names: string[]): unknown => {
@@ -5333,9 +5858,11 @@ export class AdbcAdapter implements DbtAdapter {
       return undefined;
     };
     const exactNameRow = result.rows.find((row) => String(field(row, "name") ?? "") === relation.identifier);
-    const tableRow = exactNameRow ?? (!this.relationPartIsQuoted("identifier")
-      ? result.rows.find((row) => String(field(row, "name") ?? "").toLowerCase() === relation.identifier.toLowerCase())
-      : undefined);
+    const tableRow =
+      exactNameRow ??
+      (!this.relationPartIsQuoted("identifier")
+        ? result.rows.find((row) => String(field(row, "name") ?? "").toLowerCase() === relation.identifier.toLowerCase())
+        : undefined);
     if (!tableRow) {
       throw new DbtError(`Snowflake did not return dynamic table metadata for ${this.renderRelation(relation)}`, { code: "DYNAMIC_TABLE_METADATA_NOT_FOUND" });
     }
@@ -5346,9 +5873,8 @@ export class AdbcAdapter implements DbtAdapter {
       return converted.length === 0 || converted.toLowerCase() === "none" ? undefined : converted;
     };
     const transientText = text("transient", "is_transient");
-    const transient = transientText === undefined
-      ? (text("kind")?.toLowerCase().includes("transient") ?? undefined)
-      : /^(?:true|1|yes|y)$/i.test(transientText);
+    const transient =
+      transientText === undefined ? (text("kind")?.toLowerCase().includes("transient") ?? undefined) : /^(?:true|1|yes|y)$/i.test(transientText);
     const icebergVersionText = text("iceberg_version");
     const icebergVersion = icebergVersionText === undefined ? undefined : Number(icebergVersionText);
     const targetLag = text("target_lag");
@@ -5376,7 +5902,7 @@ export class AdbcAdapter implements DbtAdapter {
       ...(baseLocation !== undefined ? { baseLocation } : {}),
       baseLocationKnown: indexes.has("base_location"),
       icebergVersionKnown: indexes.has("iceberg_version"),
-      ...(icebergVersion !== undefined && Number.isSafeInteger(icebergVersion) ? { icebergVersion } : {})
+      ...(icebergVersion !== undefined && Number.isSafeInteger(icebergVersion) ? { icebergVersion } : {}),
     };
   }
 
@@ -5386,10 +5912,9 @@ export class AdbcAdapter implements DbtAdapter {
     if (!database || !schema) {
       throw new DbtError("Snowflake interactive table state requires a database and schema", { code: "INVALID_MODEL_CONFIG" });
     }
-    return this.execute(
-      `SHOW INTERACTIVE TABLES IN SCHEMA ${this.quoteRelationPart(database, "database")}.${this.quoteRelationPart(schema, "schema")}`,
-      { fetch: true }
-    );
+    return this.execute(`SHOW INTERACTIVE TABLES IN SCHEMA ${this.quoteRelationPart(database, "database")}.${this.quoteRelationPart(schema, "schema")}`, {
+      fetch: true,
+    });
   }
 
   private async withSnowflakeWarehouse<T>(warehouse: string | undefined, action: () => Promise<T>): Promise<T> {
@@ -5417,9 +5942,11 @@ export class AdbcAdapter implements DbtAdapter {
       return undefined;
     };
     const exactNameRow = result.rows.find((row) => String(field(row, "name") ?? "") === relation.identifier);
-    const tableRow = exactNameRow ?? (!this.relationPartIsQuoted("identifier")
-      ? result.rows.find((row) => String(field(row, "name") ?? "").toLowerCase() === relation.identifier.toLowerCase())
-      : undefined);
+    const tableRow =
+      exactNameRow ??
+      (!this.relationPartIsQuoted("identifier")
+        ? result.rows.find((row) => String(field(row, "name") ?? "").toLowerCase() === relation.identifier.toLowerCase())
+        : undefined);
     if (!tableRow) return null;
     const text = (...names: string[]): string | undefined => {
       const value = field(tableRow, ...names);
@@ -5438,21 +5965,13 @@ export class AdbcAdapter implements DbtAdapter {
       ...(clusterBy !== undefined ? { clusterBy } : {}),
       refreshWarehouseKnown: indexes.has("refresh_warehouse"),
       initializationWarehouseKnown: indexes.has("initialization_warehouse"),
-      clusterByKnown: indexes.has("cluster_by")
+      clusterByKnown: indexes.has("cluster_by"),
     };
   }
 
-  private async createSnowflakeDynamicTable(
-    relation: RelationParts,
-    sql: string,
-    config: SnowflakeDynamicTableConfig,
-    fullRefresh: boolean
-  ): Promise<void> {
+  private async createSnowflakeDynamicTable(relation: RelationParts, sql: string, config: SnowflakeDynamicTableConfig, fullRefresh: boolean): Promise<void> {
     let metadata = await this.getRelationMetadata(relation);
-    const mustDrop = metadata !== null && (
-      metadata.type !== "dynamic_table"
-      || (metadata.isIceberg === true) !== config.iceberg
-    );
+    const mustDrop = metadata !== null && (metadata.type !== "dynamic_table" || (metadata.isIceberg === true) !== config.iceberg);
     if (mustDrop) {
       await this.dropRelation(relation);
       metadata = null;
@@ -5466,8 +5985,7 @@ export class AdbcAdapter implements DbtAdapter {
         current.transient = metadata.isTransient;
         current.transientKnown = true;
       }
-      const currentScheduler = current.scheduler?.toUpperCase()
-        ?? (current.targetLag ? "ENABLE" : "DISABLE");
+      const currentScheduler = current.scheduler?.toUpperCase() ?? (current.targetLag ? "ENABLE" : "DISABLE");
       const changes: string[] = [];
       let requiresReplacement = false;
 
@@ -5477,8 +5995,10 @@ export class AdbcAdapter implements DbtAdapter {
       if (normalizeSnowflakeWarehouse(config.warehouseParameter) !== normalizeSnowflakeWarehouse(current.warehouse)) {
         changes.push("warehouse");
       }
-      if (current.initializationWarehouseKnown
-        && normalizeSnowflakeWarehouse(config.initializationWarehouse) !== normalizeSnowflakeWarehouse(current.initializationWarehouse)) {
+      if (
+        current.initializationWarehouseKnown &&
+        normalizeSnowflakeWarehouse(config.initializationWarehouse) !== normalizeSnowflakeWarehouse(current.initializationWarehouse)
+      ) {
         changes.push("snowflake_initialization_warehouse");
       }
       if (config.refreshMode !== "AUTO" && config.refreshMode !== current.refreshMode?.toUpperCase()) {
@@ -5496,24 +6016,31 @@ export class AdbcAdapter implements DbtAdapter {
         changes.push("transient");
         requiresReplacement = true;
       }
-      if (config.iceberg && current.externalVolumeKnown
-        && normalizeSnowflakeWarehouse(config.externalVolume) !== normalizeSnowflakeWarehouse(current.externalVolume)) {
+      if (
+        config.iceberg &&
+        current.externalVolumeKnown &&
+        normalizeSnowflakeWarehouse(config.externalVolume) !== normalizeSnowflakeWarehouse(current.externalVolume)
+      ) {
         changes.push("external_volume");
         requiresReplacement = true;
       }
-      if (config.iceberg && current.baseLocationKnown
-        && normalizeSnowflakeBaseLocation(config.baseLocation) !== normalizeSnowflakeBaseLocation(current.baseLocation)) {
+      if (
+        config.iceberg &&
+        current.baseLocationKnown &&
+        normalizeSnowflakeBaseLocation(config.baseLocation) !== normalizeSnowflakeBaseLocation(current.baseLocation)
+      ) {
         changes.push("base_location");
         requiresReplacement = true;
       }
-      if (config.iceberg && current.icebergVersionKnown
-        && config.icebergVersion !== current.icebergVersion) {
+      if (config.iceberg && current.icebergVersionKnown && config.icebergVersion !== current.icebergVersion) {
         changes.push("iceberg_version");
         requiresReplacement = true;
       }
 
       if (changes.length > 0 && config.onConfigurationChange === "fail") {
-        throw new DbtError(`Configuration changes detected for ${this.renderRelation(relation)}: ${changes.join(", ")}`, { code: "DYNAMIC_TABLE_CONFIGURATION_CHANGED" });
+        throw new DbtError(`Configuration changes detected for ${this.renderRelation(relation)}: ${changes.join(", ")}`, {
+          code: "DYNAMIC_TABLE_CONFIGURATION_CHANGED",
+        });
       }
       if (changes.length > 0 && config.onConfigurationChange === "apply") {
         if (requiresReplacement) {
@@ -5528,9 +6055,7 @@ export class AdbcAdapter implements DbtAdapter {
     if (shouldCreate) {
       const relationName = this.renderRelation(relation);
       const createVerb = replace ? "CREATE OR REPLACE" : "CREATE";
-      const tableType = config.iceberg
-        ? "DYNAMIC ICEBERG TABLE"
-        : `${config.transient ? "TRANSIENT " : ""}DYNAMIC TABLE`;
+      const tableType = config.iceberg ? "DYNAMIC ICEBERG TABLE" : `${config.transient ? "TRANSIENT " : ""}DYNAMIC TABLE`;
       const copyGrants = replace && config.copyGrants ? " COPY GRANTS" : "";
       const clauses: string[] = [];
       if (config.targetLag !== undefined) {
@@ -5557,11 +6082,7 @@ export class AdbcAdapter implements DbtAdapter {
     }
   }
 
-  private async alterSnowflakeDynamicTable(
-    relation: RelationParts,
-    config: SnowflakeDynamicTableConfig,
-    changes: string[]
-  ): Promise<void> {
+  private async alterSnowflakeDynamicTable(relation: RelationParts, config: SnowflakeDynamicTableConfig, changes: string[]): Promise<void> {
     const set: string[] = [];
     if (changes.includes("target_lag") && config.targetLag !== undefined) {
       set.push(`TARGET_LAG = ${config.targetLag === "DOWNSTREAM" ? "DOWNSTREAM" : stringLiteral(config.targetLag)}`);
@@ -5578,14 +6099,18 @@ export class AdbcAdapter implements DbtAdapter {
       await this.execute(`ALTER DYNAMIC TABLE ${this.renderRelation(relation)} UNSET INITIALIZATION_WAREHOUSE`);
     }
     if (changes.includes("immutable_where")) {
-      await this.execute(config.immutableWhere
-        ? `ALTER DYNAMIC TABLE ${this.renderRelation(relation)} SET IMMUTABLE WHERE (${config.immutableWhere})`
-        : `ALTER DYNAMIC TABLE ${this.renderRelation(relation)} UNSET IMMUTABLE WHERE`);
+      await this.execute(
+        config.immutableWhere
+          ? `ALTER DYNAMIC TABLE ${this.renderRelation(relation)} SET IMMUTABLE WHERE (${config.immutableWhere})`
+          : `ALTER DYNAMIC TABLE ${this.renderRelation(relation)} UNSET IMMUTABLE WHERE`,
+      );
     }
     if (changes.includes("cluster_by")) {
-      await this.execute(config.clusterBy?.length
-        ? `ALTER DYNAMIC TABLE ${this.renderRelation(relation)} CLUSTER BY (${config.clusterBy.join(", ")})`
-        : `ALTER DYNAMIC TABLE ${this.renderRelation(relation)} DROP CLUSTERING KEY`);
+      await this.execute(
+        config.clusterBy?.length
+          ? `ALTER DYNAMIC TABLE ${this.renderRelation(relation)} CLUSTER BY (${config.clusterBy.join(", ")})`
+          : `ALTER DYNAMIC TABLE ${this.renderRelation(relation)} DROP CLUSTERING KEY`,
+      );
     }
   }
 
@@ -5593,7 +6118,7 @@ export class AdbcAdapter implements DbtAdapter {
     relation: RelationParts,
     sql: string,
     config: SnowflakeInteractiveTableConfig,
-    fullRefresh: boolean
+    fullRefresh: boolean,
   ): Promise<void> {
     let metadata = await this.getRelationMetadata(relation);
     if (metadata !== null && metadata.type !== "interactive_table") {
@@ -5606,7 +6131,9 @@ export class AdbcAdapter implements DbtAdapter {
     if (metadata?.type === "interactive_table" && !fullRefresh) {
       const current = await this.snowflakeInteractiveTableState(relation);
       if (!current) {
-        throw new DbtError(`Snowflake did not return interactive table metadata for ${this.renderRelation(relation)}`, { code: "INTERACTIVE_TABLE_METADATA_NOT_FOUND" });
+        throw new DbtError(`Snowflake did not return interactive table metadata for ${this.renderRelation(relation)}`, {
+          code: "INTERACTIVE_TABLE_METADATA_NOT_FOUND",
+        });
       }
       const changes: string[] = [];
       let requiresReplacement = false;
@@ -5615,29 +6142,31 @@ export class AdbcAdapter implements DbtAdapter {
         changes.push("target_lag");
         if (config.targetLag === undefined || current.targetLag === undefined) requiresReplacement = true;
       }
-      if (current.clusterByKnown
-        && normalizeSnowflakeClusterBy(config.clusterBy.join(", ")) !== normalizeSnowflakeClusterBy(current.clusterBy)) {
+      if (current.clusterByKnown && normalizeSnowflakeClusterBy(config.clusterBy.join(", ")) !== normalizeSnowflakeClusterBy(current.clusterBy)) {
         changes.push("cluster_by");
         requiresReplacement = true;
       }
       if (config.targetLag !== undefined && current.targetLag !== undefined) {
-        if (current.refreshWarehouseKnown
-          && normalizeSnowflakeWarehouse(config.warehouse) !== normalizeSnowflakeWarehouse(current.refreshWarehouse)) {
+        if (current.refreshWarehouseKnown && normalizeSnowflakeWarehouse(config.warehouse) !== normalizeSnowflakeWarehouse(current.refreshWarehouse)) {
           changes.push("refresh_warehouse");
         }
-        if (current.initializationWarehouseKnown
-          && normalizeSnowflakeWarehouse(config.initializationWarehouse) !== normalizeSnowflakeWarehouse(current.initializationWarehouse)) {
+        if (
+          current.initializationWarehouseKnown &&
+          normalizeSnowflakeWarehouse(config.initializationWarehouse) !== normalizeSnowflakeWarehouse(current.initializationWarehouse)
+        ) {
           changes.push("snowflake_initialization_warehouse");
         }
       }
 
       if (changes.length > 0 && config.onConfigurationChange === "fail") {
-        throw new DbtError(`Configuration changes detected for ${this.renderRelation(relation)}: ${changes.join(", ")}`, { code: "INTERACTIVE_TABLE_CONFIGURATION_CHANGED" });
+        throw new DbtError(`Configuration changes detected for ${this.renderRelation(relation)}: ${changes.join(", ")}`, {
+          code: "INTERACTIVE_TABLE_CONFIGURATION_CHANGED",
+        });
       }
       if (changes.length > 0 && config.onConfigurationChange === "continue") {
         emitDbtWarning(
           "InteractiveTableConfigurationChange",
-          `Configuration changes were identified and on_configuration_change was set to continue for ${this.renderRelation(relation)}.`
+          `Configuration changes were identified and on_configuration_change was set to continue for ${this.renderRelation(relation)}.`,
         );
       }
       if (changes.length > 0 && config.onConfigurationChange === "apply") {
@@ -5660,16 +6189,10 @@ export class AdbcAdapter implements DbtAdapter {
       }
     }
     const createVerb = replace ? "CREATE OR REPLACE" : "CREATE";
-    await this.execute(
-      `${createVerb} INTERACTIVE TABLE ${this.renderRelation(relation)}\n  ${clauses.join("\n  ")}\nAS (\n${sql}\n)`
-    );
+    await this.execute(`${createVerb} INTERACTIVE TABLE ${this.renderRelation(relation)}\n  ${clauses.join("\n  ")}\nAS (\n${sql}\n)`);
   }
 
-  private async alterSnowflakeInteractiveTable(
-    relation: RelationParts,
-    config: SnowflakeInteractiveTableConfig,
-    changes: string[]
-  ): Promise<void> {
+  private async alterSnowflakeInteractiveTable(relation: RelationParts, config: SnowflakeInteractiveTableConfig, changes: string[]): Promise<void> {
     const set: string[] = [];
     if (changes.includes("target_lag") && config.targetLag !== undefined) {
       set.push(`TARGET_LAG = ${stringLiteral(config.targetLag)}`);
@@ -5692,26 +6215,40 @@ export class AdbcAdapter implements DbtAdapter {
     const config = modelConfig ?? {};
     const tableFormat = (stringValue(config.table_format ?? config.tableFormat) ?? "").toLowerCase();
     if (tableFormat === "" || tableFormat === "default") return undefined;
-    if (tableFormat !== "iceberg") throw new DbtError("Snowflake table_format " + JSON.stringify(tableFormat) + " is not supported", { code: "INVALID_MODEL_CONFIG" });
+    if (tableFormat !== "iceberg")
+      throw new DbtError("Snowflake table_format " + JSON.stringify(tableFormat) + " is not supported", { code: "INVALID_MODEL_CONFIG" });
     const catalogType = (stringValue(config.catalog_type ?? config.catalogType) ?? "horizon").toLowerCase();
     if (catalogType !== "horizon") {
       const linkedDatabase = stringValue(config.catalog_database ?? config.catalogDatabase ?? config.catalog_linked_database ?? config.catalogLinkedDatabase);
       const supportedExternalTypes = new Set(["glue", "iceberg_rest", "biglake_metastore", "unity"]);
       if (!supportedExternalTypes.has(catalogType)) {
-        throw new DbtError("Snowflake Iceberg catalog type " + JSON.stringify(catalogType) + " is not supported by this adapter", { code: "UNSUPPORTED_CATALOG_TYPE" });
+        throw new DbtError("Snowflake Iceberg catalog type " + JSON.stringify(catalogType) + " is not supported by this adapter", {
+          code: "UNSUPPORTED_CATALOG_TYPE",
+        });
       }
       if (!linkedDatabase) {
-        throw new DbtError("Snowflake external Iceberg catalogs require catalog_database to name a catalog-linked database", { code: "INVALID_CATALOG_CONFIG" });
+        throw new DbtError("Snowflake external Iceberg catalogs require catalog_database to name a catalog-linked database", {
+          code: "INVALID_CATALOG_CONFIG",
+        });
       }
       const linkedDatabaseType = stringValue(config.catalog_linked_database_type ?? config.catalogLinkedDatabaseType);
       if (linkedDatabaseType !== undefined && !["glue", "iceberg_rest"].includes(linkedDatabaseType.toLowerCase())) {
         throw new DbtError("Snowflake catalog_linked_database_type must be glue or iceberg_rest", { code: "INVALID_CATALOG_CONFIG" });
       }
       if (config.external_volume !== undefined || config.externalVolume !== undefined) {
-        throw new DbtError("Snowflake external catalog-linked Iceberg tables use the catalog database's storage configuration", { code: "INVALID_MODEL_CONFIG" });
+        throw new DbtError("Snowflake external catalog-linked Iceberg tables use the catalog database's storage configuration", {
+          code: "INVALID_MODEL_CONFIG",
+        });
       }
-      if (config.change_tracking !== undefined || config.changeTracking !== undefined || config.data_retention_time_in_days !== undefined || config.dataRetentionTimeInDays !== undefined) {
-        throw new DbtError("Snowflake change_tracking and data_retention_time_in_days are not supported for catalog-linked Iceberg tables", { code: "INVALID_MODEL_CONFIG" });
+      if (
+        config.change_tracking !== undefined ||
+        config.changeTracking !== undefined ||
+        config.data_retention_time_in_days !== undefined ||
+        config.dataRetentionTimeInDays !== undefined
+      ) {
+        throw new DbtError("Snowflake change_tracking and data_retention_time_in_days are not supported for catalog-linked Iceberg tables", {
+          code: "INVALID_MODEL_CONFIG",
+        });
       }
       const clauses: string[] = [];
       const autoRefresh = config.auto_refresh ?? config.autoRefresh;
@@ -5740,7 +6277,12 @@ export class AdbcAdapter implements DbtAdapter {
       if (baseLocationRoot !== undefined || baseLocationSubpath !== undefined) {
         if (!relation) throw new DbtError("Snowflake Iceberg base_location requires a model relation", { code: "INVALID_MODEL_CONFIG" });
         const trimSlashes = (value: string): string => value.replace(/^\/+|\/+$/g, "");
-        const baseLocation = [baseLocationRoot ?? "_dbt", relation.schema ?? this.defaultSchema() ?? "main", relation.identifier, ...(baseLocationSubpath ? [baseLocationSubpath] : [])]
+        const baseLocation = [
+          baseLocationRoot ?? "_dbt",
+          relation.schema ?? this.defaultSchema() ?? "main",
+          relation.identifier,
+          ...(baseLocationSubpath ? [baseLocationSubpath] : []),
+        ]
           .map(trimSlashes)
           .filter((value) => value.length > 0)
           .join("/");
@@ -5762,11 +6304,17 @@ export class AdbcAdapter implements DbtAdapter {
       }
       const properties = mapping(config.table_properties ?? config.tableProperties);
       const propertyEntries = Object.entries(properties);
-      if (propertyEntries.some(([key, value]) => key.trim().length === 0 || !(typeof value === "string" || typeof value === "number" || typeof value === "boolean"))) {
+      if (
+        propertyEntries.some(
+          ([key, value]) => key.trim().length === 0 || !(typeof value === "string" || typeof value === "number" || typeof value === "boolean"),
+        )
+      ) {
         throw new DbtError("Snowflake table_properties must map non-empty names to scalar values", { code: "INVALID_MODEL_CONFIG" });
       }
       if (propertyEntries.length > 0) {
-        clauses.push("TABLE_PROPERTIES = (" + propertyEntries.map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(String(value))).join(", ") + ")");
+        clauses.push(
+          "TABLE_PROPERTIES = (" + propertyEntries.map(([key, value]) => stringLiteral(key) + " = " + stringLiteral(String(value))).join(", ") + ")",
+        );
       }
       return clauses.length > 0 ? " " + clauses.join(" ") : "";
     }
@@ -5821,7 +6369,9 @@ export class AdbcAdapter implements DbtAdapter {
     }
     const properties = mapping(config.table_properties ?? config.tableProperties);
     const propertyEntries = Object.entries(properties);
-    if (propertyEntries.some(([key, value]) => key.trim().length === 0 || !(typeof value === "string" || typeof value === "number" || typeof value === "boolean"))) {
+    if (
+      propertyEntries.some(([key, value]) => key.trim().length === 0 || !(typeof value === "string" || typeof value === "number" || typeof value === "boolean"))
+    ) {
       throw new DbtError("Snowflake table_properties must map non-empty names to scalar values", { code: "INVALID_MODEL_CONFIG" });
     }
     if (propertyEntries.length > 0) {
@@ -5839,19 +6389,18 @@ export class AdbcAdapter implements DbtAdapter {
       } catch (error) {
         throw new DbtError("Could not read the Databricks runtime version to check Iceberg support", {
           code: "DATABRICKS_CAPABILITY_CHECK_FAILED",
-          cause: error
+          cause: error,
         });
       }
       const dbrVersion = stringValue(result.rows[0]?.[0]);
       const dbsqlVersion = stringValue(result.rows[0]?.[1]);
       if (!dbrVersion && dbsqlVersion) return;
       const match = dbrVersion?.match(/^\s*(\d+)\.(\d+)/);
-      const supported = match !== undefined && match !== null
-        && (Number(match[1]) > 14 || Number(match[1]) === 14 && Number(match[2]) >= 3);
+      const supported = match !== undefined && match !== null && (Number(match[1]) > 14 || (Number(match[1]) === 14 && Number(match[2]) >= 3));
       if (!supported) {
         const runtime = dbrVersion ? `DBR ${dbrVersion}` : "an unknown Databricks runtime";
         throw new DbtError(`Databricks Iceberg tables require DBR 14.3 or later or a Databricks SQL Warehouse; connected to ${runtime}`, {
-          code: "UNSUPPORTED_DATABRICKS_CAPABILITY"
+          code: "UNSUPPORTED_DATABRICKS_CAPABILITY",
         });
       }
     })();
@@ -5868,18 +6417,19 @@ export class AdbcAdapter implements DbtAdapter {
     const config = modelConfig ?? {};
     const tableFormat = (stringValue(config.table_format ?? config.tableFormat) ?? "").toLowerCase();
     if (tableFormat === "" || tableFormat === "default") return "";
-    if (tableFormat !== "iceberg") throw new DbtError("Databricks table_format " + JSON.stringify(tableFormat) + " is not supported", { code: "INVALID_MODEL_CONFIG" });
+    if (tableFormat !== "iceberg")
+      throw new DbtError("Databricks table_format " + JSON.stringify(tableFormat) + " is not supported", { code: "INVALID_MODEL_CONFIG" });
     const useUniformValue = config.use_uniform ?? config.useUniform;
     if (useUniformValue !== undefined && typeof useUniformValue !== "boolean") {
       throw new DbtError("Databricks use_uniform must be a boolean", { code: "INVALID_MODEL_CONFIG" });
     }
-    const useUniform = useUniformValue === undefined
-      ? !this.projectBooleanFlag("use_managed_iceberg")
-      : useUniformValue;
+    const useUniform = useUniformValue === undefined ? !this.projectBooleanFlag("use_managed_iceberg") : useUniformValue;
     if (!useUniform) {
       const catalog = relation?.database ?? this.defaultDatabase();
       if (!catalog || catalog.toLowerCase() === "hive_metastore") {
-        throw new DbtError("Managed Iceberg tables require Unity Catalog; set use_managed_iceberg to false for Hive Metastore", { code: "INVALID_MODEL_CONFIG" });
+        throw new DbtError("Managed Iceberg tables require Unity Catalog; set use_managed_iceberg to false for Hive Metastore", {
+          code: "INVALID_MODEL_CONFIG",
+        });
       }
       const materialized = stringValue(config.materialized)?.toLowerCase();
       if (materialized && !["table", "incremental", "snapshot"].includes(materialized)) {
@@ -5889,15 +6439,14 @@ export class AdbcAdapter implements DbtAdapter {
     const locationRoot = stringValue(config.location_root ?? config.locationRoot);
     let locationClause = "";
     if (locationRoot) {
-      if (!useUniform) throw new DbtError("Databricks location_root requires use_uniform true for Iceberg-compatible external tables", { code: "INVALID_MODEL_CONFIG" });
+      if (!useUniform)
+        throw new DbtError("Databricks location_root requires use_uniform true for Iceberg-compatible external tables", { code: "INVALID_MODEL_CONFIG" });
       if (!relation) throw new DbtError("Databricks location_root requires a model relation", { code: "INVALID_MODEL_CONFIG" });
       const includeFullName = config.include_full_name_in_path ?? config.includeFullNameInPath;
       if (includeFullName !== undefined && typeof includeFullName !== "boolean") {
         throw new DbtError("Databricks include_full_name_in_path must be a boolean", { code: "INVALID_MODEL_CONFIG" });
       }
-      const pathParts = includeFullName === true
-        ? [relation.database, relation.schema, relation.identifier]
-        : [relation.identifier];
+      const pathParts = includeFullName === true ? [relation.database, relation.schema, relation.identifier] : [relation.identifier];
       const suffix = pathParts.filter((value): value is string => typeof value === "string" && value.length > 0).join("/");
       locationClause = " LOCATION " + stringLiteral(locationRoot.replace(/\/+$/, "") + "/" + suffix);
     }
@@ -5908,12 +6457,15 @@ export class AdbcAdapter implements DbtAdapter {
       properties["delta.universalFormat.enabledFormats"] ??= "iceberg";
     }
     const propertyEntries = Object.entries(properties);
-    if (propertyEntries.some(([key, value]) => key.trim().length === 0 || !(typeof value === "string" || typeof value === "number" || typeof value === "boolean"))) {
+    if (
+      propertyEntries.some(([key, value]) => key.trim().length === 0 || !(typeof value === "string" || typeof value === "number" || typeof value === "boolean"))
+    ) {
       throw new DbtError("Databricks tblproperties must map non-empty names to string, number, or boolean values", { code: "INVALID_MODEL_CONFIG" });
     }
-    const propertyClause = propertyEntries.length > 0
-      ? " TBLPROPERTIES (" + propertyEntries.map(([key, value]) => stringLiteral(key) + "=" + stringLiteral(String(value))).join(", ") + ")"
-      : "";
+    const propertyClause =
+      propertyEntries.length > 0
+        ? " TBLPROPERTIES (" + propertyEntries.map(([key, value]) => stringLiteral(key) + "=" + stringLiteral(String(value))).join(", ") + ")"
+        : "";
     const tableConfig = " USING " + (useUniform ? "DELTA" : "ICEBERG") + propertyClause + locationClause;
     await this.requireDatabricksIcebergCapability();
     return tableConfig;
@@ -5935,33 +6487,33 @@ export class AdbcAdapter implements DbtAdapter {
     if (staticPartitions.some((value) => typeof value !== "string" || value.trim().length === 0)) {
       throw new DbtError("BigQuery insert_overwrite partitions must be non-empty SQL expressions", { code: "INVALID_INCREMENTAL_CONFIG" });
     }
-    if (options.columns.length === 0) throw new DbtError("BigQuery insert_overwrite requires at least one model column", { code: "INVALID_INCREMENTAL_CONFIG" });
+    if (options.columns.length === 0)
+      throw new DbtError("BigQuery insert_overwrite requires at least one model column", { code: "INVALID_INCREMENTAL_CONFIG" });
     const tempName = this.quote(`__dbt_overwrite_${randomUUID().replaceAll("-", "")}`);
     const ingestionPartitioning = options.ingestionPartitionField !== undefined;
     const targetPartition = this.bigQueryPartitionExpression(partitionValue, "dbt_target", ingestionPartitioning);
     const sourcePartition = this.bigQueryPartitionExpression(partitionValue, "dbt_source", ingestionPartitioning);
-    const sourcePartitionField = ingestionPartitioning ? "_PARTITIONTIME" : stringValue(mapping(partitionValue).field) ?? String(partitionValue);
-    const sourcePartitionPredicate = staticPartitions.length > 0
-      ? `${targetPartition} IN (${staticPartitions.join(", ")})`
-      : `${targetPartition} IN (SELECT DISTINCT ${sourcePartition} FROM ${tempName} AS dbt_source WHERE dbt_source.${this.quote(sourcePartitionField)} IS NOT NULL)`;
+    const sourcePartitionField = ingestionPartitioning ? "_PARTITIONTIME" : (stringValue(mapping(partitionValue).field) ?? String(partitionValue));
+    const sourcePartitionPredicate =
+      staticPartitions.length > 0
+        ? `${targetPartition} IN (${staticPartitions.join(", ")})`
+        : `${targetPartition} IN (SELECT DISTINCT ${sourcePartition} FROM ${tempName} AS dbt_source WHERE dbt_source.${this.quote(sourcePartitionField)} IS NOT NULL)`;
     const target = this.renderRelation(options.relation);
-    const destinationColumns = [
-      ...(ingestionPartitioning ? ["_PARTITIONTIME"] : []),
-      ...options.columns.map((column) => column.name)
-    ];
+    const destinationColumns = [...(ingestionPartitioning ? ["_PARTITIONTIME"] : []), ...options.columns.map((column) => column.name)];
     const insertColumns = destinationColumns.map((column) => this.quote(column)).join(", ");
     const insertValues = [
       ...(ingestionPartitioning ? ["dbt_source._PARTITIONTIME"] : []),
-      ...options.columns.map((column) => `dbt_source.${this.quote(column.name)}`)
+      ...options.columns.map((column) => `dbt_source.${this.quote(column.name)}`),
     ].join(", ");
     const tempSql = ingestionPartitioning
       ? `SELECT dbt_source.${this.quote(options.ingestionPartitionField ?? "")} AS _PARTITIONTIME, ${options.columns.map((column) => `dbt_source.${this.quote(column.name)}`).join(", ")} FROM (${options.sql}) AS dbt_source`
       : options.sql;
-    const script = `CREATE TEMP TABLE ${tempName} AS\n${tempSql};\n`
-      + `MERGE ${target} AS dbt_target USING ${tempName} AS dbt_source ON FALSE\n`
-      + `WHEN NOT MATCHED THEN INSERT (${insertColumns}) VALUES (${insertValues})\n`
-      + `WHEN NOT MATCHED BY SOURCE AND ${sourcePartitionPredicate} THEN DELETE;\n`
-      + `DROP TABLE IF EXISTS ${tempName}`;
+    const script =
+      `CREATE TEMP TABLE ${tempName} AS\n${tempSql};\n` +
+      `MERGE ${target} AS dbt_target USING ${tempName} AS dbt_source ON FALSE\n` +
+      `WHEN NOT MATCHED THEN INSERT (${insertColumns}) VALUES (${insertValues})\n` +
+      `WHEN NOT MATCHED BY SOURCE AND ${sourcePartitionPredicate} THEN DELETE;\n` +
+      `DROP TABLE IF EXISTS ${tempName}`;
     await this.execute(withSqlHeader(options.sqlHeader, script));
   }
 
@@ -5970,9 +6522,13 @@ export class AdbcAdapter implements DbtAdapter {
     if (ingestionPartitionField !== undefined) {
       const columns = await this.getColumnsInQuery(sql, sqlHeader);
       const partitionColumn = columns.find((column) => column.name.toLowerCase() === ingestionPartitionField.toLowerCase());
-      if (!partitionColumn) throw new DbtError(`BigQuery ingestion partition field ${JSON.stringify(ingestionPartitionField)} is not returned by the model query`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      if (!partitionColumn)
+        throw new DbtError(`BigQuery ingestion partition field ${JSON.stringify(ingestionPartitionField)} is not returned by the model query`, {
+          code: "INVALID_INCREMENTAL_CONFIG",
+        });
       const physicalColumns = columns.filter((column) => column.name.toLowerCase() !== ingestionPartitionField.toLowerCase());
-      if (physicalColumns.length === 0) throw new DbtError("BigQuery ingestion-time partitioned tables require at least one stored model column", { code: "INVALID_INCREMENTAL_CONFIG" });
+      if (physicalColumns.length === 0)
+        throw new DbtError("BigQuery ingestion-time partitioned tables require at least one stored model column", { code: "INVALID_INCREMENTAL_CONFIG" });
       const schema = physicalColumns.map((column) => `${this.quote(column.name)} ${column.type}`).join(", ");
       await this.dropRelation(relation);
       await this.execute(`CREATE TABLE ${this.renderRelation(relation)} (${schema})${this.bigQueryTableConfig(modelConfig, relation)}`);
@@ -5987,7 +6543,9 @@ export class AdbcAdapter implements DbtAdapter {
     if (this.type === "athena") {
       await this.dropRelation(relation, modelConfig);
       const ctasSql = await this.athenaCtasQuery(sql, modelConfig, sqlHeader);
-      await this.execute(withSqlHeader(sqlHeader, `CREATE TABLE ${this.renderRelation(relation)}${await this.athenaCtasOptions(relation, modelConfig)} AS\n${ctasSql}`));
+      await this.execute(
+        withSqlHeader(sqlHeader, `CREATE TABLE ${this.renderRelation(relation)}${await this.athenaCtasOptions(relation, modelConfig)} AS\n${ctasSql}`),
+      );
       return;
     }
     if (this.type === "snowflake") {
@@ -6009,8 +6567,12 @@ export class AdbcAdapter implements DbtAdapter {
       }
     }
     await this.dropRelation(relation);
-    const tableConfig = this.type === "bigquery" ? this.bigQueryTableConfig(modelConfig, relation)
-      : this.type === "databricks" ? await this.databricksTableConfig(modelConfig, relation) : "";
+    const tableConfig =
+      this.type === "bigquery"
+        ? this.bigQueryTableConfig(modelConfig, relation)
+        : this.type === "databricks"
+          ? await this.databricksTableConfig(modelConfig, relation)
+          : "";
     await this.execute(withSqlHeader(sqlHeader, `CREATE TABLE ${this.renderRelation(relation)}${tableConfig} AS\n${sql}`));
     await this.applyExasolTableConfiguration(relation, modelConfig);
   }
@@ -6027,11 +6589,7 @@ export class AdbcAdapter implements DbtAdapter {
     return names.map((name) => name.trim());
   }
 
-  private async applyExasolTableConfiguration(
-    relation: RelationParts,
-    config?: ModelConfig,
-    contract?: DbtModelContract
-  ): Promise<void> {
+  private async applyExasolTableConfiguration(relation: RelationParts, config?: ModelConfig, contract?: DbtModelContract): Promise<void> {
     if (this.type !== "exasol" || !config) return;
     const distribution = this.exasolConfigColumns(config.distribute_by_config ?? config.distributeByConfig, "distribute_by_config");
     const partitioning = this.exasolConfigColumns(config.partition_by_config ?? config.partitionByConfig, "partition_by_config");
@@ -6039,11 +6597,13 @@ export class AdbcAdapter implements DbtAdapter {
     if (distribution.length === 0 && partitioning.length === 0 && configuredPrimaryKey.length === 0) return;
 
     const columns = await this.getColumnsInRelation(relation);
-    const resolveColumns = (names: string[], configName: string): string[] => names.map((name) => {
-      const actual = columns.find((column) => column.name.toUpperCase() === name.toUpperCase());
-      if (!actual) throw new DbtError(`Exasol ${configName} column ${JSON.stringify(name)} is not present in ${relation.identifier}`, { code: "INVALID_MODEL_CONFIG" });
-      return this.quote(actual.name);
-    });
+    const resolveColumns = (names: string[], configName: string): string[] =>
+      names.map((name) => {
+        const actual = columns.find((column) => column.name.toUpperCase() === name.toUpperCase());
+        if (!actual)
+          throw new DbtError(`Exasol ${configName} column ${JSON.stringify(name)} is not present in ${relation.identifier}`, { code: "INVALID_MODEL_CONFIG" });
+        return this.quote(actual.name);
+      });
     const distributeColumns = resolveColumns(distribution, "distribute_by_config");
     const partitionColumns = resolveColumns(partitioning, "partition_by_config");
     const primaryKeyColumns = resolveColumns(configuredPrimaryKey, "primary_key_config");
@@ -6056,9 +6616,11 @@ export class AdbcAdapter implements DbtAdapter {
     if (primaryKeyColumns.length > 0) {
       const contractPrimaryKey = [
         ...(contract?.constraints ?? []),
-        ...(contract?.columns.flatMap((column) => (column.constraints ?? [])
-          .filter((constraint) => constraint.type === "primary_key")
-          .map((constraint) => ({ ...constraint, columns: constraint.columns ?? [column.name] }))) ?? [])
+        ...(contract?.columns.flatMap((column) =>
+          (column.constraints ?? [])
+            .filter((constraint) => constraint.type === "primary_key")
+            .map((constraint) => ({ ...constraint, columns: constraint.columns ?? [column.name] })),
+        ) ?? []),
       ].find((constraint) => constraint.type === "primary_key");
       if (contractPrimaryKey) {
         const declared = (contractPrimaryKey.columns ?? []).map((name) => name.toUpperCase()).sort();
@@ -6113,7 +6675,10 @@ export class AdbcAdapter implements DbtAdapter {
     const supportsOrderBy = engine.includes("MergeTree") || orderByEngines.includes(engine);
     const clauses = [`ENGINE = ${engine}`];
     if (supportsOrderBy) clauses.push(`ORDER BY (${orderBy.length > 0 ? orderBy.join(", ") : "tuple()"})`);
-    if (primaryKey.length > 0) clauses.push(`PRIMARY KEY ${primaryKey.length === 1 && typeof (config.primaryKey ?? config.primary_key) === "string" ? primaryKey[0] : `(${primaryKey.join(", ")})`}`);
+    if (primaryKey.length > 0)
+      clauses.push(
+        `PRIMARY KEY ${primaryKey.length === 1 && typeof (config.primaryKey ?? config.primary_key) === "string" ? primaryKey[0] : `(${primaryKey.join(", ")})`}`,
+      );
     if (partitionBy.length > 0) clauses.push(`PARTITION BY (${partitionBy.join(", ")})`);
     if (typeof ttlValue === "string" && ttlValue.trim().length > 0) clauses.push(`TTL ${ttlValue.trim()}`);
     const tableSettings = this.clickhouseSettingsClause(config.settings, "settings");
@@ -6148,7 +6713,8 @@ export class AdbcAdapter implements DbtAdapter {
       const item = mapping(value);
       const name = stringValue(item.name)?.trim();
       const definition = stringValue(item.definition)?.trim();
-      if (!name || !definition) throw new DbtError(`ClickHouse index ${index + 1} requires non-empty name and definition values`, { code: "INVALID_MODEL_CONFIG" });
+      if (!name || !definition)
+        throw new DbtError(`ClickHouse index ${index + 1} requires non-empty name and definition values`, { code: "INVALID_MODEL_CONFIG" });
       clauses.push(`ADD INDEX ${this.quote(name)} ${definition}`);
     }
 
@@ -6158,7 +6724,8 @@ export class AdbcAdapter implements DbtAdapter {
       const name = stringValue(item.name)?.trim();
       if (!name) throw new DbtError(`ClickHouse projection ${index + 1} requires a non-empty name`, { code: "INVALID_MODEL_CONFIG" });
       const nameKey = name.toLowerCase();
-      if (projectionNames.has(nameKey)) throw new DbtError(`ClickHouse projection ${JSON.stringify(name)} is configured more than once`, { code: "INVALID_MODEL_CONFIG" });
+      if (projectionNames.has(nameKey))
+        throw new DbtError(`ClickHouse projection ${JSON.stringify(name)} is configured more than once`, { code: "INVALID_MODEL_CONFIG" });
       projectionNames.add(nameKey);
 
       const queryValue = item.query;
@@ -6167,22 +6734,25 @@ export class AdbcAdapter implements DbtAdapter {
         throw new DbtError(`ClickHouse projection ${JSON.stringify(name)} query must be a SQL expression`, { code: "INVALID_MODEL_CONFIG" });
       }
       const indexValue = item.index;
-      const indexColumns = typeof indexValue === "string"
-        ? [indexValue.trim()].filter(Boolean)
-        : Array.isArray(indexValue) && indexValue.every((column) => typeof column === "string")
-          ? indexValue.map((column: string) => column.trim()).filter(Boolean)
-          : [];
+      const indexColumns =
+        typeof indexValue === "string"
+          ? [indexValue.trim()].filter(Boolean)
+          : Array.isArray(indexValue) && indexValue.every((column) => typeof column === "string")
+            ? indexValue.map((column: string) => column.trim()).filter(Boolean)
+            : [];
       if (indexValue !== undefined && indexValue !== null && indexColumns.length === 0) {
-        throw new DbtError(`ClickHouse projection ${JSON.stringify(name)} index must be a non-empty string or list of strings`, { code: "INVALID_MODEL_CONFIG" });
+        throw new DbtError(`ClickHouse projection ${JSON.stringify(name)} index must be a non-empty string or list of strings`, {
+          code: "INVALID_MODEL_CONFIG",
+        });
       }
-      if (query && indexColumns.length > 0) throw new DbtError(`Projection ${JSON.stringify(name)} cannot specify both query and index`, { code: "INVALID_MODEL_CONFIG" });
-      if (!query && indexColumns.length === 0) throw new DbtError(`Projection ${JSON.stringify(name)} must specify either query or index`, { code: "INVALID_MODEL_CONFIG" });
+      if (query && indexColumns.length > 0)
+        throw new DbtError(`Projection ${JSON.stringify(name)} cannot specify both query and index`, { code: "INVALID_MODEL_CONFIG" });
+      if (!query && indexColumns.length === 0)
+        throw new DbtError(`Projection ${JSON.stringify(name)} must specify either query or index`, { code: "INVALID_MODEL_CONFIG" });
       return { name, query, indexColumns };
     });
 
-    const serverVersion = projectionDetails.some((projection) => projection.indexColumns.length > 0)
-      ? await this.clickhouseServerVersion()
-      : undefined;
+    const serverVersion = projectionDetails.some((projection) => projection.indexColumns.length > 0) ? await this.clickhouseServerVersion() : undefined;
     for (const projection of projectionDetails) {
       const name = this.quote(projection.name);
       if (projection.query) {
@@ -6191,9 +6761,11 @@ export class AdbcAdapter implements DbtAdapter {
         const columns = projection.indexColumns.join(", ");
         const indexExpression = projection.indexColumns.length > 1 ? `(${columns})` : columns;
         const basicProjectionSupported = this.clickhouseVersionAtLeast(serverVersion!, "26.1.1.1");
-        clauses.push(basicProjectionSupported
-          ? `ADD PROJECTION ${name} INDEX ${indexExpression} TYPE basic`
-          : `ADD PROJECTION ${name} (SELECT _part_offset ORDER BY ${columns})`);
+        clauses.push(
+          basicProjectionSupported
+            ? `ADD PROJECTION ${name} INDEX ${indexExpression} TYPE basic`
+            : `ADD PROJECTION ${name} (SELECT _part_offset ORDER BY ${columns})`,
+        );
       }
     }
     return clauses;
@@ -6201,14 +6773,16 @@ export class AdbcAdapter implements DbtAdapter {
 
   private async clickhouseServerVersion(): Promise<string> {
     if (!this.clickhouseServerVersionPromise) {
-      this.clickhouseServerVersionPromise = this.execute("SELECT version()", { fetch: true }).then((result) => {
-        const version = stringValue(result.rows[0]?.[0])?.trim();
-        if (!version) throw new DbtError("ClickHouse did not return a server version", { code: "CLICKHOUSE_VERSION_UNAVAILABLE" });
-        return version;
-      }).catch((error: unknown) => {
-        this.clickhouseServerVersionPromise = undefined;
-        throw error;
-      });
+      this.clickhouseServerVersionPromise = this.execute("SELECT version()", { fetch: true })
+        .then((result) => {
+          const version = stringValue(result.rows[0]?.[0])?.trim();
+          if (!version) throw new DbtError("ClickHouse did not return a server version", { code: "CLICKHOUSE_VERSION_UNAVAILABLE" });
+          return version;
+        })
+        .catch((error: unknown) => {
+          this.clickhouseServerVersionPromise = undefined;
+          throw error;
+        });
     }
     return this.clickhouseServerVersionPromise;
   }
@@ -6247,10 +6821,7 @@ export class AdbcAdapter implements DbtAdapter {
     return this.clickhouseSettingsClause(this.clickhouseEffectiveQuerySettings(modelConfig), "query_settings");
   }
 
-  private async clickhouseOnClusterClause(
-    relation: RelationParts,
-    modelConfig?: ModelConfig | Record<string, unknown>
-  ): Promise<string> {
+  private async clickhouseOnClusterClause(relation: RelationParts, modelConfig?: ModelConfig | Record<string, unknown>): Promise<string> {
     const target = this.profile?.target;
     const cluster = stringValue(target?.cluster)?.trim();
     if (!cluster || enabled(modelConfig?.disableOnCluster ?? modelConfig?.disable_on_cluster)) return "";
@@ -6263,10 +6834,7 @@ export class AdbcAdapter implements DbtAdapter {
       let engine = this.clickhouseDatabaseEngineCache.get(database);
       if (!this.clickhouseDatabaseEngineCache.has(database)) {
         try {
-          const result = await this.execute(
-            `SELECT engine FROM system.databases WHERE name = ${stringLiteral(database)} LIMIT 1`,
-            { fetch: true }
-          );
+          const result = await this.execute(`SELECT engine FROM system.databases WHERE name = ${stringLiteral(database)} LIMIT 1`, { fetch: true });
           engine = stringValue(result.rows[0]?.[0])?.trim() ?? null;
           this.clickhouseDatabaseEngineCache.set(database, engine);
         } catch {
@@ -6278,12 +6846,7 @@ export class AdbcAdapter implements DbtAdapter {
     return ` ON CLUSTER ${stringLiteral(cluster)}`;
   }
 
-  private clickhouseDictionaryDdl(
-    relation: RelationParts,
-    sql: string,
-    config: ModelConfig,
-    clusterClause: string
-  ): string {
+  private clickhouseDictionaryDdl(relation: RelationParts, sql: string, config: ModelConfig, clusterClause: string): string {
     const fieldsValue = config.fields;
     if (!Array.isArray(fieldsValue) || fieldsValue.length === 0) {
       throw new DbtError("ClickHouse dictionary fields must be a non-empty list of [name, data_type] pairs", { code: "INVALID_MODEL_CONFIG" });
@@ -6312,21 +6875,21 @@ export class AdbcAdapter implements DbtAdapter {
     const layout = stringValue(config.layout)?.trim();
     if (!layout) throw new DbtError("ClickHouse dictionary layout must be a non-empty SQL expression", { code: "INVALID_MODEL_CONFIG" });
     const sourceTypeValue = config.source_type ?? config.sourceType;
-    const sourceType = sourceTypeValue === undefined || sourceTypeValue === null
-      ? "clickhouse"
-      : typeof sourceTypeValue === "string" ? sourceTypeValue.trim().toLowerCase() : "";
+    const sourceType =
+      sourceTypeValue === undefined || sourceTypeValue === null
+        ? "clickhouse"
+        : typeof sourceTypeValue === "string"
+          ? sourceTypeValue.trim().toLowerCase()
+          : "";
     if (sourceType !== "clickhouse" && sourceType !== "http") {
       throw new DbtError("ClickHouse dictionary source_type must be clickhouse or http", { code: "INVALID_MODEL_CONFIG" });
     }
 
-    const source = sourceType === "http"
-      ? this.clickhouseDictionaryHttpSource(config)
-      : this.clickhouseDictionaryClickhouseSource(sql, config);
+    const source = sourceType === "http" ? this.clickhouseDictionaryHttpSource(config) : this.clickhouseDictionaryClickhouseSource(sql, config);
     const lifetime = this.clickhouseDictionaryClause(config.lifetime, "lifetime");
     const range = this.clickhouseDictionaryClause(config.range, "range");
-    const sharedSettings = stringValue(this.profile?.target.database_engine)?.trim().toLowerCase() === "shared"
-      ? " SETTINGS(select_sequential_consistency = 1)"
-      : "";
+    const sharedSettings =
+      stringValue(this.profile?.target.database_engine)?.trim().toLowerCase() === "shared" ? " SETTINGS(select_sequential_consistency = 1)" : "";
     return [
       `CREATE OR REPLACE DICTIONARY ${this.renderRelation(relation)}${clusterClause} (`,
       `  ${fields.join(",\n  ")}`,
@@ -6336,8 +6899,10 @@ export class AdbcAdapter implements DbtAdapter {
       `LAYOUT(${layout})`,
       lifetime ? `LIFETIME(${lifetime})` : "",
       range ? `RANGE(${range})` : "",
-      sharedSettings
-    ].filter((part) => part.length > 0).join("\n");
+      sharedSettings,
+    ]
+      .filter((part) => part.length > 0)
+      .join("\n");
   }
 
   private clickhouseDictionaryHttpSource(config: ModelConfig): string {
@@ -6356,7 +6921,7 @@ export class AdbcAdapter implements DbtAdapter {
     }
     const overrides = mapping(overridesValue);
     const keys = ["host", "port", "user", "password", "database"] as const;
-    const unknownKeys = Object.keys(overrides).filter((key) => !keys.includes(key as typeof keys[number]));
+    const unknownKeys = Object.keys(overrides).filter((key) => !keys.includes(key as (typeof keys)[number]));
     if (unknownKeys.length > 0) {
       throw new DbtError(`ClickHouse dictionary connection_overrides contains unsupported keys: ${unknownKeys.join(", ")}`, { code: "INVALID_MODEL_CONFIG" });
     }
@@ -6366,7 +6931,7 @@ export class AdbcAdapter implements DbtAdapter {
       port: stringValue(target.port),
       user: stringValue(target.user),
       password: stringValue(target.password),
-      database: stringValue(target.schema ?? target.database ?? this.profile?.schema)
+      database: stringValue(target.schema ?? target.database ?? this.profile?.schema),
     };
     for (const key of keys) {
       if (!Object.hasOwn(overrides, key)) continue;
@@ -6385,7 +6950,7 @@ export class AdbcAdapter implements DbtAdapter {
       values.port ? `port ${values.port}` : "",
       values.user ? `user ${stringLiteral(values.user)}` : "",
       values.password ? `password ${stringLiteral(values.password)}` : "",
-      values.database ? `db ${stringLiteral(values.database)}` : ""
+      values.database ? `db ${stringLiteral(values.database)}` : "",
     ].filter((part) => part.length > 0);
     const tableValue = config.table;
     let sourceTable: string;
@@ -6440,7 +7005,7 @@ export class AdbcAdapter implements DbtAdapter {
     const localRelation = {
       ...relation,
       schema: `${prefixValue ?? ""}${schema}`,
-      identifier: `${relation.identifier}${suffixValue ?? "_local"}`
+      identifier: `${relation.identifier}${suffixValue ?? "_local"}`,
     };
     if (localRelation.schema === schema && localRelation.identifier === relation.identifier) {
       throw new DbtError("ClickHouse distributed local tables must use a different schema or local_suffix", { code: "INVALID_PROFILE" });
@@ -6461,8 +7026,10 @@ export class AdbcAdapter implements DbtAdapter {
         settings[key] = entry;
       }
     }
-    if (stringValue(this.profile?.target.database_engine)?.trim().toLowerCase() === "shared"
-      && !Object.keys(settings).some((key) => key.toLowerCase() === "select_sequential_consistency")) {
+    if (
+      stringValue(this.profile?.target.database_engine)?.trim().toLowerCase() === "shared" &&
+      !Object.keys(settings).some((key) => key.toLowerCase() === "select_sequential_consistency")
+    ) {
       settings.select_sequential_consistency = 1;
     }
     const distributedSyncKey = Object.keys(settings).find((key) => key.toLowerCase() === "insert_distributed_sync");
@@ -6480,24 +7047,24 @@ export class AdbcAdapter implements DbtAdapter {
     if (enabled(modelConfig?.disableOnCluster ?? modelConfig?.disable_on_cluster)) {
       throw new DbtError("ClickHouse distributed materializations cannot use disable_on_cluster", { code: "INVALID_DISTRIBUTED_MATERIALIZATION" });
     }
-    const configuredSync = Object.entries(this.clickhouseEffectiveQuerySettings(modelConfig))
-      .find(([key]) => key.toLowerCase() === "insert_distributed_sync")?.[1];
-    const isEnabled = (value: unknown): boolean => value === true || value === 1
-      || typeof value === "string" && ["1", "true"].includes(value.trim().toLowerCase());
+    const configuredSync = Object.entries(this.clickhouseEffectiveQuerySettings(modelConfig)).find(
+      ([key]) => key.toLowerCase() === "insert_distributed_sync",
+    )?.[1];
+    const isEnabled = (value: unknown): boolean =>
+      value === true || value === 1 || (typeof value === "string" && ["1", "true"].includes(value.trim().toLowerCase()));
     let syncEnabled = isEnabled(configuredSync);
     if (configuredSync === undefined) {
       try {
-        const result = await this.execute(
-          "SELECT value FROM system.settings WHERE name = 'insert_distributed_sync' LIMIT 1",
-          { fetch: true }
-        );
+        const result = await this.execute("SELECT value FROM system.settings WHERE name = 'insert_distributed_sync' LIMIT 1", { fetch: true });
         syncEnabled = isEnabled(result.rows[0]?.[0]);
       } catch {
         syncEnabled = false;
       }
     }
     if (!syncEnabled) {
-      throw new DbtError("ClickHouse distributed materializations require insert_distributed_sync=1 in the profile custom_settings or model query_settings", { code: "INVALID_DISTRIBUTED_MATERIALIZATION" });
+      throw new DbtError("ClickHouse distributed materializations require insert_distributed_sync=1 in the profile custom_settings or model query_settings", {
+        code: "INVALID_DISTRIBUTED_MATERIALIZATION",
+      });
     }
     return cluster;
   }
@@ -6506,15 +7073,13 @@ export class AdbcAdapter implements DbtAdapter {
     relation: RelationParts,
     localRelation: RelationParts,
     cluster: string,
-    modelConfig?: ModelConfig
+    modelConfig?: ModelConfig,
   ): Promise<string> {
     const shardingValue = modelConfig?.sharding_key ?? modelConfig?.shardingKey;
     if (shardingValue !== undefined && shardingValue !== null && typeof shardingValue !== "string") {
       throw new DbtError("ClickHouse sharding_key must be a SQL expression", { code: "INVALID_MODEL_CONFIG" });
     }
-    const sharding = typeof shardingValue === "string" && shardingValue.trim().length > 0
-      ? shardingValue.trim()
-      : "rand()";
+    const sharding = typeof shardingValue === "string" && shardingValue.trim().length > 0 ? shardingValue.trim() : "rand()";
     const clusterClause = await this.clickhouseOnClusterClause(relation);
     return `CREATE OR REPLACE TABLE ${this.renderRelation(relation)}${clusterClause} AS ${this.renderRelation(localRelation)} ENGINE = Distributed(${stringLiteral(cluster)}, ${stringLiteral(localRelation.schema ?? "default")}, ${stringLiteral(localRelation.identifier)}, ${sharding})`;
   }
@@ -6524,11 +7089,7 @@ export class AdbcAdapter implements DbtAdapter {
     await this.execute(`DROP TABLE IF EXISTS ${this.renderRelation(relation)}${clusterClause}`);
   }
 
-  private async clickhouseRenameDistributedTable(
-    from: RelationParts,
-    to: RelationParts,
-    modelConfig?: ModelConfig
-  ): Promise<void> {
+  private async clickhouseRenameDistributedTable(from: RelationParts, to: RelationParts, modelConfig?: ModelConfig): Promise<void> {
     if ((from.schema ?? this.defaultSchema()) !== (to.schema ?? this.defaultSchema())) {
       throw new DbtError("ClickHouse distributed relation renames must stay in the same database", { code: "UNSUPPORTED_RELATION_RENAME" });
     }
@@ -6555,12 +7116,16 @@ export class AdbcAdapter implements DbtAdapter {
         options.modelConfig,
         options.contract,
         options.sqlHeader,
-        localClusterClause
+        localClusterClause,
       );
       await this.execute(await this.clickhouseDistributedTableDdl(relation, localRelation, options.cluster, options.modelConfig));
       const columnList = columns.map((column) => this.quote(column.name)).join(", ");
-      await this.execute(withSqlHeader(options.sqlHeader,
-        `INSERT INTO ${this.renderRelation(relation)} (${columnList})\n${options.sql}${this.clickhouseQuerySettings(options.modelConfig)}`));
+      await this.execute(
+        withSqlHeader(
+          options.sqlHeader,
+          `INSERT INTO ${this.renderRelation(relation)} (${columnList})\n${options.sql}${this.clickhouseQuerySettings(options.modelConfig)}`,
+        ),
+      );
       return { relation, localRelation, columns };
     } catch (error) {
       await this.clickhouseDropDistributedTable(relation).catch(() => undefined);
@@ -6595,7 +7160,8 @@ export class AdbcAdapter implements DbtAdapter {
       await this.execute(await this.clickhouseDistributedTableDdl(options.relation, options.localRelation, options.cluster, options.modelConfig));
       stagedMoved = false;
     } catch (error) {
-      if (stagedMoved) await this.clickhouseRenameDistributedTable(options.localRelation, options.stagedLocalRelation, options.modelConfig).catch(() => undefined);
+      if (stagedMoved)
+        await this.clickhouseRenameDistributedTable(options.localRelation, options.stagedLocalRelation, options.modelConfig).catch(() => undefined);
       if (existingMoved) await this.clickhouseRenameDistributedTable(backup, options.localRelation, options.modelConfig).catch(() => undefined);
       throw error;
     }
@@ -6618,7 +7184,7 @@ export class AdbcAdapter implements DbtAdapter {
         localRelation: options.localRelation,
         stagedLocalRelation: staged.localRelation,
         cluster: options.cluster,
-        modelConfig: options.modelConfig
+        modelConfig: options.modelConfig,
       });
     } finally {
       await this.clickhouseDropDistributedTable(staged.relation).catch(() => undefined);
@@ -6641,18 +7207,22 @@ export class AdbcAdapter implements DbtAdapter {
     renderIncrementalStrategySql?: DbtIncrementalStrategySqlRenderer;
   }): Promise<void> {
     if (options.renderIncrementalStrategySql) {
-      throw new DbtError("ClickHouse distributed_incremental does not support custom incremental strategy macros", { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+      throw new DbtError("ClickHouse distributed_incremental does not support custom incremental strategy macros", {
+        code: "UNSUPPORTED_INCREMENTAL_STRATEGY",
+      });
     }
-    const rawKeys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : options.uniqueKey ?? [];
+    const rawKeys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : (options.uniqueKey ?? []);
     const keys = rawKeys.map((key) => key.trim()).filter((key) => key.length > 0);
     const hasUniqueKey = keys.length > 0;
     const insertsOnly = enabled(options.modelConfig.insertsOnly ?? options.modelConfig.inserts_only);
-    const defaultStrategy = hasUniqueKey ? this.clickhouseUsesLightweightDeletes ? "delete_insert" : "legacy" : "append";
+    const defaultStrategy = hasUniqueKey ? (this.clickhouseUsesLightweightDeletes ? "delete_insert" : "legacy") : "append";
     const requested = options.incrementalStrategy ?? defaultStrategy;
     const normalized = requested === "default" ? defaultStrategy : requested.replaceAll("+", "_");
     const strategy = insertsOnly ? "append" : normalized;
     if (!["legacy", "append", "delete_insert", "insert_overwrite"].includes(strategy)) {
-      throw new DbtError(`ClickHouse distributed_incremental strategy ${JSON.stringify(requested)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+      throw new DbtError(`ClickHouse distributed_incremental strategy ${JSON.stringify(requested)} is not supported`, {
+        code: "UNSUPPORTED_INCREMENTAL_STRATEGY",
+      });
     }
     if (strategy === "legacy" && !hasUniqueKey) {
       throw new DbtError("ClickHouse distributed_incremental legacy strategy requires a non-empty unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
@@ -6661,19 +7231,25 @@ export class AdbcAdapter implements DbtAdapter {
       throw new DbtError("ClickHouse distributed_incremental delete+insert strategy requires a non-empty unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
     }
     if (strategy === "delete_insert" && !this.clickhouseHasLightweightDeletes) {
-      throw new DbtError("ClickHouse distributed_incremental delete+insert requires lightweight deletes; enable use_lw_deletes in the profile or allow_experimental_lightweight_delete on the server", { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+      throw new DbtError(
+        "ClickHouse distributed_incremental delete+insert requires lightweight deletes; enable use_lw_deletes in the profile or allow_experimental_lightweight_delete on the server",
+        { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" },
+      );
     }
     const partitionValue = options.modelConfig.partitionBy ?? options.modelConfig.partition_by;
     if (strategy === "insert_overwrite") {
       if (this.clickhouseSqlExpressions(partitionValue, "partition_by").length === 0) {
         throw new DbtError("ClickHouse distributed_incremental insert_overwrite requires a non-empty partition_by", { code: "INVALID_INCREMENTAL_CONFIG" });
       }
-      if (hasUniqueKey) throw new DbtError("ClickHouse distributed_incremental insert_overwrite does not support unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
+      if (hasUniqueKey)
+        throw new DbtError("ClickHouse distributed_incremental insert_overwrite does not support unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
     }
 
     const incrementalPredicates = resolveIncrementalPredicates(options.modelConfig);
     if (!insertsOnly && incrementalPredicates.length > 0 && strategy !== "delete_insert") {
-      throw new DbtError(`ClickHouse distributed_incremental incremental_predicates are only supported with delete+insert, not ${JSON.stringify(strategy)}`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      throw new DbtError(`ClickHouse distributed_incremental incremental_predicates are only supported with delete+insert, not ${JSON.stringify(strategy)}`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
     }
     const schemaChangeValue = options.onSchemaChange ?? stringValue(options.modelConfig.onSchemaChange ?? options.modelConfig.on_schema_change) ?? "ignore";
     const schemaChange = schemaChangeValue.toLowerCase();
@@ -6693,24 +7269,33 @@ export class AdbcAdapter implements DbtAdapter {
     const clusterClause = await this.clickhouseOnClusterClause(options.localRelation, options.modelConfig);
     const columns = await this.reconcileIncrementalColumns(options.localRelation, sourceColumns, targetColumns, schemaChange, clusterClause, options.contract);
     const reconciledTargetColumns = await this.getColumnsInRelation(options.localRelation);
-    const schemaChanged = JSON.stringify(targetColumns.map((column) => [column.name.toLowerCase(), column.type.toLowerCase()]).sort())
-      !== JSON.stringify(reconciledTargetColumns.map((column) => [column.name.toLowerCase(), column.type.toLowerCase()]).sort());
+    const schemaChanged =
+      JSON.stringify(targetColumns.map((column) => [column.name.toLowerCase(), column.type.toLowerCase()]).sort()) !==
+      JSON.stringify(reconciledTargetColumns.map((column) => [column.name.toLowerCase(), column.type.toLowerCase()]).sort());
     if (schemaChanged) {
       await this.execute(await this.clickhouseDistributedTableDdl(options.relation, options.localRelation, options.cluster, options.modelConfig));
     }
     if (["legacy", "delete_insert"].includes(strategy)) {
       for (const key of keys) {
-        if (!columns.some((column) => column.name.toLowerCase() === key.toLowerCase())
-          || !reconciledTargetColumns.some((column) => column.name.toLowerCase() === key.toLowerCase())) {
-          throw new DbtError(`ClickHouse distributed_incremental unique_key ${JSON.stringify(key)} must exist in the model query and target table`, { code: "INVALID_INCREMENTAL_CONFIG" });
+        if (
+          !columns.some((column) => column.name.toLowerCase() === key.toLowerCase()) ||
+          !reconciledTargetColumns.some((column) => column.name.toLowerCase() === key.toLowerCase())
+        ) {
+          throw new DbtError(`ClickHouse distributed_incremental unique_key ${JSON.stringify(key)} must exist in the model query and target table`, {
+            code: "INVALID_INCREMENTAL_CONFIG",
+          });
         }
       }
     }
     if (strategy === "append") {
       const columnList = columns.map((column) => this.quote(column.name)).join(", ");
       const selectedColumns = columns.map((column) => `dbt_source.${this.quote(column.name)}`).join(", ");
-      await this.execute(withSqlHeader(options.sqlHeader,
-        `INSERT INTO ${this.renderRelation(options.relation)} (${columnList})\nSELECT ${selectedColumns} FROM (${options.sql}) AS dbt_source${this.clickhouseQuerySettings(options.modelConfig)}`));
+      await this.execute(
+        withSqlHeader(
+          options.sqlHeader,
+          `INSERT INTO ${this.renderRelation(options.relation)} (${columnList})\nSELECT ${selectedColumns} FROM (${options.sql}) AS dbt_source${this.clickhouseQuerySettings(options.modelConfig)}`,
+        ),
+      );
     } else if (strategy === "delete_insert") {
       await this.clickhouseDistributedDeleteInsert({ ...options, keys, columns, incrementalPredicates });
     } else if (strategy === "insert_overwrite") {
@@ -6738,9 +7323,13 @@ export class AdbcAdapter implements DbtAdapter {
       const keyTuple = `(${keyList})`;
       const filters = options.incrementalPredicates.map((predicate) => `AND (${predicate})`).join(" ");
       const localClusterClause = await this.clickhouseOnClusterClause(options.localRelation, options.modelConfig);
-      await this.execute(`DELETE FROM ${this.renderRelation(options.localRelation)}${localClusterClause} WHERE ${keyTuple} IN (SELECT ${keyList} FROM ${this.renderRelation(staged.relation)}) ${filters}${this.clickhouseQuerySettings(options.modelConfig)}`.trim());
+      await this.execute(
+        `DELETE FROM ${this.renderRelation(options.localRelation)}${localClusterClause} WHERE ${keyTuple} IN (SELECT ${keyList} FROM ${this.renderRelation(staged.relation)}) ${filters}${this.clickhouseQuerySettings(options.modelConfig)}`.trim(),
+      );
       const columnList = options.columns.map((column) => this.quote(column.name)).join(", ");
-      await this.execute(`INSERT INTO ${this.renderRelation(options.relation)} (${columnList})\nSELECT ${columnList} FROM ${this.renderRelation(staged.relation)}${this.clickhouseQuerySettings(options.modelConfig)}`);
+      await this.execute(
+        `INSERT INTO ${this.renderRelation(options.relation)} (${columnList})\nSELECT ${columnList} FROM ${this.renderRelation(staged.relation)}${this.clickhouseQuerySettings(options.modelConfig)}`,
+      );
     } finally {
       await this.clickhouseDropDistributedTable(staged.relation).catch(() => undefined);
       await this.clickhouseDropDistributedTable(staged.localRelation, options.modelConfig).catch(() => undefined);
@@ -6761,15 +7350,21 @@ export class AdbcAdapter implements DbtAdapter {
       const database = staged.localRelation.schema ?? this.defaultSchema() ?? "default";
       const partitions = await this.execute(
         `SELECT DISTINCT partition_id FROM cluster(${stringLiteral(options.cluster)}, system.parts) WHERE active AND database = ${stringLiteral(database)} AND table = ${stringLiteral(staged.localRelation.identifier)}`,
-        { fetch: true }
+        { fetch: true },
       );
-      const partitionIds = [...new Set(partitions.rows
-        .map((row) => row[0])
-        .filter((value) => value !== null && value !== undefined)
-        .map((value) => String(value)))];
+      const partitionIds = [
+        ...new Set(
+          partitions.rows
+            .map((row) => row[0])
+            .filter((value) => value !== null && value !== undefined)
+            .map((value) => String(value)),
+        ),
+      ];
       const localClusterClause = await this.clickhouseOnClusterClause(options.localRelation, options.modelConfig);
       for (const partitionId of partitionIds) {
-        await this.execute(`ALTER TABLE ${this.renderRelation(options.localRelation)}${localClusterClause} REPLACE PARTITION ID ${stringLiteral(partitionId)} FROM ${this.renderRelation(staged.localRelation)}${this.clickhouseQuerySettings(options.modelConfig)}`);
+        await this.execute(
+          `ALTER TABLE ${this.renderRelation(options.localRelation)}${localClusterClause} REPLACE PARTITION ID ${stringLiteral(partitionId)} FROM ${this.renderRelation(staged.localRelation)}${this.clickhouseQuerySettings(options.modelConfig)}`,
+        );
       }
     } finally {
       await this.clickhouseDropDistributedTable(staged.relation).catch(() => undefined);
@@ -6800,8 +7395,12 @@ export class AdbcAdapter implements DbtAdapter {
       const newColumnList = options.columns.map((column) => this.quote(column.name)).join(", ");
       const keyList = options.keys.map((key) => this.quote(key)).join(", ");
       const keyTuple = `(${keyList})`;
-      await this.execute(`INSERT INTO ${this.renderRelation(intermediateProxy)} (${existingColumnList})\nSELECT ${existingColumnList} FROM ${this.renderRelation(options.relation)} WHERE ${keyTuple} NOT IN (SELECT ${keyList} FROM ${this.renderRelation(staged.relation)})${this.clickhouseQuerySettings(options.modelConfig)}`);
-      await this.execute(`INSERT INTO ${this.renderRelation(intermediateProxy)} (${newColumnList})\nSELECT ${newColumnList} FROM ${this.renderRelation(staged.relation)}${this.clickhouseQuerySettings(options.modelConfig)}`);
+      await this.execute(
+        `INSERT INTO ${this.renderRelation(intermediateProxy)} (${existingColumnList})\nSELECT ${existingColumnList} FROM ${this.renderRelation(options.relation)} WHERE ${keyTuple} NOT IN (SELECT ${keyList} FROM ${this.renderRelation(staged.relation)})${this.clickhouseQuerySettings(options.modelConfig)}`,
+      );
+      await this.execute(
+        `INSERT INTO ${this.renderRelation(intermediateProxy)} (${newColumnList})\nSELECT ${newColumnList} FROM ${this.renderRelation(staged.relation)}${this.clickhouseQuerySettings(options.modelConfig)}`,
+      );
       await this.clickhouseDropDistributedTable(intermediateProxy).catch(() => undefined);
       await this.clickhouseDropDistributedTable(staged.relation).catch(() => undefined);
       await this.replaceClickhouseDistributedLocalTable({
@@ -6809,7 +7408,7 @@ export class AdbcAdapter implements DbtAdapter {
         localRelation: options.localRelation,
         stagedLocalRelation: intermediateLocal,
         cluster: options.cluster,
-        modelConfig: options.modelConfig
+        modelConfig: options.modelConfig,
       });
     } finally {
       await this.clickhouseDropDistributedTable(intermediateProxy).catch(() => undefined);
@@ -6824,7 +7423,7 @@ export class AdbcAdapter implements DbtAdapter {
     sql: string,
     modelConfig?: ModelConfig,
     contract?: DbtModelContract,
-    sqlHeader?: string
+    sqlHeader?: string,
   ): Promise<DbtAdapterColumn[]> {
     const columns = await this.createClickhouseEmptyTableFromQuery(relation, sql, modelConfig, contract, sqlHeader);
     const target = this.renderRelation(relation);
@@ -6840,19 +7439,24 @@ export class AdbcAdapter implements DbtAdapter {
     modelConfig?: ModelConfig,
     contract?: DbtModelContract,
     sqlHeader?: string,
-    clusterClause = ""
+    clusterClause = "",
   ): Promise<DbtAdapterColumn[]> {
     const target = this.renderRelation(relation);
     const querySettings = this.clickhouseQuerySettings(modelConfig);
     if (contract) {
       const queryColumns = await this.getColumnsInQuery(sql, sqlHeader);
       const expectedColumns = contract.columns.map((column) => column.name);
-      if (queryColumns.length !== expectedColumns.length || expectedColumns.some((name, index) => queryColumns[index]?.name.toLowerCase() !== name.toLowerCase())) {
+      if (
+        queryColumns.length !== expectedColumns.length ||
+        expectedColumns.some((name, index) => queryColumns[index]?.name.toLowerCase() !== name.toLowerCase())
+      ) {
         throw new DbtError(`Model query columns do not match the enforced contract for ${relation.identifier}`, { code: "MODEL_CONTRACT_MISMATCH" });
       }
       await this.execute(`CREATE TABLE ${target}${clusterClause} (${renderContractTableSchema(this, contract)})${this.clickhouseTableConfig(modelConfig)}`);
     } else {
-      await this.execute(withSqlHeader(sqlHeader, `CREATE TABLE ${target}${clusterClause}${this.clickhouseTableConfig(modelConfig)} EMPTY AS (\n${sql}\n)${querySettings}`));
+      await this.execute(
+        withSqlHeader(sqlHeader, `CREATE TABLE ${target}${clusterClause}${this.clickhouseTableConfig(modelConfig)} EMPTY AS (\n${sql}\n)${querySettings}`),
+      );
     }
     const indexProjectionClauses = await this.clickhouseIndexProjectionClauses(modelConfig);
     if (indexProjectionClauses.length > 0) {
@@ -6869,7 +7473,7 @@ export class AdbcAdapter implements DbtAdapter {
     modelConfig: ModelConfig | undefined,
     fullRefresh: boolean | undefined,
     contract: DbtModelContract | undefined,
-    onSchemaChange: string | undefined
+    onSchemaChange: string | undefined,
   ): Promise<void> {
     const config = modelConfig ?? {};
     const externalTarget = this.clickhouseMaterializedViewTarget(sql);
@@ -6881,7 +7485,16 @@ export class AdbcAdapter implements DbtAdapter {
     await this.validateClickhouseRefreshableDependencies(refresh);
 
     if (externalTarget) {
-      await this.createClickhouseExternalMaterializedView(relation, externalTarget, materializedViews[0]!.sql, refresh, catchup, fullRefresh === true, config, contract);
+      await this.createClickhouseExternalMaterializedView(
+        relation,
+        externalTarget,
+        materializedViews[0]!.sql,
+        refresh,
+        catchup,
+        fullRefresh === true,
+        config,
+        contract,
+      );
       return;
     }
 
@@ -6905,7 +7518,10 @@ export class AdbcAdapter implements DbtAdapter {
       const definition = await this.clickhouseMaterializedViewDefinition(viewRelation);
       if (!definition) {
         const metadata = await this.getRelationMetadata(viewRelation);
-        if (metadata) throw new DbtError(`ClickHouse materialized view relation ${viewRelation.identifier} already exists as ${metadata.type}`, { code: "INVALID_MATERIALIZATION_STATE" });
+        if (metadata)
+          throw new DbtError(`ClickHouse materialized view relation ${viewRelation.identifier} already exists as ${metadata.type}`, {
+            code: "INVALID_MATERIALIZATION_STATE",
+          });
         await this.createClickhouseMaterializedViewRelation(viewRelation, relation, view.sql, refresh, false, config);
       } else {
         await this.updateClickhouseMaterializedView(viewRelation, relation, view.sql, definition, refresh, config);
@@ -6914,12 +7530,14 @@ export class AdbcAdapter implements DbtAdapter {
   }
 
   private clickhouseMaterializedViewTarget(sql: string): RelationParts | undefined {
-    const match = /^[ \t]*--[ \t]*materialization_target_table:[ \t]*(.+?)[ \t]*$/gmi.exec(sql);
+    const match = /^[ \t]*--[ \t]*materialization_target_table:[ \t]*(.+?)[ \t]*$/gim.exec(sql);
     if (!match) return undefined;
     const parts = this.clickhouseQualifiedIdentifierParts((match[1] ?? "").replace(/;\s*$/, ""));
     if (parts.length === 2) return { schema: parts[0]!, identifier: parts[1]! };
     if (parts.length === 3) return { database: parts[0]!, schema: parts[1]!, identifier: parts[2]! };
-    throw new DbtError(`ClickHouse materialization_target_table must use schema.table or database.schema.table, got ${JSON.stringify(match[1])}`, { code: "INVALID_MODEL_CONFIG" });
+    throw new DbtError(`ClickHouse materialization_target_table must use schema.table or database.schema.table, got ${JSON.stringify(match[1])}`, {
+      code: "INVALID_MODEL_CONFIG",
+    });
   }
 
   private clickhouseQualifiedIdentifierParts(value: string): string[] {
@@ -6966,7 +7584,7 @@ export class AdbcAdapter implements DbtAdapter {
   }
 
   private clickhouseMaterializedViewQueries(sql: string, externalTarget: boolean): Array<{ name: string; sql: string }> {
-    const source = cleanSql(externalTarget ? sql.replace(/^[ \t]*--[ \t]*materialization_target_table:[^\r\n]*\r?\n?/gmi, "") : sql);
+    const source = cleanSql(externalTarget ? sql.replace(/^[ \t]*--[ \t]*materialization_target_table:[^\r\n]*\r?\n?/gim, "") : sql);
     if (externalTarget) {
       if (!source) throw new DbtError("ClickHouse materialized_view compiled to an empty query", { code: "EMPTY_MODEL" });
       return [{ name: "mv", sql: source }];
@@ -6988,7 +7606,8 @@ export class AdbcAdapter implements DbtAdapter {
     const seen = new Set<string>();
     return markers.map((marker) => {
       const name = marker[1] ?? "";
-      if (name !== marker[3]) throw new DbtError(`ClickHouse materialized_view marker ${JSON.stringify(name)} has a mismatched end marker`, { code: "INVALID_MODEL_SQL" });
+      if (name !== marker[3])
+        throw new DbtError(`ClickHouse materialized_view marker ${JSON.stringify(name)} has a mismatched end marker`, { code: "INVALID_MODEL_SQL" });
       if (seen.has(name)) throw new DbtError(`ClickHouse materialized_view marker ${JSON.stringify(name)} is duplicated`, { code: "INVALID_MODEL_SQL" });
       seen.add(name);
       let viewSql = cleanSql(marker[2] ?? "");
@@ -7006,31 +7625,55 @@ export class AdbcAdapter implements DbtAdapter {
     });
   }
 
-  private clickhouseRefreshableConfig(config: ModelConfig): { enabled: boolean; clause: string; append: boolean; dependencies: string[]; validateDependencies: boolean } {
+  private clickhouseRefreshableConfig(config: ModelConfig): {
+    enabled: boolean;
+    clause: string;
+    append: boolean;
+    dependencies: string[];
+    validateDependencies: boolean;
+  } {
     const value = config.refreshable;
-    if (value === undefined || value === null || value === false) return { enabled: false, clause: "", append: false, dependencies: [], validateDependencies: false };
+    if (value === undefined || value === null || value === false)
+      return { enabled: false, clause: "", append: false, dependencies: [], validateDependencies: false };
     if (typeof value !== "object" || Array.isArray(value)) {
       throw new DbtError("ClickHouse refreshable must be a mapping with an interval", { code: "INVALID_MODEL_CONFIG" });
     }
     const refreshable = value as Record<string, unknown>;
     const interval = typeof refreshable.interval === "string" ? refreshable.interval.trim() : "";
     if (!interval) throw new DbtError("ClickHouse refreshable.interval must be a non-empty refresh schedule", { code: "INVALID_MODEL_CONFIG" });
-    const randomize = refreshable.randomize === undefined || refreshable.randomize === null ? "" : typeof refreshable.randomize === "string" ? refreshable.randomize.trim() : "";
+    const randomize =
+      refreshable.randomize === undefined || refreshable.randomize === null
+        ? ""
+        : typeof refreshable.randomize === "string"
+          ? refreshable.randomize.trim()
+          : "";
     if (refreshable.randomize !== undefined && refreshable.randomize !== null && !randomize) {
       throw new DbtError("ClickHouse refreshable.randomize must be a SQL interval expression", { code: "INVALID_MODEL_CONFIG" });
     }
     const dependencyValue = refreshable.depends_on;
-    const dependencies = typeof dependencyValue === "string" ? [dependencyValue.trim()]
-      : Array.isArray(dependencyValue) && dependencyValue.every((entry) => typeof entry === "string")
-        ? dependencyValue.map((entry: string) => entry.trim())
-        : dependencyValue === undefined || dependencyValue === null ? [] : [];
-    if (dependencyValue !== undefined && dependencyValue !== null
-      && !(typeof dependencyValue === "string" || Array.isArray(dependencyValue) && dependencyValue.every((entry) => typeof entry === "string"))) {
+    const dependencies =
+      typeof dependencyValue === "string"
+        ? [dependencyValue.trim()]
+        : Array.isArray(dependencyValue) && dependencyValue.every((entry) => typeof entry === "string")
+          ? dependencyValue.map((entry: string) => entry.trim())
+          : dependencyValue === undefined || dependencyValue === null
+            ? []
+            : [];
+    if (
+      dependencyValue !== undefined &&
+      dependencyValue !== null &&
+      !(typeof dependencyValue === "string" || (Array.isArray(dependencyValue) && dependencyValue.every((entry) => typeof entry === "string")))
+    ) {
       throw new DbtError("ClickHouse refreshable.depends_on must be a relation or list of relations", { code: "INVALID_MODEL_CONFIG" });
     }
-    if (dependencies.some((dependency) => dependency.length === 0)) throw new DbtError("ClickHouse refreshable.depends_on entries must be non-empty", { code: "INVALID_MODEL_CONFIG" });
-    for (const [key, entry] of [["append", refreshable.append], ["depends_on_validation", refreshable.depends_on_validation]] as const) {
-      if (entry !== undefined && typeof entry !== "boolean") throw new DbtError(`ClickHouse refreshable.${key} must be a boolean`, { code: "INVALID_MODEL_CONFIG" });
+    if (dependencies.some((dependency) => dependency.length === 0))
+      throw new DbtError("ClickHouse refreshable.depends_on entries must be non-empty", { code: "INVALID_MODEL_CONFIG" });
+    for (const [key, entry] of [
+      ["append", refreshable.append],
+      ["depends_on_validation", refreshable.depends_on_validation],
+    ] as const) {
+      if (entry !== undefined && typeof entry !== "boolean")
+        throw new DbtError(`ClickHouse refreshable.${key} must be a boolean`, { code: "INVALID_MODEL_CONFIG" });
     }
     const append = refreshable.append === true;
     const validateDependencies = refreshable.depends_on_validation === true;
@@ -7044,7 +7687,10 @@ export class AdbcAdapter implements DbtAdapter {
   private async validateClickhouseMaterializedViewContract(sql: string, contract: DbtModelContract, relation: RelationParts): Promise<void> {
     const queryColumns = await this.getColumnsInQuery(sql);
     const expectedColumns = contract.columns.map((column) => column.name);
-    if (queryColumns.length !== expectedColumns.length || expectedColumns.some((name, index) => queryColumns[index]?.name.toLowerCase() !== name.toLowerCase())) {
+    if (
+      queryColumns.length !== expectedColumns.length ||
+      expectedColumns.some((name, index) => queryColumns[index]?.name.toLowerCase() !== name.toLowerCase())
+    ) {
       throw new DbtError(`Model query columns do not match the enforced contract for ${relation.identifier}`, { code: "MODEL_CONTRACT_MISMATCH" });
     }
   }
@@ -7054,15 +7700,18 @@ export class AdbcAdapter implements DbtAdapter {
     for (const dependency of refresh.dependencies) {
       const parts = this.clickhouseQualifiedIdentifierParts(dependency);
       if (parts.length !== 2 && parts.length !== 3) {
-        throw new DbtError(`ClickHouse refreshable dependency ${JSON.stringify(dependency)} must use schema.view or database.schema.view`, { code: "INVALID_MODEL_CONFIG" });
+        throw new DbtError(`ClickHouse refreshable dependency ${JSON.stringify(dependency)} must use schema.view or database.schema.view`, {
+          code: "INVALID_MODEL_CONFIG",
+        });
       }
-      const relation: RelationParts = parts.length === 2
-        ? { schema: parts[0]!, identifier: parts[1]! }
-        : { database: parts[0]!, schema: parts[1]!, identifier: parts[2]! };
+      const relation: RelationParts =
+        parts.length === 2 ? { schema: parts[0]!, identifier: parts[1]! } : { database: parts[0]!, schema: parts[1]!, identifier: parts[2]! };
       const definition = await this.clickhouseMaterializedViewDefinition(relation);
       const header = definition?.slice(0, definition.search(/\bTO\b/i)) ?? "";
       if (!definition || !/\bREFRESH\b/i.test(header)) {
-        throw new DbtError(`ClickHouse refreshable dependency ${JSON.stringify(dependency)} is not an existing refreshable materialized view`, { code: "INVALID_MODEL_CONFIG" });
+        throw new DbtError(`ClickHouse refreshable dependency ${JSON.stringify(dependency)} is not an existing refreshable materialized view`, {
+          code: "INVALID_MODEL_CONFIG",
+        });
       }
     }
   }
@@ -7074,7 +7723,7 @@ export class AdbcAdapter implements DbtAdapter {
     catchup: boolean,
     config: ModelConfig,
     contract: DbtModelContract | undefined,
-    replaceExisting: boolean
+    replaceExisting: boolean,
   ): Promise<void> {
     const firstView = views[0];
     if (!firstView) throw new DbtError(`ClickHouse materialized_view ${relation.identifier} has no queries`, { code: "EMPTY_MODEL" });
@@ -7087,7 +7736,8 @@ export class AdbcAdapter implements DbtAdapter {
           await this.createClickhouseMaterializedViewRelation(viewRelation, relation, view.sql, refresh, catchup, config);
         }
       } catch (error) {
-        for (const view of views) await this.dropClickhouseMaterializedView({ ...relation, identifier: `${relation.identifier}_${view.name}` }).catch(() => undefined);
+        for (const view of views)
+          await this.dropClickhouseMaterializedView({ ...relation, identifier: `${relation.identifier}_${view.name}` }).catch(() => undefined);
         await this.dropRelation(relation).catch(() => undefined);
         throw error;
       }
@@ -7113,11 +7763,19 @@ export class AdbcAdapter implements DbtAdapter {
       await this.renameRelation(staged, relation);
       stagedPromoted = true;
       for (const view of views) {
-        await this.createClickhouseMaterializedViewRelation({ ...relation, identifier: `${relation.identifier}_${view.name}` }, relation, view.sql, refresh, catchup, config);
+        await this.createClickhouseMaterializedViewRelation(
+          { ...relation, identifier: `${relation.identifier}_${view.name}` },
+          relation,
+          view.sql,
+          refresh,
+          catchup,
+          config,
+        );
       }
       await this.dropRelation(backup);
     } catch (error) {
-      for (const view of views) await this.dropClickhouseMaterializedView({ ...relation, identifier: `${relation.identifier}_${view.name}` }).catch(() => undefined);
+      for (const view of views)
+        await this.dropClickhouseMaterializedView({ ...relation, identifier: `${relation.identifier}_${view.name}` }).catch(() => undefined);
       if (stagedPromoted) await this.dropRelation(relation).catch(() => undefined);
       if (targetBackedUp) await this.renameRelation(backup, relation).catch(() => undefined);
       for (const definition of oldDefinitions.values()) await this.execute(definition).catch(() => undefined);
@@ -7135,24 +7793,33 @@ export class AdbcAdapter implements DbtAdapter {
     catchup: boolean,
     fullRefresh: boolean,
     config: ModelConfig,
-    contract: DbtModelContract | undefined
+    contract: DbtModelContract | undefined,
   ): Promise<void> {
     const targetMetadata = await this.getRelationMetadata(target);
-    if (!targetMetadata || targetMetadata.type !== "table") {
-      throw new DbtError(`ClickHouse materialized_view target ${this.renderRelation(target)} must exist as a table before this model runs`, { code: "INVALID_MATERIALIZATION_STATE" });
+    if (targetMetadata?.type !== "table") {
+      throw new DbtError(`ClickHouse materialized_view target ${this.renderRelation(target)} must exist as a table before this model runs`, {
+        code: "INVALID_MATERIALIZATION_STATE",
+      });
     }
     const existingMetadata = await this.getRelationMetadata(relation);
     if (existingMetadata && existingMetadata.type !== "materialized_view") {
-      throw new DbtError(`ClickHouse external materialized view ${relation.identifier} already exists as ${existingMetadata.type}`, { code: "INVALID_MATERIALIZATION_STATE" });
+      throw new DbtError(`ClickHouse external materialized view ${relation.identifier} already exists as ${existingMetadata.type}`, {
+        code: "INVALID_MATERIALIZATION_STATE",
+      });
     }
     const definition = existingMetadata ? await this.clickhouseMaterializedViewDefinition(relation) : undefined;
     if (existingMetadata && !definition && !fullRefresh) {
-      throw new DbtError(`Could not read the existing ClickHouse materialized view definition for ${relation.identifier}`, { code: "INVALID_MATERIALIZATION_STATE" });
+      throw new DbtError(`Could not read the existing ClickHouse materialized view definition for ${relation.identifier}`, {
+        code: "INVALID_MATERIALIZATION_STATE",
+      });
     }
     if (definition && !fullRefresh) {
       const existingTarget = this.clickhouseMaterializedViewTargetFromDefinition(definition);
       if (!existingTarget || !this.clickhouseSameRelation(existingTarget, target)) {
-        throw new DbtError(`ClickHouse materialized view ${relation.identifier} already writes to a different target table; run with --full-refresh to change its target`, { code: "INVALID_MATERIALIZATION_STATE" });
+        throw new DbtError(
+          `ClickHouse materialized view ${relation.identifier} already writes to a different target table; run with --full-refresh to change its target`,
+          { code: "INVALID_MATERIALIZATION_STATE" },
+        );
       }
       await this.updateClickhouseMaterializedView(relation, target, sql, definition, refresh, config);
       return;
@@ -7184,7 +7851,10 @@ export class AdbcAdapter implements DbtAdapter {
     const targetColumns = await this.getColumnsInRelation(target);
     const targetNames = new Set(targetColumns.map((column) => column.name.toLowerCase()));
     const missing = columns.filter((column) => !targetNames.has(column.name.toLowerCase()));
-    if (missing.length > 0) throw new DbtError(`ClickHouse materialized_view target ${target.identifier} is missing columns ${missing.map((column) => column.name).join(", ")}`, { code: "INVALID_MATERIALIZATION_STATE" });
+    if (missing.length > 0)
+      throw new DbtError(`ClickHouse materialized_view target ${target.identifier} is missing columns ${missing.map((column) => column.name).join(", ")}`, {
+        code: "INVALID_MATERIALIZATION_STATE",
+      });
     const selected = columns.map((column) => this.quote(column.name)).join(", ");
     await this.execute(`INSERT INTO ${this.renderRelation(target)} (${selected})\n${sql}${this.clickhouseQuerySettings(config)}`);
   }
@@ -7195,11 +7865,13 @@ export class AdbcAdapter implements DbtAdapter {
     sql: string,
     refresh: { enabled: boolean; clause: string; append: boolean },
     createWithEmpty: boolean,
-    config: ModelConfig
+    config: ModelConfig,
   ): Promise<void> {
     const refreshClause = refresh.clause ? ` ${refresh.clause}` : "";
     const empty = createWithEmpty && refresh.enabled ? " EMPTY" : "";
-    await this.execute(`CREATE MATERIALIZED VIEW IF NOT EXISTS ${this.renderRelation(relation)}${refreshClause} TO ${this.renderRelation(target)}${empty} AS\n${sql}${this.clickhouseQuerySettings(config)}`);
+    await this.execute(
+      `CREATE MATERIALIZED VIEW IF NOT EXISTS ${this.renderRelation(relation)}${refreshClause} TO ${this.renderRelation(target)}${empty} AS\n${sql}${this.clickhouseQuerySettings(config)}`,
+    );
   }
 
   private async updateClickhouseMaterializedView(
@@ -7208,19 +7880,26 @@ export class AdbcAdapter implements DbtAdapter {
     sql: string,
     definition: string,
     refresh: { enabled: boolean; clause: string; append: boolean },
-    config: ModelConfig
+    config: ModelConfig,
   ): Promise<void> {
     const header = definition.slice(0, definition.search(/\bTO\b/i));
     const wasRefreshable = /\bREFRESH\b/i.test(header);
     if (wasRefreshable !== refresh.enabled) {
-      throw new DbtError(`ClickHouse materialized view ${relation.identifier} cannot change between refreshable and regular modes without --full-refresh`, { code: "INVALID_MATERIALIZATION_STATE" });
+      throw new DbtError(`ClickHouse materialized view ${relation.identifier} cannot change between refreshable and regular modes without --full-refresh`, {
+        code: "INVALID_MATERIALIZATION_STATE",
+      });
     }
     if (refresh.enabled && /\bAPPEND\b/i.test(header) !== refresh.append) {
-      throw new DbtError(`ClickHouse materialized view ${relation.identifier} cannot change its APPEND mode without --full-refresh`, { code: "INVALID_MATERIALIZATION_STATE" });
+      throw new DbtError(`ClickHouse materialized view ${relation.identifier} cannot change its APPEND mode without --full-refresh`, {
+        code: "INVALID_MATERIALIZATION_STATE",
+      });
     }
     const existingTarget = this.clickhouseMaterializedViewTargetFromDefinition(definition);
     if (!existingTarget || !this.clickhouseSameRelation(existingTarget, target)) {
-      throw new DbtError(`ClickHouse materialized view ${relation.identifier} already writes to a different target table; run with --full-refresh to change its target`, { code: "INVALID_MATERIALIZATION_STATE" });
+      throw new DbtError(
+        `ClickHouse materialized view ${relation.identifier} already writes to a different target table; run with --full-refresh to change its target`,
+        { code: "INVALID_MATERIALIZATION_STATE" },
+      );
     }
     if (refresh.enabled) await this.execute(`ALTER TABLE ${this.renderRelation(relation)} MODIFY ${refresh.clause}`);
     await this.execute(`ALTER TABLE ${this.renderRelation(relation)} MODIFY QUERY\n${sql}${this.clickhouseQuerySettings(config)}`);
@@ -7230,14 +7909,14 @@ export class AdbcAdapter implements DbtAdapter {
     const database = relation.schema ?? relation.database ?? this.defaultSchema() ?? this.defaultDatabase() ?? "default";
     const result = await this.execute(
       `SELECT create_table_query FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(relation.identifier)} AND engine = 'MaterializedView' LIMIT 1`,
-      { fetch: true }
+      { fetch: true },
     );
     const definition = result.rows[0]?.[0];
     return typeof definition === "string" && definition.length > 0 ? definition : undefined;
   }
 
   private clickhouseMaterializedViewTargetFromDefinition(definition: string): RelationParts | undefined {
-    const relationPattern = "(?:`(?:``|[^`])+`|\"(?:\"\"|[^\"])+\"|[A-Za-z0-9_$-]+)";
+    const relationPattern = '(?:`(?:``|[^`])+`|"(?:""|[^"])+"|[A-Za-z0-9_$-]+)';
     const match = new RegExp(`\\bTO\\s+(${relationPattern}(?:\\s*\\.\\s*${relationPattern}){0,2})(?=\\s+(?:EMPTY\\b|AS\\b))`, "i").exec(definition);
     if (!match) return undefined;
     const parts = this.clickhouseQualifiedIdentifierParts(match[1] ?? "");
@@ -7277,7 +7956,7 @@ export class AdbcAdapter implements DbtAdapter {
           modelConfig: options.modelConfig,
           ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
           ...(options.contract ? { contract: options.contract } : {}),
-          managedViews
+          managedViews,
         });
         return true;
       }
@@ -7296,21 +7975,29 @@ export class AdbcAdapter implements DbtAdapter {
       const sourceColumns = await this.getColumnsInQuery(options.sql, options.sqlHeader);
       const targetColumns = await this.getColumnsInRelation(options.relation);
       const clusterClause = await this.clickhouseOnClusterClause(options.relation, config);
-      await this.reconcileIncrementalColumns(options.relation, sourceColumns, targetColumns, schemaChange, clusterClause, options.contract, "ClickHouse table model");
+      await this.reconcileIncrementalColumns(
+        options.relation,
+        sourceColumns,
+        targetColumns,
+        schemaChange,
+        clusterClause,
+        options.contract,
+        "ClickHouse table model",
+      );
     }
     return true;
   }
 
   private async clickhouseManagedMaterializedViewsForTarget(
     relation: RelationParts,
-    managedViews: Array<{ schema: string; name: string }>
+    managedViews: Array<{ schema: string; name: string }>,
   ): Promise<Array<{ name: string; sql?: string }>> {
     const database = relation.schema ?? relation.database ?? this.defaultSchema() ?? this.defaultDatabase() ?? "default";
     const managedNames = new Set(managedViews.filter((view) => view.schema === database).map((view) => view.name));
     if (managedNames.size === 0) return [];
     const result = await this.execute(
       `SELECT name, as_select, create_table_query FROM system.tables WHERE database = ${stringLiteral(database)} AND engine = 'MaterializedView'`,
-      { fetch: true }
+      { fetch: true },
     );
     return result.rows.flatMap((row) => {
       const name = stringValue(row[0]);
@@ -7355,7 +8042,10 @@ export class AdbcAdapter implements DbtAdapter {
         }
         const missingColumns = viewColumns.filter((column) => !stagedColumnNames.has(column.name.toLowerCase()));
         if (missingColumns.length > 0) {
-          throw new DbtError(`ClickHouse materialized view ${view.name} returns columns missing from ${options.relation.identifier}: ${missingColumns.map((column) => column.name).join(", ")}`, { code: "INVALID_MATERIALIZATION_STATE" });
+          throw new DbtError(
+            `ClickHouse materialized view ${view.name} returns columns missing from ${options.relation.identifier}: ${missingColumns.map((column) => column.name).join(", ")}`,
+            { code: "INVALID_MATERIALIZATION_STATE" },
+          );
         }
         const columnList = viewColumns.map((column) => this.quote(column.name)).join(", ");
         await this.execute(`INSERT INTO ${this.renderRelation(staged)} (${columnList})\n${view.sql}${this.clickhouseQuerySettings(options.modelConfig)}`);
@@ -7387,10 +8077,7 @@ export class AdbcAdapter implements DbtAdapter {
     let engine = this.clickhouseDatabaseEngineCache.get(database);
     if (!this.clickhouseDatabaseEngineCache.has(database)) {
       try {
-        const result = await this.execute(
-          `SELECT engine FROM system.databases WHERE name = ${stringLiteral(database)} LIMIT 1`,
-          { fetch: true }
-        );
+        const result = await this.execute(`SELECT engine FROM system.databases WHERE name = ${stringLiteral(database)} LIMIT 1`, { fetch: true });
         engine = stringValue(result.rows[0]?.[0])?.trim() ?? null;
         this.clickhouseDatabaseEngineCache.set(database, engine);
       } catch {
@@ -7425,7 +8112,7 @@ export class AdbcAdapter implements DbtAdapter {
     keys: string[],
     predicates: string[],
     modelConfig?: ModelConfig,
-    sqlHeader?: string
+    sqlHeader?: string,
   ): Promise<void> {
     const staged = this.clickhouseTemporaryRelation(relation, "new_data");
     const target = this.renderRelation(relation);
@@ -7451,10 +8138,14 @@ export class AdbcAdapter implements DbtAdapter {
     try {
       await this.createClickhouseTableFromQuery(staged, sql, modelConfig, undefined, sqlHeader);
       const partitionResult = await this.execute(`SELECT _partition_id FROM ${source} GROUP BY _partition_id`, { fetch: true });
-      const partitionIds = [...new Set(partitionResult.rows
-        .map((row) => row[0])
-        .filter((value) => value !== null && value !== undefined)
-        .map((value) => String(value)))];
+      const partitionIds = [
+        ...new Set(
+          partitionResult.rows
+            .map((row) => row[0])
+            .filter((value) => value !== null && value !== undefined)
+            .map((value) => String(value)),
+        ),
+      ];
       if (partitionIds.length > 0) {
         const replacements = partitionIds.map((partitionId) => `REPLACE PARTITION ID ${stringLiteral(partitionId)} FROM ${source}`).join(", ");
         await this.execute(`ALTER TABLE ${this.renderRelation(relation)} ${replacements}${querySettings}`);
@@ -7470,7 +8161,7 @@ export class AdbcAdapter implements DbtAdapter {
     columns: DbtAdapterColumn[],
     keys: string[],
     modelConfig?: ModelConfig,
-    sqlHeader?: string
+    sqlHeader?: string,
   ): Promise<void> {
     const staged = this.clickhouseTemporaryRelation(relation, "new_data");
     const intermediate = this.clickhouseTemporaryRelation(relation, "intermediate");
@@ -7488,8 +8179,11 @@ export class AdbcAdapter implements DbtAdapter {
       const targetColumns = await this.getColumnsInRelation(relation);
       const existingColumnList = targetColumns.map((column) => this.quote(column.name)).join(", ");
       const newColumnList = columns.map((column) => this.quote(column.name)).join(", ");
-      if (targetColumns.length === 0 || columns.length === 0) throw new DbtError(`ClickHouse incremental model ${relation.identifier} has no columns to copy`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
-      await this.execute(`INSERT INTO ${intermediateName} (${existingColumnList})\nSELECT ${existingColumnList} FROM ${target} WHERE ${keyTuple} NOT IN (SELECT ${keys.map((key) => this.quote(key)).join(", ")} FROM ${source})${querySettings}`);
+      if (targetColumns.length === 0 || columns.length === 0)
+        throw new DbtError(`ClickHouse incremental model ${relation.identifier} has no columns to copy`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
+      await this.execute(
+        `INSERT INTO ${intermediateName} (${existingColumnList})\nSELECT ${existingColumnList} FROM ${target} WHERE ${keyTuple} NOT IN (SELECT ${keys.map((key) => this.quote(key)).join(", ")} FROM ${source})${querySettings}`,
+      );
       await this.execute(`INSERT INTO ${intermediateName} (${newColumnList})\nSELECT ${newColumnList} FROM ${source}${querySettings}`);
 
       const database = relation.schema ?? this.defaultSchema() ?? relation.database ?? this.defaultDatabase() ?? "default";
@@ -7530,12 +8224,17 @@ export class AdbcAdapter implements DbtAdapter {
     sql: string,
     columns: DbtAdapterColumn[],
     partitionField: string,
-    sqlHeader?: string
+    sqlHeader?: string,
   ): Promise<void> {
     const destinationColumns = ["_PARTITIONTIME", ...columns.map((column) => column.name)];
     const selectedColumns = [`dbt_source.${this.quote(partitionField)} AS _PARTITIONTIME`, ...columns.map((column) => `dbt_source.${this.quote(column.name)}`)];
     const source = `SELECT ${selectedColumns.join(", ")} FROM (${sql}) AS dbt_source`;
-    await this.execute(withSqlHeader(sqlHeader, `INSERT INTO ${this.renderRelation(relation)} (${destinationColumns.map((column) => this.quote(column)).join(", ")})\n${source}`));
+    await this.execute(
+      withSqlHeader(
+        sqlHeader,
+        `INSERT INTO ${this.renderRelation(relation)} (${destinationColumns.map((column) => this.quote(column)).join(", ")})\n${source}`,
+      ),
+    );
   }
 
   private async queryRelationColumns(relation: RelationParts): Promise<DbtAdapterColumn[]> {
@@ -7544,7 +8243,7 @@ export class AdbcAdapter implements DbtAdapter {
       return result.columns.map((name, index) => ({ name, type: result.columnTypes?.[index] ?? "STRING" }));
     }
     const table = await this.requireConnection().query(`SELECT * FROM ${this.renderRelation(relation)} LIMIT 0`);
-    return table.schema.fields.map((field) => ({ name: field.name, type: arrowSqlType(field.type.toString(), this.type) }));
+    return table.schema.fields.map((field) => ({ name: field.name, type: arrowFieldSqlType(field.type, this.type) }));
   }
 
   private async reconcileIncrementalColumns(
@@ -7554,7 +8253,7 @@ export class AdbcAdapter implements DbtAdapter {
     schemaChange: string,
     clusterClause = "",
     contract?: DbtModelContract,
-    resourceLabel = "Incremental model"
+    resourceLabel = "Incremental model",
   ): Promise<DbtAdapterColumn[]> {
     if (!["ignore", "fail", "append_new_columns", "sync_all_columns"].includes(schemaChange)) {
       throw new DbtError(`${this.type} schema change mode ${JSON.stringify(schemaChange)} is not supported`, { code: "UNSUPPORTED_SCHEMA_CHANGE_MODE" });
@@ -7563,7 +8262,9 @@ export class AdbcAdapter implements DbtAdapter {
     const targetByName = new Map(targetColumns.map((column) => [column.name, column]));
     const newColumns = sourceColumns.filter((column) => !targetByName.has(column.name));
     const removedColumns = targetColumns.filter((column) => !sourceByName.has(column.name));
-    const changedTypes = sourceColumns.filter((column) => targetByName.has(column.name) && targetByName.get(column.name)?.type.toLowerCase() !== column.type.toLowerCase());
+    const changedTypes = sourceColumns.filter(
+      (column) => targetByName.has(column.name) && targetByName.get(column.name)?.type.toLowerCase() !== column.type.toLowerCase(),
+    );
     if (schemaChange === "fail" && (newColumns.length > 0 || removedColumns.length > 0 || changedTypes.length > 0)) {
       throw new DbtError(`${resourceLabel} ${relation.identifier} has a changed column set`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
     }
@@ -7588,11 +8289,15 @@ export class AdbcAdapter implements DbtAdapter {
         const columnOptions = this.type === "clickhouse" ? this.clickhouseColumnOptions(contractColumn) : "";
         await this.alterColumnType(relation, column.name, dataType, clusterClause, columnOptions);
       }
-      for (const column of removedColumns) await this.execute(`ALTER TABLE ${this.renderRelation(relation)}${clusterClause} DROP COLUMN ${this.quote(column.name)}`);
+      for (const column of removedColumns)
+        await this.execute(`ALTER TABLE ${this.renderRelation(relation)}${clusterClause} DROP COLUMN ${this.quote(column.name)}`);
     }
-    const targetNames = new Set((schemaChange === "append_new_columns" || schemaChange === "sync_all_columns" ? sourceColumns : targetColumns).map((column) => column.name));
+    const targetNames = new Set(
+      (schemaChange === "append_new_columns" || schemaChange === "sync_all_columns" ? sourceColumns : targetColumns).map((column) => column.name),
+    );
     const selectedColumns = sourceColumns.filter((column) => targetNames.has(column.name));
-    if (selectedColumns.length === 0) throw new DbtError(`${resourceLabel} ${relation.identifier} has no shared columns with its existing table`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
+    if (selectedColumns.length === 0)
+      throw new DbtError(`${resourceLabel} ${relation.identifier} has no shared columns with its existing table`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
     return selectedColumns;
   }
 
@@ -7606,11 +8311,13 @@ export class AdbcAdapter implements DbtAdapter {
   }
 
   private keyMatch(keys: string[], target: string, source: string, nullSafe = false): string {
-    return keys.map((key) => {
-      const left = `${target}.${this.quote(key)}`;
-      const right = `${source}.${this.quote(key)}`;
-      return nullSafe ? `(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))` : `${left} = ${right}`;
-    }).join(" AND ");
+    return keys
+      .map((key) => {
+        const left = `${target}.${this.quote(key)}`;
+        const right = `${source}.${this.quote(key)}`;
+        return nullSafe ? `(${left} = ${right} OR (${left} IS NULL AND ${right} IS NULL))` : `${left} = ${right}`;
+      })
+      .join(" AND ");
   }
 
   private distinctPredicate(left: string, right: string): string {
@@ -7621,9 +8328,7 @@ export class AdbcAdapter implements DbtAdapter {
   }
 
   private castStringType(): string {
-    return this.type === "bigquery" || this.type === "spark" || this.type === "databricks"
-      ? "STRING"
-      : this.type === "clickhouse" ? "String" : "VARCHAR";
+    return this.type === "bigquery" || this.type === "spark" || this.type === "databricks" ? "STRING" : this.type === "clickhouse" ? "String" : "VARCHAR";
   }
 
   private hashExpression(values: string[]): string {
@@ -7631,7 +8336,7 @@ export class AdbcAdapter implements DbtAdapter {
     if (this.type === "snowflake" || this.type === "redshift") {
       return `MD5(${argumentsSql.join(" || '|' || ")})`;
     }
-    const delimitedArguments = argumentsSql.flatMap((argument, index) => index === 0 ? [argument] : ["'|'", argument]);
+    const delimitedArguments = argumentsSql.flatMap((argument, index) => (index === 0 ? [argument] : ["'|'", argument]));
     if (this.type === "clickhouse") return `hex(MD5(concat(${delimitedArguments.join(", ")})))`;
     if (isTrinoCompatible(this.type)) return `TO_HEX(MD5(TO_UTF8(CONCAT(${delimitedArguments.join(", ")}))))`;
     const digest = `MD5(CONCAT(${delimitedArguments.join(", ")}))`;
@@ -7645,11 +8350,13 @@ export class AdbcAdapter implements DbtAdapter {
     if (this.type === "exasol") {
       return `SELECT 'table' AS table_type FROM sys.exa_all_tables WHERE ${this.relationMetadataNamePredicate("table_schema", schema, "schema")} AND ${this.relationMetadataNamePredicate("table_name", relation.identifier, "identifier")} UNION ALL SELECT 'view' AS table_type FROM sys.exa_all_views WHERE ${this.relationMetadataNamePredicate("view_schema", schema, "schema")} AND ${this.relationMetadataNamePredicate("view_name", relation.identifier, "identifier")} LIMIT 1`;
     }
-    if (this.type === "clickhouse") return `SELECT engine FROM system.tables WHERE database = ${stringLiteral(schema || database || "default")} AND name = ${tableName} LIMIT 1`;
+    if (this.type === "clickhouse")
+      return `SELECT engine FROM system.tables WHERE database = ${stringLiteral(schema || database || "default")} AND name = ${tableName} LIMIT 1`;
     if (isTrinoCompatible(this.type) && database) {
       return `SELECT CASE WHEN mv.name IS NOT NULL THEN 'MATERIALIZED VIEW' ELSE t.table_type END AS table_type FROM ${this.quote(database)}.information_schema.tables AS t LEFT JOIN system.metadata.materialized_views AS mv ON mv.catalog_name = t.table_catalog AND mv.schema_name = t.table_schema AND mv.name = t.table_name WHERE LOWER(t.table_catalog) = LOWER(${stringLiteral(database)}) AND LOWER(t.table_schema) = LOWER(${stringLiteral(schema)}) AND LOWER(t.table_name) = LOWER(${tableName}) LIMIT 1`;
     }
-    if (this.type === "bigquery" && database && schema) return `SELECT table_type FROM \`${database}.${schema}.INFORMATION_SCHEMA.TABLES\` WHERE table_name = ${tableName} LIMIT 1`;
+    if (this.type === "bigquery" && database && schema)
+      return `SELECT table_type FROM \`${database}.${schema}.INFORMATION_SCHEMA.TABLES\` WHERE table_name = ${tableName} LIMIT 1`;
     if (this.type === "snowflake" && database) {
       return `SELECT table_type, is_dynamic, is_iceberg, is_transient FROM ${this.quoteRelationPart(database, "database")}.INFORMATION_SCHEMA.TABLES WHERE ${this.relationMetadataNamePredicate("table_schema", schema, "schema")} AND ${this.relationMetadataNamePredicate("table_name", relation.identifier, "identifier")} LIMIT 1`;
     }
@@ -7662,7 +8369,8 @@ export class AdbcAdapter implements DbtAdapter {
   private renderSchema(schema: string): string {
     const database = this.defaultDatabase();
     if (this.type === "clickhouse") return this.quoteRelationPart(schema, "schema");
-    if ((this.type === "bigquery" || this.type === "snowflake" || this.type === "databricks" || isTrinoCompatible(this.type)) && database) return `${this.quoteRelationPart(database, "database")}.${this.quoteRelationPart(schema, "schema")}`;
+    if ((this.type === "bigquery" || this.type === "snowflake" || this.type === "databricks" || isTrinoCompatible(this.type)) && database)
+      return `${this.quoteRelationPart(database, "database")}.${this.quoteRelationPart(schema, "schema")}`;
     return this.quoteRelationPart(schema, "schema");
   }
 

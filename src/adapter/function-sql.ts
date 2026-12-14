@@ -1,18 +1,23 @@
 import { DbtError } from "../core/errors.js";
+import { emitDbtWarning } from "../core/warnings.js";
 import type { DbtFunctionMetadata, ModelConfig } from "../core/types.js";
 
 function functionArguments(metadata: DbtFunctionMetadata, quote: (identifier: string) => string, supportsDefaults: boolean): string {
-  return metadata.arguments.map((argument) => {
-    if (argument.defaultValue !== undefined && !supportsDefaults) {
-      throw new DbtError(`The selected warehouse does not support default values for function argument ${argument.name}`, { code: "UNSUPPORTED_FUNCTION_CONFIG" });
-    }
-    const defaultValue = argument.defaultValue === undefined ? "" : ` DEFAULT ${String(argument.defaultValue)}`;
-    return `${quote(argument.name)} ${argument.dataType}${defaultValue}`;
-  }).join(", ");
+  return metadata.arguments
+    .map((argument) => {
+      if (argument.defaultValue !== undefined && !supportsDefaults) {
+        throw new DbtError(`The selected warehouse does not support default values for function argument ${argument.name}`, {
+          code: "UNSUPPORTED_FUNCTION_CONFIG",
+        });
+      }
+      const defaultValue = argument.defaultValue === undefined ? "" : ` DEFAULT ${String(argument.defaultValue)}`;
+      return `${quote(argument.name)} ${argument.dataType}${defaultValue}`;
+    })
+    .join(", ");
 }
 
 function mapping(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -41,9 +46,17 @@ function rawTripleQuotedBody(body: string): string {
 }
 
 function snowflakeVolatility(metadata: DbtFunctionMetadata): string {
-  return metadata.volatility === "deterministic" ? "\nIMMUTABLE"
-    : metadata.volatility === "stable" ? "\nSTABLE"
-      : metadata.volatility === "non-deterministic" ? "\nVOLATILE" : "";
+  return metadata.volatility === "deterministic"
+    ? "\nIMMUTABLE"
+    : metadata.volatility === "stable"
+      ? "\nSTABLE"
+      : metadata.volatility === "non-deterministic"
+        ? "\nVOLATILE"
+        : "";
+}
+
+function isTrinoAdapter(adapterType: string): boolean {
+  return adapterType === "trino" || adapterType === "starburst";
 }
 
 function renderedLanguageFunction(options: {
@@ -101,7 +114,8 @@ function renderedLanguageFunction(options: {
     if (adapterType === "snowflake") {
       return `CREATE OR REPLACE FUNCTION ${relation}(${args})\nRETURNS ${returnType}\nLANGUAGE JAVASCRIPT${snowflakeVolatility(metadata)}\nAS $$\n${body}\n$$`;
     }
-    if (metadata.volatility === "stable") throw new DbtError("BigQuery JavaScript UDFs do not support stable volatility", { code: "UNSUPPORTED_FUNCTION_CONFIG" });
+    if (metadata.volatility === "stable")
+      throw new DbtError("BigQuery JavaScript UDFs do not support stable volatility", { code: "UNSUPPORTED_FUNCTION_CONFIG" });
     const determinism = metadata.volatility === "deterministic" ? "\nDETERMINISTIC" : metadata.volatility === "non-deterministic" ? "\nNOT DETERMINISTIC" : "";
     return `CREATE OR REPLACE FUNCTION ${relation}(${args})\nRETURNS ${returnType}${determinism}\nLANGUAGE js\nAS ${rawTripleQuotedBody(body)}`;
   }
@@ -115,13 +129,15 @@ export function renderCreateFunctionSql(options: {
   body: string;
   metadata: DbtFunctionMetadata;
   config?: ModelConfig;
+  description?: string;
   quote: (identifier: string) => string;
 }): string {
   const { adapterType, relation, metadata, quote } = options;
   const language = metadata.language ?? "sql";
   const body = language === "sql" ? options.body.trim().replace(/;+\s*$/, "") : options.body.trim();
   if (!body) throw new DbtError(`Function ${relation} has an empty ${language} body`, { code: "EMPTY_FUNCTION" });
-  if (metadata.type !== "scalar" && metadata.type !== "aggregate") throw new DbtError(`Function type ${JSON.stringify(metadata.type)} is not supported`, { code: "UNSUPPORTED_FUNCTION_TYPE" });
+  if (metadata.type !== "scalar" && metadata.type !== "aggregate")
+    throw new DbtError(`Function type ${JSON.stringify(metadata.type)} is not supported`, { code: "UNSUPPORTED_FUNCTION_TYPE" });
   if (metadata.type === "aggregate") {
     if (language === "sql" && adapterType === "bigquery") {
       if (metadata.arguments.some((argument) => argument.defaultValue !== undefined)) {
@@ -137,8 +153,22 @@ export function renderCreateFunctionSql(options: {
     throw new DbtError(`Aggregate ${language} functions are not supported on ${adapterType}`, { code: "UNSUPPORTED_FUNCTION_TYPE" });
   }
   if (language !== "sql") {
-    if (body.includes("$$") && adapterType === "snowflake") throw new DbtError("Snowflake UDF bodies cannot contain the $$ delimiter", { code: "INVALID_FUNCTION_BODY" });
+    if (body.includes("$$") && adapterType === "snowflake")
+      throw new DbtError("Snowflake UDF bodies cannot contain the $$ delimiter", { code: "INVALID_FUNCTION_BODY" });
     return renderedLanguageFunction({ adapterType, relation, body, metadata, config: options.config ?? {}, quote });
+  }
+
+  if (isTrinoAdapter(adapterType)) {
+    const args = functionArguments(metadata, quote, false);
+    if (metadata.volatility === "stable") {
+      emitDbtWarning(
+        "TrinoFunctionStableVolatilityIgnored",
+        `Trino ignores stable volatility for ${relation}; the function will use deterministic volatility.`,
+      );
+    }
+    const determinism = metadata.volatility === "non-deterministic" ? "NOT DETERMINISTIC" : "DETERMINISTIC";
+    const comment = options.description ? `\nCOMMENT ${sqlString(options.description)}` : "";
+    return `CREATE OR REPLACE FUNCTION ${relation}(${args})\nRETURNS ${metadata.returns.dataType}\n${determinism}${comment}\nRETURN ${body}`;
   }
 
   const quoteArgument = adapterType === "bigquery" ? (identifier: string): string => identifier : quote;
@@ -156,7 +186,8 @@ export function renderCreateFunctionSql(options: {
     return `CREATE OR REPLACE FUNCTION ${relation}(${argsWithDefaults})\nRETURNS ${returnType}\nLANGUAGE SQL${volatilityClause}\nAS $$\n${body}\n$$`;
   }
   if (adapterType === "redshift") {
-    if (volatility === "stable") throw new DbtError("Redshift SQL functions support deterministic or non-deterministic volatility", { code: "UNSUPPORTED_FUNCTION_CONFIG" });
+    if (volatility === "stable")
+      throw new DbtError("Redshift SQL functions support deterministic or non-deterministic volatility", { code: "UNSUPPORTED_FUNCTION_CONFIG" });
     const volatilityClause = volatility === "deterministic" ? " IMMUTABLE" : "";
     return `CREATE OR REPLACE FUNCTION ${relation}(${args})\nRETURNS ${returnType}${volatilityClause}\nAS $$\n${body}\n$$ LANGUAGE SQL`;
   }

@@ -249,7 +249,7 @@ function skipDollarQuotedSqlToken(sql: string, offset: number): number | undefin
 function validateSqlParseSettings(sql: string, node: DbtNode, settings: SqlParseSettings): void {
   if (settings.MAX_GROUPING_DEPTH === null && settings.MAX_GROUPING_TOKENS === null) return;
   const adapterType = node.adapter === "starburst" ? "trino" : node.adapter === "lakecompute" ? "duckdb" : node.adapter ?? "duckdb";
-  let dialect;
+  let dialect: ReturnType<typeof resolveDialect>;
   try {
     dialect = resolveDialect(adapterType);
   } catch {
@@ -710,9 +710,7 @@ async function renderProject(options: {
             relationCache.metadata.delete(key);
             relationCache.metadataCachedAt?.delete(key);
           }
-        } catch {
-          continue;
-        }
+        } catch {}
       }
       const relations = await listRelationsInSchema.call(adapter, { database, schema });
       for (const relation of relations) {

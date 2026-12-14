@@ -1,4 +1,4 @@
-import { analyze, foldIdentifier, formatType, partSpanOf, Schema, walk, type Dialect, type Type } from "sqllens";
+import { analyze, foldIdentifier, formatType, partSpanOf, type Schema, walk, type Dialect, type Type } from "sqllens";
 import type { DbtFunctionMetadata, DbtNode } from "../core/types.js";
 
 export interface StaticUdfArgument {

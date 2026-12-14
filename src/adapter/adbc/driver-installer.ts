@@ -35,7 +35,7 @@ interface DriverArtifact {
 export const DBT_CDN_ADBC_DRIVER_NAMES = Object.keys(DBT_CDN_ADBC_DRIVERS) as DbtCdnAdbcDriverName[];
 
 export function isDbtCdnAdbcDriverName(name: string): name is DbtCdnAdbcDriverName {
-  return Object.prototype.hasOwnProperty.call(DBT_CDN_ADBC_DRIVERS, name);
+  return Object.hasOwn(DBT_CDN_ADBC_DRIVERS, name);
 }
 
 function driverPlatforms(): DriverPlatform[] {

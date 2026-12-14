@@ -1,7 +1,7 @@
 import { AthenaClient, GetWorkGroupCommand } from "@aws-sdk/client-athena";
 import { DeletePartitionCommand, GetPartitionCommand, GetTableCommand, GlueClient, UpdateTableCommand, type Table, type TableInput } from "@aws-sdk/client-glue";
 import { LakeFormationClient } from "@aws-sdk/client-lakeformation";
-import { DeleteObjectsCommand, ListObjectsV2Command, S3Client, type PutObjectCommandInput } from "@aws-sdk/client-s3";
+import { DeleteObjectsCommand, ListObjectsV2Command, S3Client, type ListObjectsV2CommandOutput, type PutObjectCommandInput } from "@aws-sdk/client-s3";
 import { fromIni } from "@aws-sdk/credential-providers";
 import { Upload } from "@aws-sdk/lib-storage";
 import { DbtError } from "../../core/errors.js";
@@ -324,7 +324,7 @@ export class AthenaAwsResources {
     const { bucket, prefix } = s3Prefix(location);
     let continuationToken: string | undefined;
     do {
-      let page;
+      let page: ListObjectsV2CommandOutput;
       try {
         page = await this.s3.send(new ListObjectsV2Command({
           Bucket: bucket,

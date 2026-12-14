@@ -286,7 +286,9 @@ function installJinjaCompilerCompatibility(): void {
       const tupleEntry = targetCount > 1;
       const createCaller = (body: nunjucks.nodes.NodeList, includeLoop: boolean): nunjucks.nodes.Caller => {
         const arguments_ = new nunjucks.nodes.NodeList(forToken.lineno, forToken.colno);
-        targetSymbols.forEach((target) => arguments_.addChild(new nunjucks.nodes.Symbol(target.lineno, target.colno, target.value)));
+        targetSymbols.forEach((target) => {
+          arguments_.addChild(new nunjucks.nodes.Symbol(target.lineno, target.colno, target.value));
+        });
         if (includeLoop) arguments_.addChild(new nunjucks.nodes.Symbol(forToken.lineno, forToken.colno, "loop"));
         const caller = new nunjucks.nodes.Caller(
           forToken.lineno,

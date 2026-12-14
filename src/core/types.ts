@@ -1,20 +1,8 @@
 import type { DbtSyncConfig } from "./schema-refresh-interval.js";
 
-export type ResourceType =
-  | "model"
-  | "seed"
-  | "snapshot"
-  | "analysis"
-  | "function"
-  | "operation"
-  | "test"
-  | "macro";
+export type ResourceType = "model" | "seed" | "snapshot" | "analysis" | "function" | "operation" | "test" | "macro";
 
-export type DbtRef =
-  | [string]
-  | [string, string]
-  | [string, undefined, string | number]
-  | [string, string, string | number];
+export type DbtRef = [string] | [string, string] | [string, undefined, string | number] | [string, string, string | number];
 
 export type Materialization = "view" | "table" | "incremental" | "ephemeral" | "materialized_view" | "streaming_table" | string;
 export type StaticAnalysisMode = "baseline" | "strict" | "off";
@@ -555,6 +543,11 @@ export interface DeferredRelation {
   type?: string | null;
   name?: string;
   packageName?: string;
+  description?: string;
+  compiledCode?: string | null;
+  meta?: Record<string, unknown>;
+  tags?: string[];
+  config?: Record<string, unknown>;
 }
 
 export interface DbtAdapterColumn {
@@ -664,7 +657,7 @@ export interface DbtAdapter {
   readonly supportsIncrementalContracts?: boolean;
   readonly supportsModelConstraints?: boolean;
   getModelConstraintSupport?(constraintType: string): DbtModelConstraintSupport;
-  connect(profile: DbtProfile): Promise<void>;
+  connect(profile: DbtProfile, catalogs?: readonly DbtCatalogDefinition[]): Promise<void>;
   close(): Promise<void>;
   setQueryCommentRuntime?(runtime: DbtQueryCommentRuntime): void;
   withExecutionContext?<T>(action: () => Promise<T>): Promise<T>;
@@ -683,16 +676,8 @@ export interface DbtAdapter {
   relationExists(relation: RelationParts): Promise<boolean>;
   getRelationMetadata(relation: RelationParts): Promise<DbtRelationMetadata | null>;
   setProjectFlags?(projectFlags: Readonly<Record<string, unknown>>, userSettingsFlags?: Readonly<Record<string, unknown>>): void;
-  persistResourceDocs?(options: {
-    relation: RelationParts;
-    node: DbtNode;
-    project: Pick<DbtProjectConfig, "name" | "version">;
-  }): Promise<string[]>;
-  applyResourceLakeFormationTags?(options: {
-    relation: RelationParts;
-    config: unknown;
-    filePath: string;
-  }): Promise<void>;
+  persistResourceDocs?(options: { relation: RelationParts; node: DbtNode; project: Pick<DbtProjectConfig, "name" | "version"> }): Promise<string[]>;
+  applyResourceLakeFormationTags?(options: { relation: RelationParts; config: unknown; filePath: string }): Promise<void>;
   getRelationLastModifiedAt?(relation: RelationParts): Promise<Date | string | number | null>;
   listRelationsInSchema?(schema: Pick<RelationParts, "database" | "schema">): Promise<DbtCachedRelation[]>;
   getColumnsInRelation(relation: RelationParts): Promise<DbtAdapterColumn[]>;
@@ -723,13 +708,7 @@ export interface DbtAdapter {
     snowflakeDefaultTransientDynamicTables?: boolean;
   }): Promise<void>;
   createPythonModel?(options: PythonModelOptions): Promise<void>;
-  createFunction?(options: {
-    relation: RelationParts;
-    body: string;
-    metadata: DbtFunctionMetadata;
-    config?: ModelConfig;
-    description?: string;
-  }): Promise<void>;
+  createFunction?(options: { relation: RelationParts; body: string; metadata: DbtFunctionMetadata; config?: ModelConfig; description?: string }): Promise<void>;
   createSnapshot(options: SnapshotOptions): Promise<void>;
   loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean }): Promise<void>;
 }

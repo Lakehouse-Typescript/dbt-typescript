@@ -139,7 +139,7 @@ function maskedSqlViews(sql: string): { identifiers: string; structure: string }
 
 function snowflakeModelFunctionAnalysisSql(source: string): AnalysisSql {
   const views = maskedSqlViews(source);
-  const identifier = String.raw`(?:"(?:""|[^"])*"|[A-Za-z_][A-Za-z0-9_$]*)`;
+  const identifier = `(?:"(?:""|[^"])*"|[A-Za-z_][A-Za-z0-9_$]*)`;
   const modelFunction = new RegExp(`${identifier}(?:\\s*\\.\\s*${identifier})*\\s*!\\s*${identifier}\\s*\\(`, "gi");
   const rewriteRange = (rangeStart: number, rangeEnd: number): { sql: string; segments: AnalysisSqlSegment[] } => {
     const nestedChunks: string[] = [];

@@ -6,19 +6,46 @@ import { parsePythonLiteral, pythonBooleanValue, pythonNumberValue } from "../co
 import { installJinjaExtensions } from "../core/jinja-extensions.js";
 import { emitDbtWarning, emitDbtWarningOnce } from "../core/warnings.js";
 import { writeJinjaLog } from "../core/jinja-logging.js";
+import { writeCliOutput } from "../core/logging.js";
 import { jinjaTojsonFilter } from "../core/jinja-serialization.js";
 import { DbtDateTime, dbtDateTimeArithmetic, dbtFormatDateFilter, dbtJinjaModules, type DbtDateFormatKind } from "./jinja-modules.js";
 import { dbtLoremIpsum, dbtRandomChoice, dbtRandomRange, extractDbtRandomCall } from "./jinja-random.js";
 import { DbtColumn, DbtEventTimeRelation, DbtRelation } from "../core/relation.js";
 import type { DbtRelationOptions, RelationQuotePolicy } from "../core/relation.js";
-import type { DbtAdapter, DbtAdapterColumn, DbtCatalogDefinition, DbtMicrobatchExecution, DbtNode, DbtProfile, DbtProject, DbtRef, DbtRelationCache, DbtRelationMetadata, DbtSampleWindow, DbtSourceNode, DeferredRelation, ModelConfig, QueryResult, RelationParts, SourceDefinition } from "../core/types.js";
+import type {
+  DbtAdapter,
+  DbtAdapterColumn,
+  DbtCatalogDefinition,
+  DbtMicrobatchExecution,
+  DbtNode,
+  DbtProfile,
+  DbtProject,
+  DbtRef,
+  DbtRelationCache,
+  DbtRelationMetadata,
+  DbtSampleWindow,
+  DbtSourceNode,
+  DeferredRelation,
+  ModelConfig,
+  QueryResult,
+  RelationParts,
+  SourceDefinition,
+} from "../core/types.js";
 import { relationCacheKey } from "../core/relation-cache.js";
 import { DBT_VERSION } from "../core/version.js";
 import { dbtMetadataEnvs, isDbtSecretEnvironmentVariable, redactDbtSecretData } from "../config/environment.js";
 import { projectQuotingPolicyForAdapter } from "../config/project.js";
 import { DEFAULT_SQL_PARSE_SETTINGS } from "../config/sql-parse.js";
 import { decodeHTML } from "entities/decode";
-import { findDocsBlock, genericTestMacroBlock, type DiscoveredProject, type DocsBlockDefinition, type GenericTestDefinition, type MacroFile } from "../project/discover.js";
+import slugifyText from "@sindresorhus/slugify";
+import {
+  findDocsBlock,
+  genericTestMacroBlock,
+  type DiscoveredProject,
+  type DocsBlockDefinition,
+  type GenericTestDefinition,
+  type MacroFile,
+} from "../project/discover.js";
 import { buildManifest, serializeCheck, setProjectHookReferences, type ProjectHookReferenceData } from "../project/manifest.js";
 import { mergeGrantsConfig } from "../project/grants-config.js";
 import { selectRefCandidates } from "../project/ref-resolution.js";
@@ -91,24 +118,24 @@ function failFastFlag(options: RendererOptions): boolean {
   const environmentValue = process.env.DBT_ENGINE_FAIL_FAST;
   if (environmentValue !== undefined) return ["1", "true", "yes"].includes(environmentValue.trim().toLowerCase());
   const authoredFlags = options.discovered.project.config.raw.flags;
-  const projectFlags = typeof authoredFlags === "object" && authoredFlags !== null && !Array.isArray(authoredFlags)
-    ? authoredFlags as Record<string, unknown>
-    : {};
+  const projectFlags =
+    typeof authoredFlags === "object" && authoredFlags !== null && !Array.isArray(authoredFlags) ? (authoredFlags as Record<string, unknown>) : {};
   if (typeof projectFlags.fail_fast === "boolean") return projectFlags.fail_fast;
   const userSettings = options.runtimeFlags?.USER_SETTINGS_FLAGS;
-  return typeof userSettings === "object" && userSettings !== null && !Array.isArray(userSettings)
-    && (userSettings as Record<string, unknown>).fail_fast === true;
+  return (
+    typeof userSettings === "object" && userSettings !== null && !Array.isArray(userSettings) && (userSettings as Record<string, unknown>).fail_fast === true
+  );
 }
 
 function flagsContext(options: RendererOptions): Record<string, unknown> {
   const authoredFlags = options.discovered.project.config.raw.flags;
-  const projectFlags = typeof authoredFlags === "object" && authoredFlags !== null && !Array.isArray(authoredFlags)
-    ? authoredFlags as Record<string, unknown>
-    : {};
+  const projectFlags =
+    typeof authoredFlags === "object" && authoredFlags !== null && !Array.isArray(authoredFlags) ? (authoredFlags as Record<string, unknown>) : {};
   const userSettingsValue = options.runtimeFlags?.USER_SETTINGS_FLAGS;
-  const userSettingsFlags = typeof userSettingsValue === "object" && userSettingsValue !== null && !Array.isArray(userSettingsValue)
-    ? userSettingsValue as Record<string, unknown>
-    : {};
+  const userSettingsFlags =
+    typeof userSettingsValue === "object" && userSettingsValue !== null && !Array.isArray(userSettingsValue)
+      ? (userSettingsValue as Record<string, unknown>)
+      : {};
   const profileConfig = options.profile?.globalConfig ?? {};
   const configuredGlobal = (key: string): unknown => projectFlags[key] ?? userSettingsFlags[key] ?? profileConfig[key];
   const defaults: Record<string, unknown> = {
@@ -137,7 +164,7 @@ function flagsContext(options: RendererOptions): Record<string, unknown> {
     EMPTY: false,
     STATE_MODIFIED_COMPARE_VARS: false,
     PRINTER_WIDTH: configuredGlobal("printer_width") ?? 80,
-    SQLPARSE: DEFAULT_SQL_PARSE_SETTINGS
+    SQLPARSE: DEFAULT_SQL_PARSE_SETTINGS,
   };
   const runtimeFlags: Record<string, unknown> = {
     ...options.runtimeFlags,
@@ -147,7 +174,7 @@ function flagsContext(options: RendererOptions): Record<string, unknown> {
     STORE_FAILURES: options.storeFailures ?? options.runtimeFlags?.STORE_FAILURES ?? false,
     FAVOR_STATE: options.favorState ?? options.runtimeFlags?.FAVOR_STATE ?? false,
     DEFER: options.defer ?? options.runtimeFlags?.DEFER ?? false,
-    WHICH: options.which ?? options.runtimeFlags?.WHICH ?? "compile"
+    WHICH: options.which ?? options.runtimeFlags?.WHICH ?? "compile",
   };
   delete runtimeFlags.USER_SETTINGS_FLAGS;
   if (options.profile?.profileName !== undefined && runtimeFlags.PROFILE === undefined) {
@@ -158,6 +185,11 @@ function flagsContext(options: RendererOptions): Record<string, unknown> {
   }
   if (runtimeFlags.PROJECT_DIR === undefined) runtimeFlags.PROJECT_DIR = options.discovered.project.root;
   const values = Object.assign(Object.create(null) as Record<string, unknown>, userSettingsFlags, projectFlags, defaults, runtimeFlags);
+  const resolvedValues = new Map<string, unknown>();
+  for (const layer of [defaults, userSettingsFlags, projectFlags, runtimeFlags]) {
+    for (const [key, value] of Object.entries(layer)) resolvedValues.set(key.toLowerCase(), value);
+  }
+  for (const key of Object.keys(values)) values[key] = resolvedValues.get(key.toLowerCase());
   const keys = Object.keys(values).sort();
   const keyFor = (key: string): string | undefined => {
     if (Object.hasOwn(values, key)) return key;
@@ -171,7 +203,7 @@ function flagsContext(options: RendererOptions): Record<string, unknown> {
     },
     has(target, key) {
       return typeof key === "string" ? keyFor(key) !== undefined : Reflect.has(target, key);
-    }
+    },
   });
 }
 
@@ -200,21 +232,22 @@ interface NunjucksCompiler {
   _emit?: (code: string) => void;
 }
 
-const dbtDebugCallbacks = new WeakSet<Function>();
+const dbtDebugCallbacks = new WeakSet<object>();
 const dbtDebugFrameMarker = "__dbt_debug_frame";
 
 function installNunjucksDebugFrameSupport(): void {
   const nunjucksRuntime = (nunjucks as unknown as { runtime?: NunjucksDebugRuntime }).runtime;
-  const compilerModule = (nunjucks as unknown as {
-    compiler?: { Compiler?: { prototype?: Record<string, unknown> } };
-  }).compiler;
+  const compilerModule = (
+    nunjucks as unknown as {
+      compiler?: { Compiler?: { prototype?: Record<string, unknown> } };
+    }
+  ).compiler;
   const compilerPrototype = compilerModule?.Compiler?.prototype;
   const compileFunCall = compilerPrototype?.compileFunCall;
 
-  if (!nunjucksRuntime || typeof nunjucksRuntime.contextOrFrameLookup !== "function"
-    || !compilerPrototype || typeof compileFunCall !== "function") {
+  if (!nunjucksRuntime || typeof nunjucksRuntime.contextOrFrameLookup !== "function" || !compilerPrototype || typeof compileFunCall !== "function") {
     throw new DbtError("The installed Jinja runtime does not expose the APIs required to capture debug() scope", {
-      code: "UNSUPPORTED_JINJA_RUNTIME"
+      code: "UNSUPPORTED_JINJA_RUNTIME",
     });
   }
 
@@ -226,7 +259,7 @@ function installNunjucksDebugFrameSupport(): void {
         const debug = nunjucksRuntime.contextOrFrameLookup(context, frame, "debug");
         if (typeof debug !== "function" || !dbtDebugCallbacks.has(debug)) return args;
         return [...args, { [dbtDebugFrameMarker]: frame }];
-      }
+      },
     });
   }
 
@@ -235,7 +268,13 @@ function installNunjucksDebugFrameSupport(): void {
 
   const originalCompileFunCall = installed;
   const patchedCompileFunCall = function (this: NunjucksCompiler, node: NunjucksCompileNode, frame: unknown): void {
-    if (node.name?.typename !== "Symbol" || node.name.value !== "debug" || !node.args || typeof this._compileAggregate !== "function" || typeof this._emit !== "function") {
+    if (
+      node.name?.typename !== "Symbol" ||
+      node.name.value !== "debug" ||
+      !node.args ||
+      typeof this._compileAggregate !== "function" ||
+      typeof this._emit !== "function"
+    ) {
       originalCompileFunCall.call(this, node, frame);
       return;
     }
@@ -263,7 +302,7 @@ function installNunjucksDebugFrameSupport(): void {
 }
 
 function jinjaDebugSnapshot(context: unknown, frame?: unknown): string {
-  const runtimeContext = typeof context === "object" && context !== null ? context as RuntimeJinjaContext : {};
+  const runtimeContext = typeof context === "object" && context !== null ? (context as RuntimeJinjaContext) : {};
   const values: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   const copyValues = (source: unknown): void => {
     if (typeof source !== "object" || source === null || Array.isArray(source)) return;
@@ -285,7 +324,7 @@ function jinjaDebugSnapshot(context: unknown, frame?: unknown): string {
 
   const frames: RuntimeJinjaFrame[] = [];
   const seenFrames = new WeakSet<object>();
-  let currentFrame = typeof frame === "object" && frame !== null ? frame as RuntimeJinjaFrame : undefined;
+  let currentFrame = typeof frame === "object" && frame !== null ? (frame as RuntimeJinjaFrame) : undefined;
   while (currentFrame && !seenFrames.has(currentFrame)) {
     seenFrames.add(currentFrame);
     frames.push(currentFrame);
@@ -371,13 +410,20 @@ function macroCatalog(files: DiscoveredProject["macroFiles"], genericTests: Gene
   const byName = new Map<string, MacroDefinition[]>();
   const byPackage = new Map<string, Map<string, MacroDefinition>>();
   const materializations: MaterializationDefinition[] = [];
-  const expression = new RegExp(String.raw`\{%[-+]?\s*macro\s+(${JINJA_IDENTIFIER_PATTERN})\s*\([^%]*?\)\s*[-+]?%\}[\s\S]*?\{%[-+]?\s*endmacro\s*[-+]?%\}`, "gu");
+  const expression = new RegExp(
+    String.raw`\{%[-+]?\s*macro\s+(${JINJA_IDENTIFIER_PATTERN})\s*\([^%]*?\)\s*[-+]?%\}[\s\S]*?\{%[-+]?\s*endmacro\s*[-+]?%\}`,
+    "gu",
+  );
   for (const file of files) {
     for (const match of file.source.matchAll(expression)) {
       const name = match[1] ?? "";
       if (!name) continue;
       const packageMacros = byPackage.get(file.packageName) ?? new Map<string, MacroDefinition>();
-      if (packageMacros.has(name)) throw new DbtError(`Macro ${JSON.stringify(name)} is defined more than once in ${file.packageName}`, { code: "DUPLICATE_MACRO", filePath: file.absolutePath });
+      if (packageMacros.has(name))
+        throw new DbtError(`Macro ${JSON.stringify(name)} is defined more than once in ${file.packageName}`, {
+          code: "DUPLICATE_MACRO",
+          filePath: file.absolutePath,
+        });
       const block = match[0] ?? "";
       const opening = new RegExp(String.raw`^\{%[-+]?\s*macro\s+${JINJA_IDENTIFIER_PATTERN}\s*\([^%]*?\)\s*[-+]?%\}`, "u").exec(block)?.[0] ?? "";
       const closing = /\{%[-+]?\s*endmacro\s*[-+]?%\}\s*$/.exec(block)?.[0] ?? "";
@@ -388,7 +434,7 @@ function macroCatalog(files: DiscoveredProject["macroFiles"], genericTests: Gene
         packageName: file.packageName,
         block,
         filePath: file.absolutePath,
-        sourceSegments: [{ start: 0, end: bodyEnd - bodyStart, filePath: file.absolutePath, sourceStart: bodyStart, sourceText: file.source }]
+        sourceSegments: [{ start: 0, end: bodyEnd - bodyStart, filePath: file.absolutePath, sourceStart: bodyStart, sourceText: file.source }],
       };
       packageMacros.set(name, definition);
       byPackage.set(file.packageName, packageMacros);
@@ -398,7 +444,10 @@ function macroCatalog(files: DiscoveredProject["macroFiles"], genericTests: Gene
     const materializationOpen = /\{%[-+]?\s*materialization\s+([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([^%]+?)\s*[-+]?%\}/g;
     for (const match of file.source.matchAll(materializationOpen)) {
       const materializationName = match[1] ?? "";
-      const adapterSelector = (match[2] ?? "").trim().replace(/^adapter\s*=\s*/i, "").replace(/^['"]|['"]$/g, "");
+      const adapterSelector = (match[2] ?? "")
+        .trim()
+        .replace(/^adapter\s*=\s*/i, "")
+        .replace(/^['"]|['"]$/g, "");
       if (!materializationName || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(adapterSelector)) continue;
       const openingStart = match.index ?? 0;
       const bodyStart = openingStart + (match[0]?.length ?? 0);
@@ -409,7 +458,11 @@ function macroCatalog(files: DiscoveredProject["macroFiles"], genericTests: Gene
       const macroName = `materialization_${materializationName}_${adapterSelector}`;
       const block = `${(match[0] ?? "").replace(/(\{%[-+]?\s*)materialization\s+[A-Za-z_][A-Za-z0-9_]*\s*,\s*[^%]+?(\s*[-+]?%\})/, `$1macro ${macroName}()$2`)}${file.source.slice(bodyStart, closing.index)}${closing[0].replace("endmaterialization", "endmacro")}`;
       const packageMacros = byPackage.get(file.packageName) ?? new Map<string, MacroDefinition>();
-      if (packageMacros.has(macroName)) throw new DbtError(`Materialization ${JSON.stringify(materializationName)} for ${adapterSelector} is defined more than once in ${file.packageName}`, { code: "DUPLICATE_MATERIALIZATION", filePath: file.absolutePath });
+      if (packageMacros.has(macroName))
+        throw new DbtError(`Materialization ${JSON.stringify(materializationName)} for ${adapterSelector} is defined more than once in ${file.packageName}`, {
+          code: "DUPLICATE_MATERIALIZATION",
+          filePath: file.absolutePath,
+        });
       const definition: MaterializationDefinition = {
         name: macroName,
         packageName: file.packageName,
@@ -417,7 +470,7 @@ function macroCatalog(files: DiscoveredProject["macroFiles"], genericTests: Gene
         filePath: file.absolutePath,
         sourceSegments: [{ start: 0, end: closing.index - bodyStart, filePath: file.absolutePath, sourceStart: bodyStart, sourceText: file.source }],
         materializationName,
-        adapter: adapterSelector
+        adapter: adapterSelector,
       };
       packageMacros.set(macroName, definition);
       byPackage.set(file.packageName, packageMacros);
@@ -429,7 +482,11 @@ function macroCatalog(files: DiscoveredProject["macroFiles"], genericTests: Gene
   for (const test of genericTests) {
     const name = `test_${test.name}`;
     const packageMacros = byPackage.get(test.packageName) ?? new Map<string, MacroDefinition>();
-    if (packageMacros.has(name)) throw new DbtError(`Macro ${JSON.stringify(name)} is defined more than once in ${test.packageName}`, { code: "DUPLICATE_MACRO", filePath: test.absolutePath });
+    if (packageMacros.has(name))
+      throw new DbtError(`Macro ${JSON.stringify(name)} is defined more than once in ${test.packageName}`, {
+        code: "DUPLICATE_MACRO",
+        filePath: test.absolutePath,
+      });
     const block = genericTestMacroBlock(test);
     const originalOpening = /^\{%[-+]?\s*test\s+[A-Za-z_][A-Za-z0-9_]*[^%]*?%\}/.exec(test.block)?.[0] ?? "";
     const generatedOpening = /^\{%[-+]?\s*macro\s+[A-Za-z_][A-Za-z0-9_]*[^%]*?%\}/.exec(block)?.[0] ?? "";
@@ -441,7 +498,7 @@ function macroCatalog(files: DiscoveredProject["macroFiles"], genericTests: Gene
       packageName: test.packageName,
       block,
       filePath: test.absolutePath,
-      sourceSegments: [{ start: 0, end: bodyLength, filePath: test.absolutePath, sourceStart, sourceText: test.source }]
+      sourceSegments: [{ start: 0, end: bodyLength, filePath: test.absolutePath, sourceStart, sourceText: test.source }],
     };
     packageMacros.set(name, definition);
     byPackage.set(test.packageName, packageMacros);
@@ -455,7 +512,7 @@ function macroCatalog(files: DiscoveredProject["macroFiles"], genericTests: Gene
     if (existing && existing.packageName !== definition.packageName) {
       throw new DbtError(
         `Materialization ${JSON.stringify(definition.materializationName)} is provided by both ${existing.packageName} and ${definition.packageName}`,
-        { code: "DUPLICATE_MATERIALIZATION", filePath: definition.filePath }
+        { code: "DUPLICATE_MATERIALIZATION", filePath: definition.filePath },
       );
     }
     importedMaterializations.set(definition.materializationName, definition);
@@ -535,7 +592,11 @@ function escapeMultilineStrings(source: string): string {
   for (let index = 0; index < source.length; index += 1) {
     const character = source[index] ?? "";
     if (!quote) {
-      const literal = [["False", "false"], ["True", "true"], ["None", "none"]].find(([sourceWord]) => {
+      const literal = [
+        ["False", "false"],
+        ["True", "true"],
+        ["None", "none"],
+      ].find(([sourceWord]) => {
         if (!source.startsWith(sourceWord ?? "", index)) return false;
         const before = source[index - 1] ?? "";
         const after = source[index + (sourceWord?.length ?? 0)] ?? "";
@@ -576,7 +637,7 @@ function rewriteDateTimeArithmetic(source: string): string {
   let output = "";
   let quote = "";
   let escaped = false;
-  for (let index = 0; index < source.length;) {
+  for (let index = 0; index < source.length; ) {
     const character = source[index] ?? "";
     if (quote) {
       output += character;
@@ -605,19 +666,23 @@ function rewriteDateTimeArithmetic(source: string): string {
 }
 
 function translateJinjaTag(tag: string, tagOffset: number): string {
-  let prepared = escapeMultilineStrings(tag).replace(/(['"])([\s\S]*?)\1\.format\(([^()]*)\)/g, (_match, quote: string, value: string, args: string) => `dbt_format(${quote}${value}${quote}${args.trim() ? `, ${args}` : ""})`);
+  let prepared = escapeMultilineStrings(tag).replace(
+    /(['"])([\s\S]*?)\1\.format\(([^()]*)\)/g,
+    (_match, quote: string, value: string, args: string) => `dbt_format(${quote}${value}${quote}${args.trim() ? `, ${args}` : ""})`,
+  );
   prepared = rewriteDateTimeArithmetic(prepared);
-  prepared = prepared.replace(/([A-Za-z_][A-Za-z0-9_]*)\.update\(\s*\{([^{}]*)\}\s*\)/g, (_match, target: string, body: string) => `dbt_update(${target}, ${jinjaDictionary(body)})`);
+  prepared = prepared.replace(
+    /([A-Za-z_][A-Za-z0-9_]*)\.update\(\s*\{([^{}]*)\}\s*\)/g,
+    (_match, target: string, body: string) => `dbt_update(${target}, ${jinjaDictionary(body)})`,
+  );
   prepared = prepared.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\.append\s*\(/g, "dbt_append($1, ");
   prepared = prepared.replace(/\{([^{}]*)\}/g, (_match, body: string) => jinjaDictionary(body));
   prepared = prepared.replace(
     /^(\{%[-+]?\s*set\s+)([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]*?)(\s*[-+]?%\})$/,
     (_match, opening: string, namespaceName: string, attributeName: string, value: string, closing: string) =>
-      `${opening}__dbt_namespace_assignment_${tagOffset} = dbt_namespace_set(${namespaceName}, ${JSON.stringify(attributeName)}, ${value.trim()})${closing}`
+      `${opening}__dbt_namespace_assignment_${tagOffset} = dbt_namespace_set(${namespaceName}, ${JSON.stringify(attributeName)}, ${value.trim()})${closing}`,
   );
-  return prepared
-    .replace(/([,(]\s*)\*\*([A-Za-z_][A-Za-z0-9_]*)/g, "$1$2")
-    .replace(/([,(]\s*)\*([A-Za-z_][A-Za-z0-9_]*)/g, "$1$2");
+  return prepared.replace(/([,(]\s*)\*\*([A-Za-z_][A-Za-z0-9_]*)/g, "$1$2").replace(/([,(]\s*)\*([A-Za-z_][A-Za-z0-9_]*)/g, "$1$2");
 }
 
 function translateJinjaTags(source: string): string {
@@ -656,66 +721,59 @@ function translateJinjaTags(source: string): string {
   return output;
 }
 
-function renamedMacroBlock(definition: MacroDefinition, name: string, catalog: MacroCatalog, rootPackageName: string, sourceTracking?: TemplateSourceTracking): string {
+function renamedMacroBlock(
+  definition: MacroDefinition,
+  name: string,
+  catalog: MacroCatalog,
+  rootPackageName: string,
+  sourceTracking?: TemplateSourceTracking,
+): string {
   const opening = new RegExp(String.raw`^\{%[-+]?\s*macro\s+${JINJA_IDENTIFIER_PATTERN}\s*\([^%]*?\)\s*[-+]?%\}`, "u").exec(definition.block)?.[0] ?? "";
   const closing = /\{%[-+]?\s*endmacro\s*[-+]?%\}\s*$/.exec(definition.block)?.[0] ?? "";
   const body = definition.block.slice(opening.length, definition.block.length - closing.length);
   const newOpening = opening.replace(new RegExp(String.raw`(\{%[-+]?\s*macro\s+)${JINJA_IDENTIFIER_PATTERN}(\s*\()`, "u"), `$1${name}$2`);
-  const instrumentedBody = sourceTracking && definition.sourceSegments
-    ? instrumentTemplateSource(body, definition.sourceSegments, sourceTracking)
-    : body;
+  const instrumentedBody = sourceTracking && definition.sourceSegments ? instrumentTemplateSource(body, definition.sourceSegments, sourceTracking) : body;
   return `${newOpening}${rewriteMacroCalls(instrumentedBody, definition.packageName, catalog, rootPackageName)}${closing}`;
 }
 
 function namedMacroBlocks(catalog: MacroCatalog, rootPackageName: string, sourceTracking?: TemplateSourceTracking): string {
-  const macros = catalog.definitions.map((definition) => renamedMacroBlock(
-    definition,
-    definition.packageName === rootPackageName ? definition.name : `${definition.packageName}__${definition.name}`,
-    catalog,
-    rootPackageName,
-    sourceTracking
-  ));
+  const macros = catalog.definitions.map((definition) =>
+    renamedMacroBlock(
+      definition,
+      definition.packageName === rootPackageName ? definition.name : `${definition.packageName}__${definition.name}`,
+      catalog,
+      rootPackageName,
+      sourceTracking,
+    ),
+  );
   for (const [name, candidates] of catalog.byName) {
     const selected = candidates.find((entry) => entry.packageName === rootPackageName) ?? candidates[0];
     if (selected && selected.packageName !== rootPackageName) macros.push(renamedMacroBlock(selected, name, catalog, rootPackageName, sourceTracking));
-    if (selected && selected.packageName === rootPackageName) macros.push(renamedMacroBlock(selected, `${rootPackageName}__${name}`, catalog, rootPackageName, sourceTracking));
+    if (selected && selected.packageName === rootPackageName)
+      macros.push(renamedMacroBlock(selected, `${rootPackageName}__${name}`, catalog, rootPackageName, sourceTracking));
   }
   return macros.join("\n");
 }
 
-const builtinMaterializationNames = new Set([
-  "view",
-  "table",
-  "incremental",
-  "materialized_view",
-  "test",
-  "unit",
-  "snapshot",
-  "seed",
-  "clone"
-]);
+const builtinMaterializationNames = new Set(["view", "table", "incremental", "materialized_view", "test", "unit", "snapshot", "seed", "clone"]);
 
-function resolveMaterializationMacro(
-  name: string,
-  adapterType: string,
-  catalog: MacroCatalog,
-  rootPackageName: string
-): string | undefined {
+function resolveMaterializationMacro(name: string, adapterType: string, catalog: MacroCatalog, rootPackageName: string): string | undefined {
   const adapterPrefixes = adapterDispatchPrefixes(adapterType);
   const projectCandidates = adapterPrefixes.map((adapter) => ({ packageName: rootPackageName, adapter }));
   for (const candidate of projectCandidates) {
-    const definition = catalog.materializations.find((entry) => entry.packageName === candidate.packageName
-      && entry.materializationName === name
-      && entry.adapter === candidate.adapter);
+    const definition = catalog.materializations.find(
+      (entry) => entry.packageName === candidate.packageName && entry.materializationName === name && entry.adapter === candidate.adapter,
+    );
     if (definition) return definition.name;
   }
-  const importedPackages = [...new Set(catalog.materializations.map((definition) => definition.packageName))]
-    .filter((packageName) => packageName !== rootPackageName && !builtinMaterializationNames.has(name));
+  const importedPackages = [...new Set(catalog.materializations.map((definition) => definition.packageName))].filter(
+    (packageName) => packageName !== rootPackageName && !builtinMaterializationNames.has(name),
+  );
   const candidates = [...importedPackages].reverse().flatMap((packageName) => adapterPrefixes.map((adapter) => ({ packageName, adapter })));
   for (const candidate of candidates) {
-    const definition = catalog.materializations.find((entry) => entry.packageName === candidate.packageName
-      && entry.materializationName === name
-      && entry.adapter === candidate.adapter);
+    const definition = catalog.materializations.find(
+      (entry) => entry.packageName === candidate.packageName && entry.materializationName === name && entry.adapter === candidate.adapter,
+    );
     if (definition) return `${candidate.packageName}__${definition.name}`;
   }
   return undefined;
@@ -727,7 +785,7 @@ function dispatchCandidateName(
   adapterType: string,
   rootPackageName: string,
   macroNames: ReadonlySet<string>,
-  projectDispatch: Array<{ macroNamespace: string; searchOrder: string[] }>
+  projectDispatch: Array<{ macroNamespace: string; searchOrder: string[] }>,
 ): string {
   if (!namespace) {
     const candidates = [...adapterDispatchPrefixes(adapterType).map((prefix) => `${prefix}__${name}`), name];
@@ -737,17 +795,14 @@ function dispatchCandidateName(
   const searchOrder = configured?.searchOrder ?? (namespace === "dbt" ? [rootPackageName, "dbt"] : [namespace]);
   for (const packageName of searchOrder) {
     for (const prefix of adapterDispatchPrefixes(adapterType)) {
-      const candidate = packageName === rootPackageName
-        ? prefix + "__" + name
-        : packageName + "__" + prefix + "__" + name;
+      const candidate = packageName === rootPackageName ? prefix + "__" + name : packageName + "__" + prefix + "__" + name;
       if (macroNames.has(candidate)) return candidate;
     }
   }
   if (namespace === "dbt" && name === "generate_schema_name" && !macroNames.has(name)) return name;
-  throw new DbtError(
-    "No " + adapterType + " or default implementation of " + name + " was found in dispatch namespace " + namespace,
-    { code: "MACRO_DISPATCH_NOT_FOUND" }
-  );
+  throw new DbtError("No " + adapterType + " or default implementation of " + name + " was found in dispatch namespace " + namespace, {
+    code: "MACRO_DISPATCH_NOT_FOUND",
+  });
 }
 
 function hasDispatchedMacro(
@@ -756,7 +811,7 @@ function hasDispatchedMacro(
   adapterType: string,
   rootPackageName: string,
   catalog: MacroCatalog,
-  projectDispatch: Array<{ macroNamespace: string; searchOrder: string[] }>
+  projectDispatch: Array<{ macroNamespace: string; searchOrder: string[] }>,
 ): boolean {
   const configured = projectDispatch.find((entry) => entry.macroNamespace === namespace);
   const searchOrder = configured?.searchOrder ?? (namespace === "dbt" ? [rootPackageName, "dbt"] : [namespace]);
@@ -771,20 +826,40 @@ function prepareTemplate(
   adapterType: string,
   macros: string,
   rootPackageName: string,
-  projectDispatch: Array<{ macroNamespace: string; searchOrder: string[] }>
+  projectDispatch: Array<{ macroNamespace: string; searchOrder: string[] }>,
 ): string {
   const macroNames = new Set<string>();
   const macroDefinition = new RegExp(String.raw`\{%[-+]?\s*macro\s+(${JINJA_IDENTIFIER_PATTERN})\s*\(`, "gu");
   for (const match of macros.matchAll(macroDefinition)) macroNames.add(match[1] ?? "");
-  let prepared = source.replace(/\{%[-+]?\s*do\s+([\s\S]*?)\s*[-+]?%\}/g, (_match, expression: string, index: number) => `{% set __dbt_do_${index} = ${expression} %}`);
-  prepared = prepared.replace(/([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\[\s*([^:[\]]*)\s*:\s*([^\]]*)\]/g, (_match, value: string, start: string, end: string) => {
-    return `${value} | slice_range(${start.trim() || "none"}, ${end.trim() || "none"})`;
-  });
+  let prepared = source.replace(
+    /\{%[-+]?\s*do\s+([\s\S]*?)\s*[-+]?%\}/g,
+    (_match, expression: string, index: number) => `{% set __dbt_do_${index} = ${expression} %}`,
+  );
+  prepared = prepared.replace(
+    /([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\[\s*([^:[\]]*)\s*:\s*([^\]]*)\]/g,
+    (_match, value: string, start: string, end: string) => {
+      return `${value} | slice_range(${start.trim() || "none"}, ${end.trim() || "none"})`;
+    },
+  );
   prepared = translateJinjaTags(prepared);
-  const dispatchCalls = new RegExp(String.raw`\badapter\s*\.\s*dispatch\(\s*(['"])(${JINJA_IDENTIFIER_PATTERN})\1\s*(?:,\s*(?:(['"])(${JINJA_IDENTIFIER_PATTERN})\3|macro_namespace\s*=\s*(['"])(${JINJA_IDENTIFIER_PATTERN})\5)\s*)?\)`, "gu");
-  prepared = prepared.replace(dispatchCalls, (_match, _quote: string, name: string, _namespaceQuote: string | undefined, positionalNamespace: string | undefined, _keywordNamespaceQuote: string | undefined, keywordNamespace: string | undefined) => {
-    return dispatchCandidateName(name, positionalNamespace ?? keywordNamespace, adapterType, rootPackageName, macroNames, projectDispatch);
-  });
+  const dispatchCalls = new RegExp(
+    String.raw`\badapter\s*\.\s*dispatch\(\s*(['"])(${JINJA_IDENTIFIER_PATTERN})\1\s*(?:,\s*(?:(['"])(${JINJA_IDENTIFIER_PATTERN})\3|macro_namespace\s*=\s*(['"])(${JINJA_IDENTIFIER_PATTERN})\5)\s*)?\)`,
+    "gu",
+  );
+  prepared = prepared.replace(
+    dispatchCalls,
+    (
+      _match,
+      _quote: string,
+      name: string,
+      _namespaceQuote: string | undefined,
+      positionalNamespace: string | undefined,
+      _keywordNamespaceQuote: string | undefined,
+      keywordNamespace: string | undefined,
+    ) => {
+      return dispatchCandidateName(name, positionalNamespace ?? keywordNamespace, adapterType, rootPackageName, macroNames, projectDispatch);
+    },
+  );
   return prepared;
 }
 
@@ -805,9 +880,13 @@ function createJinjaNamespace(args: unknown[]): Record<string, unknown> {
   const values = [...args];
   const keywordCandidate = values.at(-1);
   let keywordValues: Record<string, unknown> = {};
-  if (typeof keywordCandidate === "object" && keywordCandidate !== null && !Array.isArray(keywordCandidate)
-    && (keywordCandidate as Record<string, unknown>).__keywords === true) {
-    keywordValues = { ...keywordCandidate as Record<string, unknown> };
+  if (
+    typeof keywordCandidate === "object" &&
+    keywordCandidate !== null &&
+    !Array.isArray(keywordCandidate) &&
+    (keywordCandidate as Record<string, unknown>).__keywords === true
+  ) {
+    keywordValues = { ...(keywordCandidate as Record<string, unknown>) };
     delete keywordValues.__keywords;
     values.pop();
   }
@@ -827,8 +906,7 @@ function createJinjaDict(args: unknown[]): Record<string, unknown> {
   const values = [...args];
   const keywordCandidate = values.at(-1);
   let keywordValues: Record<string, unknown> = {};
-  if (typeof keywordCandidate === "object" && keywordCandidate !== null && !Array.isArray(keywordCandidate)
-    && Object.hasOwn(keywordCandidate, "__keywords")) {
+  if (typeof keywordCandidate === "object" && keywordCandidate !== null && !Array.isArray(keywordCandidate) && Object.hasOwn(keywordCandidate, "__keywords")) {
     keywordValues = { ...(keywordCandidate as Record<string, unknown>) };
     delete keywordValues.__keywords;
     values.pop();
@@ -842,23 +920,25 @@ function createJinjaDict(args: unknown[]): Record<string, unknown> {
   } else if (plainMapping(source)) {
     entries.push(...Object.entries(source));
   } else if (source !== undefined) {
-    const pairs = typeof source === "string"
-      ? [...source]
-      : Array.isArray(source) || source instanceof Set
+    const pairs =
+      typeof source === "string"
         ? [...source]
-        : typeof source === "object" && source !== null && Symbol.iterator in source
-          ? [...source as Iterable<unknown>]
-          : undefined;
+        : Array.isArray(source) || source instanceof Set
+          ? [...source]
+          : typeof source === "object" && source !== null && Symbol.iterator in source
+            ? [...(source as Iterable<unknown>)]
+            : undefined;
     if (!pairs) throw new DbtError("dict() positional argument must be a mapping or iterable of key/value pairs", { code: "INVALID_JINJA_ARGUMENT" });
     for (const pair of pairs) {
-      const pairValues = typeof pair === "string"
-        ? [...pair]
-        : Array.isArray(pair) || pair instanceof Set
+      const pairValues =
+        typeof pair === "string"
           ? [...pair]
-          : typeof pair === "object" && pair !== null && Symbol.iterator in pair
-            ? [...pair as Iterable<unknown>]
-            : undefined;
-      if (!pairValues || pairValues.length !== 2) {
+          : Array.isArray(pair) || pair instanceof Set
+            ? [...pair]
+            : typeof pair === "object" && pair !== null && Symbol.iterator in pair
+              ? [...(pair as Iterable<unknown>)]
+              : undefined;
+      if (pairValues?.length !== 2) {
         throw new DbtError("dict() sequence elements must contain exactly two values", { code: "INVALID_JINJA_ARGUMENT" });
       }
       entries.push([String(pairValues[0]), pairValues[1]]);
@@ -873,7 +953,7 @@ function createJinjaDictFromKeys(args: unknown[]): Record<string, unknown> {
   if (positional.length > 2) throw new DbtError("dict.fromkeys() accepts an iterable and a value", { code: "INVALID_JINJA_ARGUMENT" });
   const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && key !== "iterable" && key !== "value");
   if (unexpectedOption) throw new DbtError(`dict.fromkeys() does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
-  if (positional.length > 0 && Object.hasOwn(keywords, "iterable") || positional.length > 1 && Object.hasOwn(keywords, "value")) {
+  if ((positional.length > 0 && Object.hasOwn(keywords, "iterable")) || (positional.length > 1 && Object.hasOwn(keywords, "value"))) {
     throw new DbtError("dict.fromkeys() received an argument more than once", { code: "INVALID_JINJA_ARGUMENT" });
   }
   const source = positional.length > 0 ? positional[0] : keywords.iterable;
@@ -892,7 +972,7 @@ function createJinjaDictFunction(): JinjaDictFunction {
   Object.defineProperty(dictionary, "fromkeys", {
     configurable: false,
     enumerable: false,
-    value: (...args: unknown[]) => createJinjaDictFromKeys(args)
+    value: (...args: unknown[]) => createJinjaDictFromKeys(args),
   });
   return dictionary as JinjaDictFunction;
 }
@@ -925,7 +1005,7 @@ function createJinjaCycler(items: unknown[]): JinjaCycler {
     },
     __next__() {
       return this.next();
-    }
+    },
   };
   return cycler;
 }
@@ -946,14 +1026,18 @@ function createJinjaJoiner(separator: unknown = ", "): JinjaJoiner {
       configurable: false,
       enumerable: true,
       get: () => state.separator,
-      set: (value: unknown) => { state.separator = value; }
+      set: (value: unknown) => {
+        state.separator = value;
+      },
     },
     used: {
       configurable: false,
       enumerable: true,
       get: () => state.used,
-      set: (value: boolean) => { state.used = Boolean(value); }
-    }
+      set: (value: boolean) => {
+        state.used = Boolean(value);
+      },
+    },
   });
   return joiner;
 }
@@ -1004,7 +1088,7 @@ function iterableValues(value: unknown, name: string): unknown[] {
   if (value instanceof Map) return [...value.keys()];
   if (typeof value === "object" && value !== null) {
     const iterator = (value as { [Symbol.iterator]?: unknown })[Symbol.iterator];
-    if (typeof iterator === "function") return [...value as Iterable<unknown>];
+    if (typeof iterator === "function") return [...(value as Iterable<unknown>)];
     return Object.keys(value);
   }
   throw new DbtError(`${name} requires an iterable value`, { code: "INVALID_JINJA_ARGUMENT" });
@@ -1012,8 +1096,7 @@ function iterableValues(value: unknown, name: string): unknown[] {
 
 function filterCallArguments(arguments_: unknown[]): { positional: unknown[]; keywords: Record<string, unknown> } {
   const lastArgument = arguments_.at(-1);
-  if (typeof lastArgument === "object" && lastArgument !== null && !Array.isArray(lastArgument)
-    && Object.hasOwn(lastArgument, "__keywords")) {
+  if (typeof lastArgument === "object" && lastArgument !== null && !Array.isArray(lastArgument) && Object.hasOwn(lastArgument, "__keywords")) {
     return { positional: arguments_.slice(0, -1), keywords: lastArgument as Record<string, unknown> };
   }
   return { positional: arguments_, keywords: {} };
@@ -1052,19 +1135,16 @@ function jinjaDefault(value: unknown, arguments_: unknown[]): unknown {
   if (positional.length > 1 && (Object.hasOwn(keywords, "boolean") || Object.hasOwn(keywords, "use_default"))) {
     throw new DbtError("default filter received boolean more than once", { code: "INVALID_JINJA_ARGUMENT" });
   }
-  const fallback = positional.length > 0
-    ? positional[0]
-    : Object.hasOwn(keywords, "default_value")
-      ? keywords.default_value
-      : Object.hasOwn(keywords, "other")
-        ? keywords.other
-        : "";
-  const useDefault = positional.length > 1
-    ? positional[1]
-    : Object.hasOwn(keywords, "boolean")
-      ? keywords.boolean
-      : keywords.use_default;
-  return value === undefined || jinjaTruthy(useDefault) && !jinjaTruthy(value) ? fallback : value;
+  const fallback =
+    positional.length > 0
+      ? positional[0]
+      : Object.hasOwn(keywords, "default_value")
+        ? keywords.default_value
+        : Object.hasOwn(keywords, "other")
+          ? keywords.other
+          : "";
+  const useDefault = positional.length > 1 ? positional[1] : Object.hasOwn(keywords, "boolean") ? keywords.boolean : keywords.use_default;
+  return value === undefined || (jinjaTruthy(useDefault) && !jinjaTruthy(value)) ? fallback : value;
 }
 
 function whitespaceSplit(value: string, maxParts?: number): string[] {
@@ -1104,7 +1184,7 @@ function jinjaSplit(value: unknown, arguments_: unknown[]): string[] {
   if (positional.length > 2) throw new DbtError("split filter accepts a separator and maxsplits", { code: "INVALID_JINJA_ARGUMENT" });
   const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && key !== "split" && key !== "maxsplits");
   if (unexpectedOption) throw new DbtError(`split filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
-  if (positional.length > 0 && Object.hasOwn(keywords, "split") || positional.length > 1 && Object.hasOwn(keywords, "maxsplits")) {
+  if ((positional.length > 0 && Object.hasOwn(keywords, "split")) || (positional.length > 1 && Object.hasOwn(keywords, "maxsplits"))) {
     throw new DbtError("split filter received the same option more than once", { code: "INVALID_JINJA_ARGUMENT" });
   }
 
@@ -1144,7 +1224,7 @@ function jinjaSplit(value: unknown, arguments_: unknown[]): string[] {
 function jinjaLines(value: unknown): string[] {
   const text = String(value);
   if (text.length === 0) return [];
-  const lines = text.split("\n").map((line) => line.endsWith("\r") ? line.slice(0, -1) : line);
+  const lines = text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   if (text.endsWith("\n")) lines.pop();
   return lines;
 }
@@ -1284,7 +1364,11 @@ function jinjaPprint(value: unknown): string {
         return `${open}\n${entries.map((entry) => `${childIndent}${entry}`).join(",\n")}\n${" ".repeat(indent)}${close}`;
       };
       if (Array.isArray(current)) {
-        return collection("[", "]", current.map((entry) => format(entry, indent + 1)));
+        return collection(
+          "[",
+          "]",
+          current.map((entry) => format(entry, indent + 1)),
+        );
       }
       if (current instanceof Map) {
         const entries = [...current.entries()]
@@ -1305,7 +1389,7 @@ function jinjaPprint(value: unknown): string {
         return `bytes.fromhex(${pythonStringRepresentation([...current].map((byte) => byte.toString(16).padStart(2, "0")).join(" "))})`;
       }
       const entries = Object.entries(current as Record<string, unknown>)
-        .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
         .map(([key, entry]) => `${pythonStringRepresentation(key)}: ${format(entry, indent + 1)}`);
       return collection("{", "}", entries);
     } finally {
@@ -1329,8 +1413,7 @@ function jinjaEqual(left: unknown, right: unknown, seen = new WeakMap<object, We
   pairedValues.add(right);
   seen.set(left, pairedValues);
   if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
-      && left.every((value, index) => jinjaEqual(value, right[index], seen));
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((value, index) => jinjaEqual(value, right[index], seen));
   }
   if (left instanceof Map || right instanceof Map) {
     if (!(left instanceof Map) || !(right instanceof Map) || left.size !== right.size) return false;
@@ -1346,8 +1429,7 @@ function jinjaEqual(left: unknown, right: unknown, seen = new WeakMap<object, We
   if (!plainMapping(left) || !plainMapping(right)) return false;
   const leftKeys = Object.keys(left);
   const rightKeys = Object.keys(right);
-  return leftKeys.length === rightKeys.length
-    && leftKeys.every((key) => Object.hasOwn(right, key) && jinjaEqual(left[key], right[key], seen));
+  return leftKeys.length === rightKeys.length && leftKeys.every((key) => Object.hasOwn(right, key) && jinjaEqual(left[key], right[key], seen));
 }
 
 type ValidationKeyLookup = (key: unknown) => unknown;
@@ -1357,9 +1439,11 @@ let validationMemberLookupInstalled = false;
 
 function installValidationMemberLookup(): void {
   if (validationMemberLookupInstalled) return;
-  const runtime = (nunjucks as unknown as {
-    runtime?: { memberLookup?: (...args: unknown[]) => unknown };
-  }).runtime;
+  const runtime = (
+    nunjucks as unknown as {
+      runtime?: { memberLookup?: (...args: unknown[]) => unknown };
+    }
+  ).runtime;
   const originalMemberLookup = runtime?.memberLookup;
   if (!runtime || typeof originalMemberLookup !== "function") return;
 
@@ -1391,12 +1475,9 @@ function createDbtValidationModule(): { any: object } {
 
     return (value: unknown) => {
       if (allowedValues.some((allowedValue) => jinjaEqual(value, allowedValue))) return true;
-      const display = (entry: unknown): string => entry === undefined ? "undefined" : String(entry);
+      const display = (entry: unknown): string => (entry === undefined ? "undefined" : String(entry));
       const listedValues = allowedValues.map((entry) => `"${display(entry)}"`).join(", ");
-      throw new DbtError(
-        `Expected value "${display(value)}" to be one of [${listedValues}]`,
-        { code: "INVALID_JINJA_ARGUMENT" }
-      );
+      throw new DbtError(`Expected value "${display(value)}" to be one of [${listedValues}]`, { code: "INVALID_JINJA_ARGUMENT" });
     };
   });
   installValidationMemberLookup();
@@ -1415,8 +1496,8 @@ function installJinjaTests(environment: nunjucks.Environment): void {
   const register = (name: string, implementation: (...arguments_: unknown[]) => unknown, ...aliases: string[]): void => {
     for (const alias of [name, ...aliases]) target.addTest(alias, implementation);
   };
-  const isIterable = (value: unknown): boolean => value !== null && value !== undefined
-    && (plainMapping(value) || typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function");
+  const isIterable = (value: unknown): boolean =>
+    value !== null && value !== undefined && (plainMapping(value) || typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function");
   const hasFilter = (name: unknown): boolean => {
     if (typeof name !== "string") return false;
     try {
@@ -1442,7 +1523,7 @@ function installJinjaTests(environment: nunjucks.Environment): void {
     if (container instanceof Map) return [...container.keys()].some((entry) => jinjaEqual(value, entry));
     return plainMapping(container) && Object.hasOwn(container, String(value));
   };
-  const safeString = (nunjucks as unknown as { runtime?: { SafeString?: new (value: string) => String } }).runtime?.SafeString;
+  const safeString = (nunjucks as unknown as { runtime?: { SafeString?: new (value: string) => { toString: () => string } } }).runtime?.SafeString;
 
   register("boolean", (value) => typeof value === "boolean");
   register("true", (value) => value === true);
@@ -1451,15 +1532,18 @@ function installJinjaTests(environment: nunjucks.Environment): void {
   register("undefined", (value) => value === undefined);
   register("none", (value) => value === null);
   register("callable", (value) => typeof value === "function");
-  register("integer", (value) => typeof value === "bigint" || typeof value === "number" && Number.isInteger(value));
+  register("integer", (value) => typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value)));
   register("float", (value) => typeof value === "number" && !Number.isInteger(value));
   register("number", (value) => typeof value === "number" || typeof value === "bigint");
   register("string", (value) => typeof value === "string");
   register("mapping", (value) => value instanceof Map || plainMapping(value));
   register("sequence", (value) => typeof value === "string" || Array.isArray(value) || ArrayBuffer.isView(value));
   register("iterable", isIterable);
-  register("even", (value) => typeof value === "number" && Number.isInteger(value) && value % 2 === 0 || typeof value === "bigint" && value % 2n === 0n);
-  register("odd", (value) => typeof value === "number" && Number.isInteger(value) && Math.abs(value % 2) === 1 || typeof value === "bigint" && value % 2n !== 0n);
+  register("even", (value) => (typeof value === "number" && Number.isInteger(value) && value % 2 === 0) || (typeof value === "bigint" && value % 2n === 0n));
+  register(
+    "odd",
+    (value) => (typeof value === "number" && Number.isInteger(value) && Math.abs(value % 2) === 1) || (typeof value === "bigint" && value % 2n !== 0n),
+  );
   register("divisibleby", (value, divisor) => {
     if (typeof value === "bigint" && typeof divisor === "bigint") return divisor !== 0n && value % divisor === 0n;
     const dividendNumber = Number(value);
@@ -1487,11 +1571,11 @@ function jinjaSelectValues(
   value: unknown,
   arguments_: unknown[],
   mode: "select" | "reject" | "selectattr" | "rejectattr",
-  environment: nunjucks.Environment
+  environment: nunjucks.Environment,
 ): unknown[] {
   const { positional, keywords } = filterCallArguments(arguments_);
   const attributeMode = mode === "selectattr" || mode === "rejectattr";
-  const attributeValue = attributeMode ? positional.shift() ?? keywords.attribute : undefined;
+  const attributeValue = attributeMode ? (positional.shift() ?? keywords.attribute) : undefined;
   if (attributeMode && typeof attributeValue !== "string" && !(typeof attributeValue === "number" && Number.isInteger(attributeValue))) {
     throw new DbtError(`${mode} filter requires an attribute name`, { code: "INVALID_JINJA_ARGUMENT" });
   }
@@ -1504,7 +1588,7 @@ function jinjaSelectValues(
     ...positional,
     ...Object.entries(keywords)
       .filter(([key]) => key !== "__keywords" && key !== "attribute" && key !== "test")
-      .map(([, argument]) => argument)
+      .map(([, argument]) => argument),
   ];
   const target = environment as JinjaTestEnvironment;
   let test: (...arguments_: unknown[]) => unknown;
@@ -1538,23 +1622,25 @@ function jinjaSort(value: unknown, arguments_: unknown[]): unknown[] {
   if (attribute !== undefined && typeof attribute !== "string" && !(typeof attribute === "number" && Number.isInteger(attribute))) {
     throw new DbtError("sort filter attribute must be a string or integer", { code: "INVALID_JINJA_ARGUMENT" });
   }
-  const attributes = typeof attribute === "string" && attribute.includes(",")
-    ? attribute.split(",").map((entry) => entry.trim())
-    : attribute === undefined ? [] : [attribute];
+  const attributes =
+    typeof attribute === "string" && attribute.includes(",") ? attribute.split(",").map((entry) => entry.trim()) : attribute === undefined ? [] : [attribute];
   const values = iterableValues(value, "sort");
-  return values.map((entry, index) => ({ entry, index })).sort((left, right) => {
-    for (const key of attributes) {
-      const leftValue = jinjaAttributeValue(left.entry, key);
-      const rightValue = jinjaAttributeValue(right.entry, key);
-      const comparison = compareJinjaSortValues(leftValue, rightValue, caseSensitive, "sort");
-      if (comparison !== 0) return reverse ? -comparison : comparison;
-    }
-    if (attributes.length === 0) {
-      const comparison = compareJinjaSortValues(left.entry, right.entry, caseSensitive, "sort");
-      if (comparison !== 0) return reverse ? -comparison : comparison;
-    }
-    return left.index - right.index;
-  }).map(({ entry }) => entry);
+  return values
+    .map((entry, index) => ({ entry, index }))
+    .sort((left, right) => {
+      for (const key of attributes) {
+        const leftValue = jinjaAttributeValue(left.entry, key);
+        const rightValue = jinjaAttributeValue(right.entry, key);
+        const comparison = compareJinjaSortValues(leftValue, rightValue, caseSensitive, "sort");
+        if (comparison !== 0) return reverse ? -comparison : comparison;
+      }
+      if (attributes.length === 0) {
+        const comparison = compareJinjaSortValues(left.entry, right.entry, caseSensitive, "sort");
+        if (comparison !== 0) return reverse ? -comparison : comparison;
+      }
+      return left.index - right.index;
+    })
+    .map(({ entry }) => entry);
 }
 
 function jinjaGroupby(value: unknown, arguments_: unknown[]): Array<[unknown, unknown[]] & { grouper: unknown; list: unknown[] }> {
@@ -1566,7 +1652,7 @@ function jinjaGroupby(value: unknown, arguments_: unknown[]): Array<[unknown, un
   if (typeof attribute !== "string" && !(typeof attribute === "number" && Number.isInteger(attribute))) {
     throw new DbtError("groupby filter requires a string or integer attribute", { code: "INVALID_JINJA_ARGUMENT" });
   }
-  const defaultValue = positional.length > 1 ? positional[1] : keywords.default ?? null;
+  const defaultValue = positional.length > 1 ? positional[1] : (keywords.default ?? null);
   const caseSensitive = Boolean(positional[2] ?? keywords.case_sensitive ?? false);
   const groups = iterableValues(value, "groupby")
     .map((entry, index) => {
@@ -1587,7 +1673,7 @@ function jinjaGroupby(value: unknown, arguments_: unknown[]): Array<[unknown, un
     const group = [key, groupValues] as [unknown, unknown[]] & { grouper: unknown; list: unknown[] };
     Object.defineProperties(group, {
       grouper: { configurable: false, enumerable: false, value: key },
-      list: { configurable: false, enumerable: false, value: groupValues }
+      list: { configurable: false, enumerable: false, value: groupValues },
     });
     result.push(group);
   }
@@ -1600,14 +1686,10 @@ function jinjaDictsort(value: unknown, arguments_: unknown[]): Array<[unknown, u
   const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && !["case_sensitive", "by", "reverse"].includes(key));
   if (unexpectedOption) throw new DbtError(`dictsort filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
   const caseSensitive = Boolean(positional[0] ?? keywords.case_sensitive ?? false);
-  const by = positional.length > 1 ? positional[1] : keywords.by ?? "key";
+  const by = positional.length > 1 ? positional[1] : (keywords.by ?? "key");
   const reverse = Boolean(positional[2] ?? keywords.reverse ?? false);
   if (by !== "key" && by !== "value") throw new DbtError("dictsort filter by must be key or value", { code: "INVALID_JINJA_ARGUMENT" });
-  const entries = value instanceof Map
-    ? [...value.entries()]
-    : plainMapping(value)
-      ? Object.entries(value)
-      : undefined;
+  const entries = value instanceof Map ? [...value.entries()] : plainMapping(value) ? Object.entries(value) : undefined;
   if (!entries) throw new DbtError("dictsort filter requires a mapping", { code: "INVALID_JINJA_ARGUMENT" });
   const index = by === "key" ? 0 : 1;
   return entries.sort((left, right) => {
@@ -1622,7 +1704,7 @@ function jinjaSum(value: unknown, arguments_: unknown[]): number | bigint {
   const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && key !== "attribute" && key !== "start");
   if (unexpectedOption) throw new DbtError(`sum filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
   const attribute = positional.length > 0 ? positional[0] : keywords.attribute;
-  const start = positional.length > 1 ? positional[1] : keywords.start ?? 0;
+  const start = positional.length > 1 ? positional[1] : (keywords.start ?? 0);
   if (attribute !== undefined && attribute !== null && typeof attribute !== "string" && !(typeof attribute === "number" && Number.isInteger(attribute))) {
     throw new DbtError("sum filter attribute must be a string or integer", { code: "INVALID_JINJA_ARGUMENT" });
   }
@@ -1650,7 +1732,8 @@ function jinjaBatch(value: unknown, arguments_: unknown[]): unknown[][] {
   if (unexpectedOption) throw new DbtError(`batch filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
   const linecountValue = positional.length > 0 ? positional[0] : keywords.linecount;
   const linecount = Number(linecountValue);
-  if (!Number.isInteger(linecount) || linecount < 1) throw new DbtError("batch filter linecount must be a positive integer", { code: "INVALID_JINJA_ARGUMENT" });
+  if (!Number.isInteger(linecount) || linecount < 1)
+    throw new DbtError("batch filter linecount must be a positive integer", { code: "INVALID_JINJA_ARGUMENT" });
   const fillWith = positional.length > 1 ? positional[1] : keywords.fill_with;
   const values = iterableValues(value, "batch");
   const result: unknown[][] = [];
@@ -1694,11 +1777,11 @@ function jinjaTruncate(value: unknown, arguments_: unknown[]): string {
   if (positional.length > 4) throw new DbtError("truncate filter accepts length, killwords, end, and leeway", { code: "INVALID_JINJA_ARGUMENT" });
   const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && !["length", "killwords", "end", "leeway"].includes(key));
   if (unexpectedOption) throw new DbtError(`truncate filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
-  const lengthValue = positional.length > 0 ? positional[0] : keywords.length ?? 255;
+  const lengthValue = positional.length > 0 ? positional[0] : (keywords.length ?? 255);
   const length = Number(lengthValue);
   const killwords = Boolean(positional[1] ?? keywords.killwords ?? false);
-  const endValue = positional.length > 2 ? positional[2] : keywords.end ?? "...";
-  const leewayValue = positional.length > 3 ? positional[3] : keywords.leeway ?? 5;
+  const endValue = positional.length > 2 ? positional[2] : (keywords.end ?? "...");
+  const leewayValue = positional.length > 3 ? positional[3] : (keywords.leeway ?? 5);
   const leeway = Number(leewayValue);
   if (!Number.isInteger(length) || length < 0) throw new DbtError("truncate filter length must be a non-negative integer", { code: "INVALID_JINJA_ARGUMENT" });
   if (typeof endValue !== "string") throw new DbtError("truncate filter end must be a string", { code: "INVALID_JINJA_ARGUMENT" });
@@ -1779,11 +1862,7 @@ function jinjaReplace(value: unknown, arguments_: unknown[]): string | nunjucks.
 }
 
 function jinjaUrlize(value: unknown, arguments_: unknown[]): string {
-  const { positional, keywords } = filterOptions(
-    "urlize",
-    arguments_,
-    ["trim_url_limit", "nofollow", "target", "rel", "extra_schemes"]
-  );
+  const { positional, keywords } = filterOptions("urlize", arguments_, ["trim_url_limit", "nofollow", "target", "rel", "extra_schemes"]);
   const trimValue = optionValue(positional, keywords, 0, "trim_url_limit", undefined);
   const trimLimit = trimValue === undefined || trimValue === null ? undefined : Number(trimValue);
   if (trimLimit !== undefined && !Number.isInteger(trimLimit)) {
@@ -1795,28 +1874,24 @@ function jinjaUrlize(value: unknown, arguments_: unknown[]): string {
   const target = targetValue === undefined || targetValue === null ? undefined : jinjaTextValue(targetValue);
   const rel = relValue === undefined || relValue === null ? "" : jinjaTextValue(relValue);
   const extraSchemesValue = optionValue(positional, keywords, 4, "extra_schemes", undefined);
-  const extraSchemes = extraSchemesValue === undefined || extraSchemesValue === null
-    ? []
-    : iterableValues(extraSchemesValue, "urlize").map((scheme) => String(scheme));
+  const extraSchemes =
+    extraSchemesValue === undefined || extraSchemesValue === null ? [] : iterableValues(extraSchemesValue, "urlize").map((scheme) => String(scheme));
   const schemePattern = /^[\w.+-]{2,}:\/{0,2}$/u;
   for (const scheme of extraSchemes) {
     if (!schemePattern.test(scheme)) throw new DbtError(`urlize filter scheme ${JSON.stringify(scheme)} is invalid`, { code: "INVALID_JINJA_ARGUMENT" });
   }
 
   const safeInput = value instanceof nunjucks.runtime.SafeString;
-  const input = safeInput ? jinjaTextValue(value) : jinjaTextValue(value)
-    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-    .replaceAll('"', "&#34;").replaceAll("'", "&#39;");
+  const input = safeInput
+    ? jinjaTextValue(value)
+    : jinjaTextValue(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#34;").replaceAll("'", "&#39;");
   const relParts = new Set(rel.split(/\s+/u).filter(Boolean));
   if (nofollow) relParts.add("nofollow");
-  const relAttribute = relParts.size > 0
-    ? ` rel="${[...relParts].sort().join(" ").replaceAll("&", "&amp;").replaceAll('"', "&#34;")}"`
-    : "";
-  const targetAttribute = target
-    ? ` target="${target.replaceAll("&", "&amp;").replaceAll('"', "&#34;")}"`
-    : "";
+  const relAttribute = relParts.size > 0 ? ` rel="${[...relParts].sort().join(" ").replaceAll("&", "&amp;").replaceAll('"', "&#34;")}"` : "";
+  const targetAttribute = target ? ` target="${target.replaceAll("&", "&amp;").replaceAll('"', "&#34;")}"` : "";
   const emailPattern = /^\S+@\w[\w.-]*\.\w+$/u;
-  const urlPattern = /^(?:(?:https?:\/\/|www\.)(?:[\w%-]+\.)*(?:[a-z]{2,63}|xn--[\w%]{2,59})|(?:[\w%-]{2,63}\.)+(?:com|net|int|edu|gov|org|info|mil)|https?:\/\/(?:\d{1,3}(?:\.\d{1,3}){3}|\[(?:[\da-f]{0,4}:){2}(?:[\da-f]{0,4}:?){1,6}\]))(?::\d{1,5})?(?:[/?#]\S*)?$/iu;
+  const urlPattern =
+    /^(?:(?:https?:\/\/|www\.)(?:[\w%-]+\.)*(?:[a-z]{2,63}|xn--[\w%]{2,59})|(?:[\w%-]{2,63}\.)+(?:com|net|int|edu|gov|org|info|mil)|https?:\/\/(?:\d{1,3}(?:\.\d{1,3}){3}|\[(?:[\da-f]{0,4}:){2}(?:[\da-f]{0,4}:?){1,6}\]))(?::\d{1,5})?(?:[/?#]\S*)?$/iu;
   const trimUrl = (text: string): string => {
     const characters = [...text];
     if (trimLimit === undefined || characters.length <= trimLimit) return text;
@@ -1826,46 +1901,53 @@ function jinjaUrlize(value: unknown, arguments_: unknown[]): string {
   const link = (href: string, text: string, includeAttributes: boolean): string =>
     `<a href="${href}"${includeAttributes ? `${relAttribute}${targetAttribute}` : ""}>${trimUrl(text)}</a>`;
 
-  return input.split(/(\s+)/u).map((word) => {
-    if (!word || /^\s+$/u.test(word)) return word;
-    let head = "";
-    let middle = word;
-    let tail = "";
-    const leading = middle.match(/^(?:\(|&lt;)+/u);
-    if (leading) {
-      head = leading[0];
-      middle = middle.slice(leading[0].length);
-    }
-    if ([")", ">", ".", ",", "\n", "&gt;"].some((suffix) => middle.endsWith(suffix))) {
-      const trailing = middle.match(/(?:[)>.,\n]|&gt;)+$/u);
-      if (trailing) {
-        tail = trailing[0];
-        middle = middle.slice(0, -tail.length);
+  return input
+    .split(/(\s+)/u)
+    .map((word) => {
+      if (!word || /^\s+$/u.test(word)) return word;
+      let head = "";
+      let middle = word;
+      let tail = "";
+      const leading = middle.match(/^(?:\(|&lt;)+/u);
+      if (leading) {
+        head = leading[0];
+        middle = middle.slice(leading[0].length);
       }
-    }
-    for (const [opening, closing] of [["(", ")"], ["<", ">"], ["&lt;", "&gt;"]] as const) {
-      const starts = middle.split(opening).length - 1;
-      if (starts <= middle.split(closing).length - 1) continue;
-      for (let count = 0; count < Math.min(starts, tail.split(closing).length - 1); count += 1) {
-        const closingEnd = tail.indexOf(closing) + closing.length;
-        middle += tail.slice(0, closingEnd);
-        tail = tail.slice(closingEnd);
+      if ([")", ">", ".", ",", "\n", "&gt;"].some((suffix) => middle.endsWith(suffix))) {
+        const trailing = middle.match(/(?:[)>.,\n]|&gt;)+$/u);
+        if (trailing) {
+          tail = trailing[0];
+          middle = middle.slice(0, -tail.length);
+        }
       }
-    }
+      for (const [opening, closing] of [
+        ["(", ")"],
+        ["<", ">"],
+        ["&lt;", "&gt;"],
+      ] as const) {
+        const starts = middle.split(opening).length - 1;
+        if (starts <= middle.split(closing).length - 1) continue;
+        for (let count = 0; count < Math.min(starts, tail.split(closing).length - 1); count += 1) {
+          const closingEnd = tail.indexOf(closing) + closing.length;
+          middle += tail.slice(0, closingEnd);
+          tail = tail.slice(closingEnd);
+        }
+      }
 
-    if (urlPattern.test(middle)) {
-      const href = /^https?:\/\//iu.test(middle) ? middle : `https://${middle}`;
-      middle = link(href, middle, true);
-    } else if (middle.startsWith("mailto:") && emailPattern.test(middle.slice(7))) {
-      middle = link(middle, middle.slice(7), false);
-    } else if (middle.includes("@") && !middle.startsWith("www.") && !middle.startsWith("@") && !middle.includes(":") && emailPattern.test(middle)) {
-      middle = link(`mailto:${middle}`, middle, false);
-    } else {
-      const extraScheme = extraSchemes.find((scheme) => middle !== scheme && middle.startsWith(scheme));
-      if (extraScheme) middle = link(middle, middle, true);
-    }
-    return `${head}${middle}${tail}`;
-  }).join("");
+      if (urlPattern.test(middle)) {
+        const href = /^https?:\/\//iu.test(middle) ? middle : `https://${middle}`;
+        middle = link(href, middle, true);
+      } else if (middle.startsWith("mailto:") && emailPattern.test(middle.slice(7))) {
+        middle = link(middle, middle.slice(7), false);
+      } else if (middle.includes("@") && !middle.startsWith("www.") && !middle.startsWith("@") && !middle.includes(":") && emailPattern.test(middle)) {
+        middle = link(`mailto:${middle}`, middle, false);
+      } else {
+        const extraScheme = extraSchemes.find((scheme) => middle !== scheme && middle.startsWith(scheme));
+        if (extraScheme) middle = link(middle, middle, true);
+      }
+      return `${head}${middle}${tail}`;
+    })
+    .join("");
 }
 
 function jinjaIndent(value: unknown, arguments_: unknown[]): string {
@@ -1873,18 +1955,19 @@ function jinjaIndent(value: unknown, arguments_: unknown[]): string {
   if (positional.length > 3) throw new DbtError("indent filter accepts width, first, and blank", { code: "INVALID_JINJA_ARGUMENT" });
   const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && !["width", "first", "indentfirst", "blank"].includes(key));
   if (unexpectedOption) throw new DbtError(`indent filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
-  const width = positional.length > 0 ? positional[0] : keywords.width ?? 4;
+  const width = positional.length > 0 ? positional[0] : (keywords.width ?? 4);
   let prefix: string;
   if (typeof width === "string") prefix = width;
   else {
     const count = Number(width);
-    if (!Number.isInteger(count) || count < 0) throw new DbtError("indent filter width must be a non-negative integer or string", { code: "INVALID_JINJA_ARGUMENT" });
+    if (!Number.isInteger(count) || count < 0)
+      throw new DbtError("indent filter width must be a non-negative integer or string", { code: "INVALID_JINJA_ARGUMENT" });
     prefix = " ".repeat(count);
   }
   const first = Boolean(positional[1] ?? keywords.first ?? keywords.indentfirst ?? false);
   const blank = Boolean(positional[2] ?? keywords.blank ?? false);
   const lines = jinjaSplitlines(`${value === undefined || value === null ? "" : String(value)}\n`);
-  const indented = lines.map((line, index) => index === 0 || line.length === 0 && !blank ? line : prefix + line).join("\n");
+  const indented = lines.map((line, index) => (index === 0 || (line.length === 0 && !blank) ? line : prefix + line)).join("\n");
   return first ? prefix + indented : indented;
 }
 
@@ -1926,19 +2009,24 @@ function jinjaFormat(value: unknown, arguments_: unknown[]): string {
   const namedValues = Object.keys(keywords).some((key) => key !== "__keywords")
     ? keywords
     : positional.length === 1 && typeof positional[0] === "object" && positional[0] !== null && !Array.isArray(positional[0])
-      ? positional[0] as Record<string, unknown>
+      ? (positional[0] as Record<string, unknown>)
       : {};
   let argumentIndex = 0;
-  return value.replace(/%(%|(?:\(([^)]+)\))?([#0 +\-]*)(\d+)?(?:\.(\d+))?([diouxXeEfFgGcrsa]))/g,
+  return value.replace(
+    /%(%|(?:\(([^)]+)\))?([#0 +\-]*)(\d+)?(?:\.(\d+))?([diouxXeEfFgGcrsa]))/g,
     (_match, kind: string, key: string | undefined, flags: string, widthValue: string | undefined, precisionValue: string | undefined, conversion: string) => {
       if (kind === "%") return "%";
       const formatValue = key === undefined ? positional[argumentIndex++] : namedValues[key];
-      if (formatValue === undefined) throw new DbtError(`format filter has no value for ${key === undefined ? "a positional placeholder" : JSON.stringify(key)}`, { code: "INVALID_JINJA_ARGUMENT" });
+      if (formatValue === undefined)
+        throw new DbtError(`format filter has no value for ${key === undefined ? "a positional placeholder" : JSON.stringify(key)}`, {
+          code: "INVALID_JINJA_ARGUMENT",
+        });
       const precision = precisionValue === undefined ? undefined : Number(precisionValue);
       let formatted: string;
       if (conversion === "s" || conversion === "a") formatted = String(formatValue);
       else if (conversion === "r") formatted = typeof formatValue === "string" ? JSON.stringify(formatValue) : String(formatValue);
-      else if (conversion === "c") formatted = typeof formatValue === "number" ? String.fromCodePoint(Math.trunc(formatValue)) : String(formatValue).slice(0, 1);
+      else if (conversion === "c")
+        formatted = typeof formatValue === "number" ? String.fromCodePoint(Math.trunc(formatValue)) : String(formatValue).slice(0, 1);
       else if ("diuoxX".includes(conversion)) {
         const integer = Math.trunc(Number(formatValue));
         formatted = conversion === "o" ? integer.toString(8) : conversion.toLowerCase() === "x" ? integer.toString(16) : String(integer);
@@ -1956,14 +2044,17 @@ function jinjaFormat(value: unknown, arguments_: unknown[]): string {
       if (formatted.length >= width) return formatted;
       const padding = (flags.includes("0") ? "0" : " ").repeat(width - formatted.length);
       return flags.includes("-") ? formatted + padding : padding + formatted;
-    }
+    },
   );
 }
 
 function jinjaWordwrap(value: unknown, arguments_: unknown[]): string {
   const { positional, keywords } = filterCallArguments(arguments_);
-  if (positional.length > 4) throw new DbtError("wordwrap filter accepts width, break_long_words, wrapstring, and break_on_hyphens", { code: "INVALID_JINJA_ARGUMENT" });
-  const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && !["width", "break_long_words", "wrapstring", "break_on_hyphens"].includes(key));
+  if (positional.length > 4)
+    throw new DbtError("wordwrap filter accepts width, break_long_words, wrapstring, and break_on_hyphens", { code: "INVALID_JINJA_ARGUMENT" });
+  const unexpectedOption = Object.keys(keywords).find(
+    (key) => key !== "__keywords" && !["width", "break_long_words", "wrapstring", "break_on_hyphens"].includes(key),
+  );
   if (unexpectedOption) throw new DbtError(`wordwrap filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
   const width = Number(positional[0] ?? keywords.width ?? 79);
   if (!Number.isInteger(width) || width < 1) throw new DbtError("wordwrap filter width must be a positive integer", { code: "INVALID_JINJA_ARGUMENT" });
@@ -1973,7 +2064,7 @@ function jinjaWordwrap(value: unknown, arguments_: unknown[]): string {
   const splitWord = (word: string): string[] => {
     if (!breakLongWords || word.length <= width) return [word];
     const chunks: string[] = [];
-    for (let start = 0; start < word.length;) {
+    for (let start = 0; start < word.length; ) {
       let end = Math.min(start + width, word.length);
       if (breakOnHyphens && end < word.length) {
         const hyphen = word.lastIndexOf("-", end - 1);
@@ -2020,19 +2111,19 @@ function jinjaXmlattr(value: unknown, arguments_: unknown[]): string {
   const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && key !== "autospace");
   if (unexpectedOption) throw new DbtError(`xmlattr filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
   const autospace = Boolean(positional[0] ?? keywords.autospace ?? true);
-  const entries = value instanceof Map
-    ? [...value.entries()]
-    : typeof value === "object" && value !== null && !Array.isArray(value)
-      ? Object.entries(value)
-      : [];
-  const attributes = entries.flatMap(([keyValue, attributeValue]) => {
-    if (attributeValue === undefined || attributeValue === null) return [];
-    const key = String(keyValue);
-    if (/[\x09-\x0D\x20/>=]/.test(key)) throw new DbtError(`xmlattr filter key ${JSON.stringify(key)} contains a forbidden character`, { code: "INVALID_JINJA_ARGUMENT" });
-    const escapeAttribute = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;").replaceAll('"', "&#34;").replaceAll("'", "&#39;");
-    return [`${escapeAttribute(key)}="${escapeAttribute(String(attributeValue))}"`];
-  }).join(" ");
+  const entries =
+    value instanceof Map ? [...value.entries()] : typeof value === "object" && value !== null && !Array.isArray(value) ? Object.entries(value) : [];
+  const attributes = entries
+    .flatMap(([keyValue, attributeValue]) => {
+      if (attributeValue === undefined || attributeValue === null) return [];
+      const key = String(keyValue);
+      if (/[\x09-\x0D\x20/>=]/.test(key))
+        throw new DbtError(`xmlattr filter key ${JSON.stringify(key)} contains a forbidden character`, { code: "INVALID_JINJA_ARGUMENT" });
+      const escapeAttribute = (text: string): string =>
+        text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#34;").replaceAll("'", "&#39;");
+      return [`${escapeAttribute(key)}="${escapeAttribute(String(attributeValue))}"`];
+    })
+    .join(" ");
   return attributes && autospace ? ` ${attributes}` : attributes;
 }
 
@@ -2040,7 +2131,7 @@ function filterOptions(
   name: string,
   arguments_: unknown[],
   positionalNames: string[],
-  keywordNames: string[] = positionalNames
+  keywordNames: string[] = positionalNames,
 ): { positional: unknown[]; keywords: Record<string, unknown> } {
   const parsed = filterCallArguments(arguments_);
   if (parsed.positional.length > positionalNames.length) {
@@ -2057,13 +2148,7 @@ function filterOptions(
   return parsed;
 }
 
-function optionValue(
-  positional: unknown[],
-  keywords: Record<string, unknown>,
-  index: number,
-  name: string,
-  fallback: unknown
-): unknown {
+function optionValue(positional: unknown[], keywords: Record<string, unknown>, index: number, name: string, fallback: unknown): unknown {
   if (index < positional.length) return positional[index];
   return Object.hasOwn(keywords, name) ? keywords[name] : fallback;
 }
@@ -2196,24 +2281,20 @@ function jinjaJoin(value: unknown, arguments_: unknown[]): string {
   if (positional.length > 0 && (Object.hasOwn(keywords, "d") || Object.hasOwn(keywords, "delimiter"))) {
     throw new DbtError("join filter received delimiter more than once", { code: "INVALID_JINJA_ARGUMENT" });
   }
-  const delimiterValue = positional.length > 0
-    ? positional[0]
-    : Object.hasOwn(keywords, "d")
-      ? keywords.d
-      : Object.hasOwn(keywords, "delimiter")
-        ? keywords.delimiter
-        : "";
+  const delimiterValue =
+    positional.length > 0 ? positional[0] : Object.hasOwn(keywords, "d") ? keywords.d : Object.hasOwn(keywords, "delimiter") ? keywords.delimiter : "";
   const delimiter = jinjaTextValue(delimiterValue);
   const attribute = positional.length > 1 ? positional[1] : keywords.attribute;
-  if (attribute !== undefined && attribute !== null && typeof attribute !== "string"
-    && !(typeof attribute === "number" && Number.isInteger(attribute))) {
+  if (attribute !== undefined && attribute !== null && typeof attribute !== "string" && !(typeof attribute === "number" && Number.isInteger(attribute))) {
     throw new DbtError("join filter attribute must be a string or integer", { code: "INVALID_JINJA_ARGUMENT" });
   }
   const values = iterableValues(value, "join");
-  return values.map((entry) => {
-    const item = attribute === undefined || attribute === null ? entry : jinjaAttributeValue(entry, attribute as string | number);
-    return jinjaTextValue(item);
-  }).join(delimiter);
+  return values
+    .map((entry) => {
+      const item = attribute === undefined || attribute === null ? entry : jinjaAttributeValue(entry, attribute as string | number);
+      return jinjaTextValue(item);
+    })
+    .join(delimiter);
 }
 
 function jinjaTrim(value: unknown, arguments_: unknown[]): string {
@@ -2233,28 +2314,20 @@ function jinjaTrim(value: unknown, arguments_: unknown[]): string {
 
 function jinjaUrlencode(value: unknown): string {
   const encode = (input: unknown, queryString = false): string => {
-    const text = input === undefined ? "" : input === null ? "None"
-      : typeof input === "boolean" ? input ? "True" : "False"
-        : String(input);
+    const text = input === undefined ? "" : input === null ? "None" : typeof input === "boolean" ? (input ? "True" : "False") : String(input);
     const encoded = [...new TextEncoder().encode(text)]
       .map((byte) => {
-        const unreserved = byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122
-          || byte >= 48 && byte <= 57 || byte === 45 || byte === 46 || byte === 95 || byte === 126;
-        if (unreserved || !queryString && byte === 47) return String.fromCharCode(byte);
+        const unreserved =
+          (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte === 45 || byte === 46 || byte === 95 || byte === 126;
+        if (unreserved || (!queryString && byte === 47)) return String.fromCharCode(byte);
         return `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
       })
       .join("");
     return queryString ? encoded.replaceAll("%20", "+") : encoded;
   };
-  const entries = value instanceof Map
-    ? [...value.entries()]
-    : plainMapping(value)
-      ? Object.entries(value)
-      : undefined;
+  const entries = value instanceof Map ? [...value.entries()] : plainMapping(value) ? Object.entries(value) : undefined;
   if (entries) {
-    return entries
-      .map(([key, entry]) => `${encode(key, true)}=${encode(entry, true)}`)
-      .join("&");
+    return entries.map(([key, entry]) => `${encode(key, true)}=${encode(entry, true)}`).join("&");
   }
   return encode(value);
 }
@@ -2277,8 +2350,12 @@ function jinjaSafe(value: unknown): nunjucks.runtime.SafeString {
 
 function jinjaEscape(value: unknown, force = false): nunjucks.runtime.SafeString {
   if (!force && value instanceof nunjucks.runtime.SafeString) return value;
-  const escaped = jinjaTextValue(value).replaceAll("&", "&amp;").replaceAll(">", "&gt;").replaceAll("<", "&lt;")
-    .replaceAll("'", "&#39;").replaceAll('"', "&#34;");
+  const escaped = jinjaTextValue(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("<", "&lt;")
+    .replaceAll("'", "&#39;")
+    .replaceAll('"', "&#34;");
   return new nunjucks.runtime.SafeString(escaped);
 }
 
@@ -2291,11 +2368,14 @@ function jinjaCapitalize(value: unknown): string | nunjucks.runtime.SafeString {
 
 function jinjaTitle(value: unknown): string | nunjucks.runtime.SafeString {
   const parts = jinjaTextValue(value).split(/([-\p{White_Space}\u001c-\u001f({\[<]+)/gu);
-  const result = parts.filter((part) => part.length > 0).map((part) => {
-    const characters = Array.from(part);
-    const first = characters[0];
-    return first === undefined ? "" : first.toUpperCase() + characters.slice(1).join("").toLowerCase();
-  }).join("");
+  const result = parts
+    .filter((part) => part.length > 0)
+    .map((part) => {
+      const characters = Array.from(part);
+      const first = characters[0];
+      return first === undefined ? "" : first.toUpperCase() + characters.slice(1).join("").toLowerCase();
+    })
+    .join("");
   return jinjaCaseResult(value, result);
 }
 
@@ -2325,7 +2405,10 @@ function jinjaStripTags(value: unknown): string {
     start = text.indexOf("<");
   }
 
-  const normalized = text.split(/[\p{White_Space}\u001c-\u001f]+/u).filter(Boolean).join(" ");
+  const normalized = text
+    .split(/[\p{White_Space}\u001c-\u001f]+/u)
+    .filter(Boolean)
+    .join(" ");
   return decodeHTML(normalized);
 }
 
@@ -2345,7 +2428,13 @@ function jinjaPluralize(value: unknown, arguments_: unknown[]): unknown {
       throw new DbtError("pluralize requires an integer, sequence, or mapping", { code: "INVALID_JINJA_ARGUMENT" });
     }
     isSingular = normalized === 1 || normalized === 1n;
-  } else if (typeof normalized === "string" || Array.isArray(normalized) || normalized instanceof Map || normalized instanceof Set || plainMapping(normalized)) {
+  } else if (
+    typeof normalized === "string" ||
+    Array.isArray(normalized) ||
+    normalized instanceof Map ||
+    normalized instanceof Set ||
+    plainMapping(normalized)
+  ) {
     isSingular = jinjaLength(normalized) === 1;
   } else {
     throw new DbtError("pluralize requires an integer, sequence, or mapping", { code: "INVALID_JINJA_ARGUMENT" });
@@ -2360,7 +2449,10 @@ function serializeWithDefault<T>(fallback: unknown, serialize: () => T, method: 
     return serialize();
   } catch (error) {
     if (fallback !== undefined) return fallback;
-    throw new DbtError(`${method} could not process its input: ${error instanceof Error ? error.message : String(error)}`, { code: "JINJA_SERIALIZATION_ERROR", cause: error });
+    throw new DbtError(`${method} could not process its input: ${error instanceof Error ? error.message : String(error)}`, {
+      code: "JINJA_SERIALIZATION_ERROR",
+      cause: error,
+    });
   }
 }
 
@@ -2369,29 +2461,42 @@ function quoteIdentifier(value: string): string {
 }
 
 function relationSql(parts: RelationParts, adapter?: DbtAdapter): string {
-  return adapter?.renderRelation(parts) ?? [parts.database, parts.schema, parts.identifier]
-    .filter((part): part is string => typeof part === "string" && part.length > 0)
-    .map(quoteIdentifier)
-    .join(".");
+  return (
+    adapter?.renderRelation(parts) ??
+    [parts.database, parts.schema, parts.identifier]
+      .filter((part): part is string => typeof part === "string" && part.length > 0)
+      .map(quoteIdentifier)
+      .join(".")
+  );
 }
 
-function sourceCatalogName(source: DbtSourceNode): string | undefined {
+function sourceCatalogReferenceName(source: DbtSourceNode): string | undefined {
   const config = source.config;
   const warehouseConfigValue = config.__warehouse_specific_config__ ?? config.warehouseSpecificConfig;
-  const warehouseConfig = typeof warehouseConfigValue === "object" && warehouseConfigValue !== null && !Array.isArray(warehouseConfigValue)
-    ? warehouseConfigValue as Record<string, unknown>
-    : {};
+  const warehouseConfig =
+    typeof warehouseConfigValue === "object" && warehouseConfigValue !== null && !Array.isArray(warehouseConfigValue)
+      ? (warehouseConfigValue as Record<string, unknown>)
+      : {};
   const value = config.catalog_name ?? config.catalogName ?? warehouseConfig.catalog_name;
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function sourceCatalogName(source: DbtSourceNode, catalogs?: readonly DbtCatalogDefinition[], adapterType?: string): string | undefined {
+  const catalogName = sourceCatalogReferenceName(source);
+  if (catalogName === undefined) return undefined;
+  if (adapterType !== "duckdb") return catalogName;
+  const catalog = catalogs?.find((entry) => entry.name.toLowerCase() === catalogName.toLowerCase());
+  const adapterConfig = catalog?.config.duckdb ?? catalog?.config.default;
+  const attachAs = adapterConfig?.attach_as;
+  return typeof attachAs === "string" && attachAs.trim().length > 0 ? attachAs.trim() : catalogName;
 }
 
 function sourceExternalConfigValue(source: DbtSourceNode, definition: SourceDefinition, key: "external_location" | "formatter"): string | undefined {
   const configValue = source.config[key] ?? (key === "external_location" ? source.config.externalLocation : undefined);
   if (typeof configValue === "string") return configValue;
   const configMetaValue = source.config.meta;
-  const configMeta = typeof configMetaValue === "object" && configMetaValue !== null && !Array.isArray(configMetaValue)
-    ? configMetaValue as Record<string, unknown>
-    : {};
+  const configMeta =
+    typeof configMetaValue === "object" && configMetaValue !== null && !Array.isArray(configMetaValue) ? (configMetaValue as Record<string, unknown>) : {};
   for (const metadata of [definition.meta, configMeta, source.sourceMeta, definition.sourceMeta]) {
     const value = metadata?.[key];
     if (typeof value === "string") return value;
@@ -2404,11 +2509,7 @@ function looksLikeDuckDbFunction(value: string): boolean {
   return openIndex >= 0 && value.endsWith(")") && /^[A-Za-z0-9_]*$/.test(value.slice(0, openIndex));
 }
 
-function duckdbExternalSourceLocation(
-  source: DbtSourceNode,
-  definition: SourceDefinition,
-  catalogs: readonly DbtCatalogDefinition[]
-): string | undefined {
+function duckdbExternalSourceLocation(source: DbtSourceNode, definition: SourceDefinition, catalogs: readonly DbtCatalogDefinition[]): string | undefined {
   const locationTemplate = sourceExternalConfigValue(source, definition, "external_location");
   if (locationTemplate === undefined) return undefined;
   const formatter = sourceExternalConfigValue(source, definition, "formatter") ?? "newstyle";
@@ -2417,9 +2518,9 @@ function duckdbExternalSourceLocation(
     identifier: source.identifier,
     schema: source.schema,
     database: source.database ?? "",
-    source_name: source.sourceName
+    source_name: source.sourceName,
   };
-  const contextEntries = Object.entries(context).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+  const contextEntries = Object.entries(context).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   let formatted = locationTemplate;
   if (formatter === "newstyle") {
     for (const [key, value] of contextEntries) formatted = formatted.replaceAll(`{${key}}`, () => value);
@@ -2432,7 +2533,7 @@ function duckdbExternalSourceLocation(
   } else {
     throw new DbtError(`Formatter ${formatter} not recognized. Must be one of 'newstyle', 'oldstyle', or 'template'.`, {
       code: "INVALID_SOURCE_CONFIG",
-      filePath: source.originalFilePath
+      filePath: source.originalFilePath,
     });
   }
 
@@ -2468,10 +2569,41 @@ interface EmptyRelationToken {
 const SUPPORTED_EMPTY_REWRITE_ADAPTERS = new Set(["bigquery", "databricks", "duckdb", "redshift", "snowflake", "spark"]);
 
 const SQL_RELATION_TERMINATORS = new Set([
-  "AT", "BEFORE", "CHANGES", "CROSS", "EXCEPT", "FETCH", "FOR", "FULL", "GROUP", "HAVING",
-  "INNER", "INTERSECT", "JOIN", "LEFT", "LIMIT", "MATCH_RECOGNIZE", "NATURAL", "OFFSET", "ON",
-  "ORDER", "OUTER", "PIVOT", "QUALIFY", "RIGHT", "SAMPLE", "TABLESAMPLE", "UNION", "UNPIVOT",
-  "ORDINALITY", "OPTIONS", "RETURNING", "USING", "WHERE", "WINDOW", "WITH"
+  "AT",
+  "BEFORE",
+  "CHANGES",
+  "CROSS",
+  "EXCEPT",
+  "FETCH",
+  "FOR",
+  "FULL",
+  "GROUP",
+  "HAVING",
+  "INNER",
+  "INTERSECT",
+  "JOIN",
+  "LEFT",
+  "LIMIT",
+  "MATCH_RECOGNIZE",
+  "NATURAL",
+  "OFFSET",
+  "ON",
+  "ORDER",
+  "OUTER",
+  "PIVOT",
+  "QUALIFY",
+  "RIGHT",
+  "SAMPLE",
+  "TABLESAMPLE",
+  "UNION",
+  "UNPIVOT",
+  "ORDINALITY",
+  "OPTIONS",
+  "RETURNING",
+  "USING",
+  "WHERE",
+  "WINDOW",
+  "WITH",
 ]);
 
 function skipSqlTrivia(sql: string, position: number): number {
@@ -2498,7 +2630,7 @@ function skipSqlTrivia(sql: string, position: number): number {
 
 function sqlIdentifierAt(sql: string, position: number): { value: string; end: number; quoted: boolean } | undefined {
   const opening = sql[position];
-  if (opening === "\"" || opening === "`" || opening === "[") {
+  if (opening === '"' || opening === "`" || opening === "[") {
     const closing = opening === "[" ? "]" : opening;
     let index = position + 1;
     let value = "";
@@ -2532,11 +2664,7 @@ function hasExplicitSqlAlias(sql: string, position: number): boolean {
   return first.quoted || !SQL_RELATION_TERMINATORS.has(first.value.toUpperCase());
 }
 
-function finalizeEmptyRelationAliasMarkers(
-  sql: string,
-  markers: ReadonlyMap<string, EmptyRelationAliasMarker>,
-  filePath: string
-): string {
+function finalizeEmptyRelationAliasMarkers(sql: string, markers: ReadonlyMap<string, EmptyRelationAliasMarker>, filePath: string): string {
   let result = sql;
   for (const [marker, details] of markers) {
     let searchFrom = 0;
@@ -2552,15 +2680,19 @@ function finalizeEmptyRelationAliasMarkers(
       const nextToken = sqlIdentifierAt(result, nextTokenPosition);
       const nextKeyword = nextToken && !nextToken.quoted ? nextToken.value.toUpperCase() : undefined;
       if (details.adapterType === "snowflake" && (nextKeyword === "AT" || nextKeyword === "BEFORE" || nextKeyword === "CHANGES")) {
-        throw new DbtError("The empty SQL rewrite cannot replace a Snowflake relation followed by AT, BEFORE, or CHANGES", { code: "EMPTY_SQL_REWRITE_UNSUPPORTED", filePath });
+        throw new DbtError("The empty SQL rewrite cannot replace a Snowflake relation followed by AT, BEFORE, or CHANGES", {
+          code: "EMPTY_SQL_REWRITE_UNSUPPORTED",
+          filePath,
+        });
       }
       const explicitAlias = hasExplicitSqlAlias(result, index + marker.length);
       if (details.adapterType === "bigquery" && details.identifier.includes("*") && !explicitAlias) {
-        throw new DbtError("The empty SQL rewrite requires an explicit alias for BigQuery wildcard tables", { code: "EMPTY_SQL_REWRITE_UNSUPPORTED", filePath });
+        throw new DbtError("The empty SQL rewrite requires an explicit alias for BigQuery wildcard tables", {
+          code: "EMPTY_SQL_REWRITE_UNSUPPORTED",
+          filePath,
+        });
       }
-      const replacement = explicitAlias
-        ? ""
-        : generatedAlias ? `${generatedAlias[0]}${details.alias}` : details.alias;
+      const replacement = explicitAlias ? "" : generatedAlias ? `${generatedAlias[0]}${details.alias}` : details.alias;
       result = result.slice(0, aliasStart) + replacement + result.slice(index + marker.length);
       searchFrom = aliasStart + replacement.length;
     }
@@ -2601,15 +2733,18 @@ function jinjaMapping<T>(values: Record<string, T>): Record<string, T> & {
   Object.defineProperties(mapping, {
     keys: { enumerable: false, value: () => Object.keys(values) },
     values: { enumerable: false, value: () => Object.values(values) },
-    items: { enumerable: false, value: () => Object.entries(values) }
+    items: { enumerable: false, value: () => Object.entries(values) },
   });
   return mapping;
 }
 
 function mergeModelConfig(base: ModelConfig, extra: Record<string, unknown>): ModelConfig {
   const normalized = { ...extra };
-  const hookValues = (value: unknown): unknown[] => value === undefined || value === null ? [] : Array.isArray(value) ? value : [value];
-  for (const [canonical, aliases] of [["preHook", ["preHook", "pre_hook", "pre-hook"]], ["postHook", ["postHook", "post_hook", "post-hook"]]] as const) {
+  const hookValues = (value: unknown): unknown[] => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value]);
+  for (const [canonical, aliases] of [
+    ["preHook", ["preHook", "pre_hook", "pre-hook"]],
+    ["postHook", ["postHook", "post_hook", "post-hook"]],
+  ] as const) {
     const additions = aliases.flatMap((key) => hookValues(normalized[key]));
     for (const key of aliases) delete normalized[key];
     if (additions.length > 0) normalized[canonical] = [...hookValues(base[canonical]), ...additions];
@@ -2659,10 +2794,15 @@ function mergeModelConfig(base: ModelConfig, extra: Record<string, unknown>): Mo
   if (hasPointerOverride) {
     delete normalized.latest_version_pointer;
     const basePointer = base.latestVersionPointer;
-    normalized.latestVersionPointer = typeof pointerOverride === "object" && pointerOverride !== null && !Array.isArray(pointerOverride)
-      && typeof basePointer === "object" && basePointer !== null && !Array.isArray(basePointer)
-      ? { ...basePointer, ...pointerOverride as Record<string, unknown> }
-      : pointerOverride;
+    normalized.latestVersionPointer =
+      typeof pointerOverride === "object" &&
+      pointerOverride !== null &&
+      !Array.isArray(pointerOverride) &&
+      typeof basePointer === "object" &&
+      basePointer !== null &&
+      !Array.isArray(basePointer)
+        ? { ...basePointer, ...(pointerOverride as Record<string, unknown>) }
+        : pointerOverride;
   }
   if (typeof normalized.eventTime === "string") normalized.eventTime = normalized.eventTime.trim();
   return { ...base, ...normalized, ...(grants === undefined ? {} : { grants }) };
@@ -2685,43 +2825,672 @@ interface QueryResultColumn {
   values_without_nulls(): unknown[];
 }
 
-function queryResultTable(result: QueryResult): Record<string, unknown> {
+type QueryResultTableData = QueryResult & { rowNames?: Array<string | null> };
+
+const queryResultTableData = new WeakMap<object, QueryResultTableData>();
+
+function queryResultMethodArguments(args: unknown[]): { positional: unknown[]; keywords: Record<string, unknown> } {
+  const parsed = filterCallArguments(args);
+  const keywords = { ...parsed.keywords };
+  delete keywords.__keywords;
+  return { positional: parsed.positional, keywords };
+}
+
+function queryResultMethodArgument(
+  args: { positional: unknown[]; keywords: Record<string, unknown> },
+  index: number,
+  name: string,
+  fallback?: unknown,
+): unknown {
+  if (Object.hasOwn(args.keywords, name)) return args.keywords[name];
+  return args.positional[index] ?? fallback;
+}
+
+function queryResultColumnNames(value: unknown, method: string): string[] {
+  const names =
+    typeof value === "string"
+      ? [value]
+      : Array.isArray(value)
+        ? value
+        : value instanceof Set
+          ? [...value]
+          : value instanceof Map
+            ? [...value.keys()]
+            : undefined;
+  if (!names || names.some((name) => typeof name !== "string")) {
+    throw new DbtError(`${method} requires a column name or a list of column names`, { code: "INVALID_QUERY_RESULT_COLUMNS" });
+  }
+  return names as string[];
+}
+
+function queryResultColumnIndex(value: unknown, columns: string[], method: string): number {
+  let index: number;
+  if (typeof value === "string") index = columns.indexOf(value);
+  else if (typeof value === "number" && Number.isSafeInteger(value)) {
+    index = value < 0 ? columns.length + value : value;
+    if (index >= 0 && index < columns.length) return index;
+  } else {
+    throw new DbtError(`${method} column references must be names or integer indexes`, { code: "INVALID_QUERY_RESULT_COLUMNS" });
+  }
+  if (index < 0 || index >= columns.length) {
+    throw new DbtError(`${method} references unknown column ${JSON.stringify(value)}`, { code: "INVALID_QUERY_RESULT_COLUMNS" });
+  }
+  return index;
+}
+
+function queryResultColumnIndexes(value: unknown, columns: string[], method: string): number[] {
+  const values = Array.isArray(value) ? value : value instanceof Set ? [...value] : value instanceof Map ? [...value.keys()] : [value];
+  return values.map((entry) => queryResultColumnIndex(entry, columns, method));
+}
+
+function queryResultString(value: unknown): string {
+  if (value === null || value === undefined) return "None";
+  if (value === true) return "True";
+  if (value === false) return "False";
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
+interface QueryResultSlugOptions {
+  separator: string;
+  lowercase: boolean;
+  allowUnicode: boolean;
+  entities: boolean;
+  decimal: boolean;
+  hexadecimal: boolean;
+  maxLength: number;
+  wordBoundary: boolean;
+  saveOrder: boolean;
+  stopwords: string[];
+  replacements: Array<[string, string]>;
+  regexPattern?: string | RegExp;
+}
+
+function queryResultSlugOptions(keywords: Record<string, unknown>): QueryResultSlugOptions {
+  const options: QueryResultSlugOptions = {
+    separator: "_",
+    lowercase: true,
+    allowUnicode: false,
+    entities: true,
+    decimal: true,
+    hexadecimal: true,
+    maxLength: 0,
+    wordBoundary: false,
+    saveOrder: false,
+    stopwords: [],
+    replacements: [],
+  };
+  const invalid = (name: string, expected: string): never => {
+    throw new DbtError(`Table.rename ${name} must be ${expected}`, { code: "INVALID_QUERY_RESULT_RENAME" });
+  };
+  const requireString = (name: string, value: unknown): string => (typeof value === "string" ? value : invalid(name, "a string"));
+  const requireBoolean = (name: string, value: unknown): boolean => (typeof value === "boolean" ? value : invalid(name, "a boolean"));
+  for (const [name, value] of Object.entries(keywords)) {
+    switch (name) {
+      case "separator":
+        options.separator = requireString(name, value);
+        break;
+      case "lowercase":
+        options.lowercase = requireBoolean(name, value);
+        break;
+      case "allow_unicode":
+        options.allowUnicode = requireBoolean(name, value);
+        break;
+      case "entities":
+        options.entities = requireBoolean(name, value);
+        break;
+      case "decimal":
+        options.decimal = requireBoolean(name, value);
+        break;
+      case "hexadecimal":
+        options.hexadecimal = requireBoolean(name, value);
+        break;
+      case "max_length":
+        options.maxLength = typeof value === "number" && Number.isSafeInteger(value) ? value : invalid(name, "an integer");
+        break;
+      case "word_boundary":
+        options.wordBoundary = requireBoolean(name, value);
+        break;
+      case "save_order":
+        options.saveOrder = requireBoolean(name, value);
+        break;
+      case "stopwords": {
+        const stopwords = typeof value === "string" ? [...value] : value;
+        if (!Array.isArray(stopwords) || stopwords.some((word) => typeof word !== "string")) invalid(name, "a string or a list of strings");
+        options.stopwords = stopwords as string[];
+        break;
+      }
+      case "replacements":
+        if (!Array.isArray(value) || value.some((entry) => !Array.isArray(entry) || entry.length !== 2 || entry.some((part) => typeof part !== "string"))) {
+          invalid(name, "a list of two-string lists");
+        }
+        options.replacements = value as Array<[string, string]>;
+        break;
+      case "regex_pattern":
+        options.regexPattern = typeof value === "string" || value instanceof RegExp ? value : invalid(name, "a regular expression string");
+        break;
+      default:
+        throw new DbtError(`Table.rename does not accept slug option ${JSON.stringify(name)}`, { code: "INVALID_QUERY_RESULT_RENAME" });
+    }
+  }
+  return options;
+}
+
+function queryResultDecodeSlugEntities(value: string, options: QueryResultSlugOptions): string {
+  if (options.entities && options.decimal && options.hexadecimal) return decodeHTML(value);
+  const preserved: string[] = [];
+  const tokenPrefix = `\uE000dbt-slug-${randomUUID()}-`;
+  const preserve = (pattern: RegExp): void => {
+    value = value.replace(pattern, (match) => {
+      const token = `${tokenPrefix}${preserved.length}\uE001`;
+      preserved.push(match);
+      return token;
+    });
+  };
+  if (!options.entities) preserve(/&[A-Za-z][A-Za-z\d]+;/g);
+  if (!options.decimal) preserve(/&#\d+;/g);
+  if (!options.hexadecimal) preserve(/&#[xX][\da-fA-F]+;/g);
+  const decoded = decodeHTML(value);
+  const escapedPrefix = escapeRegExp(tokenPrefix);
+  return decoded.replace(new RegExp(`${escapedPrefix}(\\d+)\\uE001`, "g"), (_match, index: string) => preserved[Number(index)] ?? "");
+}
+
+function queryResultSlugLength(value: string): number {
+  return Array.from(value).length;
+}
+
+function queryResultTruncateSlug(value: string, options: QueryResultSlugOptions): string {
+  if (options.maxLength <= 0) return value.replaceAll("-", options.separator);
+  const tokens = value.split("-");
+  const outputLength = queryResultSlugLength(value) + (tokens.length - 1) * (queryResultSlugLength(options.separator) - 1);
+  if (outputLength <= options.maxLength) return value.replaceAll("-", options.separator);
+
+  if (options.wordBoundary) {
+    const words: string[] = [];
+    let length = 0;
+    for (const word of tokens) {
+      if (!word) continue;
+      const nextLength = length + (words.length > 0 ? queryResultSlugLength(options.separator) : 0) + queryResultSlugLength(word);
+      if (nextLength <= options.maxLength) {
+        words.push(word);
+        length = nextLength;
+      } else if (options.saveOrder) {
+        break;
+      }
+    }
+    if (words.length > 0) return words.join(options.separator);
+  }
+
+  const parts: string[] = [];
+  let length = 0;
+  let previousIndex = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const word = tokens[index]!;
+    if (!word) continue;
+    const delimiter = options.separator.repeat(index - previousIndex);
+    const remaining = options.maxLength - length - queryResultSlugLength(delimiter);
+    if (remaining <= 0) break;
+    const characters = Array.from(word);
+    const part = characters.slice(0, remaining).join("");
+    parts.push(delimiter + part);
+    length += queryResultSlugLength(delimiter) + Math.min(characters.length, remaining);
+    previousIndex = index;
+    if (characters.length > remaining) break;
+  }
+  return parts.join("");
+}
+
+function queryResultSlug(value: string, options: QueryResultSlugOptions): string {
+  let prepared = value;
+  for (const [oldValue, newValue] of options.replacements) prepared = prepared.split(oldValue).join(newValue);
+  prepared = queryResultDecodeSlugEntities(prepared, options);
+  if (options.allowUnicode) prepared = prepared.normalize("NFKC");
+  if (options.regexPattern !== undefined && options.regexPattern !== "") {
+    try {
+      const pattern =
+        typeof options.regexPattern === "string"
+          ? new RegExp(options.regexPattern, "gu")
+          : new RegExp(options.regexPattern.source, `${options.regexPattern.flags.replaceAll("g", "")}g`);
+      prepared = prepared.replace(pattern, "-");
+    } catch (error) {
+      throw new DbtError("Table.rename regex_pattern is invalid", { code: "INVALID_QUERY_RESULT_RENAME", cause: error });
+    }
+  }
+  let slug = slugifyText(prepared, {
+    separator: "-",
+    lowercase: options.lowercase,
+    decamelize: false,
+    transliterate: !options.allowUnicode,
+    customReplacements: [
+      ["&", " "],
+      ["🦄", " "],
+      ["♥", " "],
+    ],
+  });
+  for (const [oldValue, newValue] of options.replacements) slug = slug.split(oldValue).join(newValue);
+  if (options.stopwords.length > 0) {
+    const stopwords = new Set(options.stopwords.map((word) => (options.lowercase ? word.toLowerCase() : word)));
+    slug = slug
+      .split("-")
+      .filter((word) => !stopwords.has(word))
+      .join("-");
+  }
+  return queryResultTruncateSlug(slug, options);
+}
+
+function queryResultSlugNames(values: string[], options: QueryResultSlugOptions, ensureUnique: boolean): string[] {
+  const slugs = values.map((value) => queryResultSlug(value, options));
+  if (!ensureUnique) return slugs;
+  const unique: string[] = [];
+  for (const slug of slugs) {
+    let candidate = slug;
+    let duplicate = 0;
+    while (unique.includes(candidate)) {
+      duplicate += 1;
+      candidate = `${slug}${options.separator}${duplicate + 1}`;
+    }
+    unique.push(candidate);
+  }
+  return unique;
+}
+
+function queryResultWithRows(
+  result: QueryResultTableData,
+  rowIndexes: number[],
+  columnIndexes: number[] = result.columns.map((_name, index) => index),
+  columns = columnIndexes.map((index) => result.columns[index]!),
+): Record<string, unknown> {
+  const columnTypes = result.columnTypes === undefined ? undefined : columnIndexes.map((index) => result.columnTypes?.[index] ?? "unknown");
+  return queryResultTable({
+    columns,
+    ...(columnTypes === undefined ? {} : { columnTypes }),
+    rows: rowIndexes.map((rowIndex) => columnIndexes.map((columnIndex) => result.rows[rowIndex]?.[columnIndex])),
+    rowCount: rowIndexes.length,
+    ...(result.rowNames === undefined ? {} : { rowNames: rowIndexes.map((rowIndex) => result.rowNames?.[rowIndex] ?? null) }),
+  });
+}
+
+function queryResultDisplayValue(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
+function formatQueryResultTable(result: QueryResult, maxRows: number, maxColumns: number, maxColumnWidth: number): string {
+  const truncate = (value: string): string => (value.length > maxColumnWidth ? `${value.slice(0, Math.max(0, maxColumnWidth - 3))}...` : value);
+  const visibleColumns = Math.min(maxColumns, result.columns.length);
+  const columnsTruncated = maxColumns < result.columns.length;
+  const headers = result.columns.slice(0, visibleColumns).map(truncate);
+  if (columnsTruncated) headers.push("...");
+  const widths = headers.map((header) => header.length);
+  const rowCount = Math.min(maxRows, result.rows.length);
+  const rows = result.rows.slice(0, rowCount).map((row) => {
+    const values = Array.from({ length: visibleColumns }, (_value, index) => truncate(queryResultDisplayValue(row[index])));
+    if (columnsTruncated) values.push("...");
+    values.forEach((value, index) => {
+      widths[index] = Math.max(widths[index] ?? 0, value.length);
+    });
+    return values;
+  });
+  const writeRow = (values: string[], header: boolean): string =>
+    `|${values
+      .map((value, index) => {
+        const width = widths[index] ?? 0;
+        const numeric = value !== "" && value !== "..." && !Number.isNaN(Number(value));
+        const padded = value.padStart(width, " ").padEnd(width, " ");
+        return ` ${header || numeric ? padded : value.padEnd(width, " ")} `;
+      })
+      .join("|")}|`;
+  const divider = `|${widths.map((width) => ` ${"-".repeat(width)} `).join("|")}|`;
+  const lines = [writeRow(headers, true), divider, ...rows.map((row) => writeRow(row, false))];
+  if (maxRows < result.rows.length)
+    lines.push(
+      writeRow(
+        Array.from({ length: headers.length }, () => "..."),
+        false,
+      ),
+    );
+  return lines.join("\n");
+}
+
+function queryResultTable(result: QueryResultTableData): Record<string, unknown> {
   const columns: QueryResultColumn[] = result.columns.map((name, index) => ({
     name,
     index,
-    data_type: "unknown",
+    data_type: result.columnTypes?.[index] ?? "unknown",
     values: () => result.rows.map((row) => row[index]),
-    values_without_nulls: () => result.rows.map((row) => row[index]).filter((value) => value !== null && value !== undefined)
+    values_without_nulls: () => result.rows.map((row) => row[index]).filter((value) => value !== null && value !== undefined),
   }));
   const columnByName = new Map(columns.map((column) => [column.name, column]));
+  type QueryResultColumnSet = QueryResultColumn[] & { items(): Array<[string, QueryResultColumn]> };
+  Object.defineProperty(columns, "items", {
+    value: () => columns.map((column) => [column.name, column] as [string, QueryResultColumn]),
+    enumerable: false,
+  });
   const emptyColumn: QueryResultColumn = {
     name: "",
     index: 0,
     data_type: "unknown",
     values: () => [],
-    values_without_nulls: () => []
+    values_without_nulls: () => [],
   };
-  const columnSet = new Proxy(columns, {
+  const columnSet = new Proxy(columns as QueryResultColumnSet, {
     get(target, property, receiver) {
       if (typeof property === "string" && !Reflect.has(target, property)) return columnByName.get(property) ?? emptyColumn;
       return Reflect.get(target, property, receiver);
-    }
+    },
   });
+  const columnIndex = (value: unknown): number | undefined => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value)) return undefined;
+    const index = value < 0 ? columns.length + value : value;
+    return index >= 0 && index < columns.length ? index : undefined;
+  };
   const rows = result.rows.map((values) => {
     const row = [...values] as unknown[] & Record<string, unknown>;
     for (const column of columns) {
-      Object.defineProperty(row, column.name, { enumerable: false, value: values[column.index] });
+      Object.defineProperty(row, column.name, { configurable: true, enumerable: false, value: values[column.index] });
     }
     return row;
   });
-  return {
+  const table: Record<string, unknown> = {
     columns: columnSet,
     column_names: [...result.columns],
+    column_types: () => columns.map((column) => column.data_type),
+    row_names: result.rowNames,
     rows,
     length: rows.length,
+    num_columns: () => columns.length,
+    num_rows: () => rows.length,
+    select: (...args: unknown[]) => {
+      const parsed = queryResultMethodArguments(args);
+      if (parsed.positional.length > 1) throw new DbtError("Table.select accepts one column selection", { code: "INVALID_QUERY_RESULT_SELECT" });
+      const requestedColumns = queryResultMethodArgument(parsed, 0, "key");
+      const names = queryResultColumnNames(requestedColumns, "Table.select");
+      const indexes = names.flatMap((name) => {
+        const index = result.columns.indexOf(name);
+        return index < 0 ? [] : [index];
+      });
+      return queryResultWithRows(
+        result,
+        result.rows.map((_row, index) => index),
+        indexes,
+      );
+    },
+    limit: (...args: unknown[]) => {
+      const parsed = queryResultMethodArguments(args);
+      if (parsed.positional.length > 1) throw new DbtError("Table.limit accepts one row count", { code: "INVALID_QUERY_RESULT_LIMIT" });
+      const count = queryResultMethodArgument(parsed, 0, "n");
+      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+        throw new DbtError("Table.limit requires a non-negative integer", { code: "INVALID_QUERY_RESULT_LIMIT" });
+      }
+      return queryResultWithRows(
+        result,
+        result.rows.slice(0, count).map((_row, index) => index),
+      );
+    },
+    distinct: (...args: unknown[]) => {
+      const parsed = queryResultMethodArguments(args);
+      if (parsed.positional.length > 1) throw new DbtError("Table.distinct accepts only the optional key argument", { code: "INVALID_QUERY_RESULT_DISTINCT" });
+      const unexpectedOption = Object.keys(parsed.keywords).find((name) => name !== "key");
+      if (unexpectedOption) throw new DbtError(`Table.distinct does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_QUERY_RESULT_DISTINCT" });
+      const key = queryResultMethodArgument(parsed, 0, "key");
+      const indexes =
+        key === undefined || key === null
+          ? result.columns.map((_name, index) => index)
+          : queryResultColumnNames(key, "Table.distinct").map((name) => queryResultColumnIndex(name, result.columns, "Table.distinct"));
+      const uniqueRows: number[] = [];
+      for (let rowIndex = 0; rowIndex < result.rows.length; rowIndex += 1) {
+        const row = result.rows[rowIndex] ?? [];
+        const duplicate = uniqueRows.some((candidateIndex) => {
+          const candidate = result.rows[candidateIndex] ?? [];
+          return indexes.every((columnIndex) => jinjaEqual(candidate[columnIndex], row[columnIndex]));
+        });
+        if (!duplicate) uniqueRows.push(rowIndex);
+      }
+      return queryResultWithRows(result, uniqueRows);
+    },
+    rename: (...args: unknown[]) => {
+      const parsed = queryResultMethodArguments(args);
+      const argumentNames = ["column_names", "row_names", "slug_columns", "slug_rows"];
+      if (parsed.positional.length > argumentNames.length) {
+        throw new DbtError("Table.rename accepts at most four positional arguments", { code: "INVALID_QUERY_RESULT_RENAME" });
+      }
+      for (let index = 0; index < parsed.positional.length; index += 1) {
+        const name = argumentNames[index]!;
+        if (Object.hasOwn(parsed.keywords, name)) {
+          throw new DbtError(`Table.rename received ${JSON.stringify(name)} more than once`, { code: "INVALID_QUERY_RESULT_RENAME" });
+        }
+      }
+      const argument = (name: string, index: number): unknown => (Object.hasOwn(parsed.keywords, name) ? parsed.keywords[name] : parsed.positional[index]);
+      const columnNames = argument("column_names", 0);
+      const rowNames = argument("row_names", 1);
+      const slugColumns = argument("slug_columns", 2) ?? false;
+      const slugRows = argument("slug_rows", 3) ?? false;
+      if (typeof slugColumns !== "boolean" || typeof slugRows !== "boolean") {
+        throw new DbtError("Table.rename slug_columns and slug_rows must be booleans", { code: "INVALID_QUERY_RESULT_RENAME" });
+      }
+      const slugKeywords = Object.fromEntries(Object.entries(parsed.keywords).filter(([name]) => !argumentNames.includes(name)));
+      const slugOptions = slugColumns || slugRows ? queryResultSlugOptions(slugKeywords) : undefined;
+      let renamedColumns = [...result.columns];
+      if (columnNames !== undefined && columnNames !== null) {
+        if (columnNames instanceof Map || plainMapping(columnNames)) {
+          const entries = columnNames instanceof Map ? [...columnNames.entries()] : Object.entries(columnNames);
+          for (const [oldName, newName] of entries) {
+            const index = result.columns.indexOf(String(oldName));
+            if (index >= 0) renamedColumns[index] = queryResultString(newName);
+          }
+        } else {
+          const names = queryResultColumnNames(columnNames, "Table.rename");
+          renamedColumns = renamedColumns.map((name, index) => names[index] ?? name);
+        }
+      }
+      if (slugColumns && slugOptions) {
+        const namesUnchanged = renamedColumns.length === result.columns.length && renamedColumns.every((name, index) => name === result.columns[index]);
+        renamedColumns = queryResultSlugNames(renamedColumns, slugOptions, !namesUnchanged);
+      }
+      let renamedRows = result.rowNames === undefined ? undefined : [...result.rowNames];
+      if (rowNames !== undefined && rowNames !== null) {
+        if (rowNames instanceof Map || plainMapping(rowNames)) {
+          const entries = rowNames instanceof Map ? rowNames : new Map(Object.entries(rowNames));
+          renamedRows =
+            result.rowNames === undefined
+              ? undefined
+              : result.rows.map((_row, index) => {
+                  const oldName = result.rowNames?.[index] ?? null;
+                  const renamed = oldName === null ? undefined : entries.get(oldName);
+                  return typeof renamed === "string" ? renamed : oldName;
+                });
+        } else {
+          const names = queryResultColumnNames(rowNames, "Table.rename");
+          renamedRows = result.rows.map((_row, index) => names[index] ?? result.rowNames?.[index] ?? null);
+        }
+      }
+      if (slugRows && slugOptions && renamedRows !== undefined) {
+        if (renamedRows.some((name) => name === null)) {
+          throw new DbtError("Table.rename cannot slug unnamed rows", { code: "INVALID_QUERY_RESULT_RENAME" });
+        }
+        renamedRows = queryResultSlugNames(renamedRows as string[], slugOptions, true);
+      }
+      return queryResultTable({ ...result, columns: renamedColumns, ...(renamedRows === undefined ? {} : { rowNames: renamedRows }) });
+    },
+    group_by: (...args: unknown[]) => {
+      const parsed = queryResultMethodArguments(args);
+      const unexpectedOption = Object.keys(parsed.keywords).find((name) => !["key", "key_name", "key_type"].includes(name));
+      if (unexpectedOption) throw new DbtError(`Table.group_by does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_QUERY_RESULT_GROUP" });
+      if (parsed.positional.length > 1) throw new DbtError("Table.group_by accepts one column name", { code: "INVALID_QUERY_RESULT_GROUP" });
+      const key = queryResultMethodArgument(parsed, 0, "key");
+      if (typeof key !== "string") throw new DbtError("Table.group_by key must be a column name", { code: "INVALID_QUERY_RESULT_GROUP" });
+      const keyIndex = queryResultColumnIndex(key, result.columns, "Table.group_by");
+      const configuredKeyName = queryResultMethodArgument(parsed, 1, "key_name");
+      if (configuredKeyName !== undefined && configuredKeyName !== null && typeof configuredKeyName !== "string") {
+        throw new DbtError("Table.group_by key_name must be a string", { code: "INVALID_QUERY_RESULT_GROUP" });
+      }
+      const keyName = typeof configuredKeyName === "string" ? configuredKeyName : "group";
+      const configuredKeyType = queryResultMethodArgument(parsed, 2, "key_type");
+      const groups: Array<{ name: string; key: unknown; rows: number[] }> = [];
+      for (let rowIndex = 0; rowIndex < result.rows.length; rowIndex += 1) {
+        const value = result.rows[rowIndex]?.[keyIndex];
+        const name = queryResultString(value);
+        let group = groups.find((candidate) => candidate.name === name);
+        if (!group) {
+          group = { name, key: value, rows: [] };
+          groups.push(group);
+        }
+        group.rows.push(rowIndex);
+      }
+      const grouped: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+      const groupTables = groups.map((group) => queryResultWithRows(result, group.rows));
+      groups.forEach((group, index) => {
+        Object.defineProperty(grouped, group.name, { configurable: true, enumerable: true, value: groupTables[index] });
+      });
+      Object.defineProperties(grouped, {
+        key_name: { value: keyName },
+        key_type: { value: configuredKeyType ?? result.columnTypes?.[keyIndex] ?? "text" },
+        column_names: { value: [...result.columns] },
+        column_types: { value: result.columnTypes === undefined ? undefined : [...result.columnTypes] },
+        length: { value: groups.length },
+        is_empty: { value: () => groups.length === 0 },
+        keys: { value: () => groups.map((group) => group.key) },
+        values: { value: () => [...groupTables] },
+        items: { value: () => groups.map((group, index) => [group.key, groupTables[index]]) },
+      });
+      return grouped;
+    },
+    join: (...args: unknown[]) => {
+      const parsed = queryResultMethodArguments(args);
+      if (parsed.positional.length > 1) throw new DbtError("Table.join accepts a right table and join options", { code: "INVALID_QUERY_RESULT_JOIN" });
+      const rightTable = queryResultMethodArgument(parsed, 0, "right_table");
+      if (typeof rightTable !== "object" || rightTable === null) {
+        throw new DbtError("Table.join right_table must be a query result table", { code: "INVALID_QUERY_RESULT_JOIN" });
+      }
+      const rightResult = queryResultTableData.get(rightTable);
+      if (!rightResult) throw new DbtError("Table.join right_table must be a query result table", { code: "INVALID_QUERY_RESULT_JOIN" });
+      const leftKey = queryResultMethodArgument(parsed, 1, "left_key");
+      const rightKey = queryResultMethodArgument(parsed, 2, "right_key", leftKey);
+      const inner = queryResultMethodArgument(parsed, 3, "inner", false);
+      const fullOuter = queryResultMethodArgument(parsed, 4, "full_outer", false);
+      const requireMatch = queryResultMethodArgument(parsed, 5, "require_match", false);
+      const requestedRightColumns = queryResultMethodArgument(parsed, 6, "columns");
+      if (typeof inner !== "boolean" || typeof fullOuter !== "boolean" || typeof requireMatch !== "boolean") {
+        throw new DbtError("Table.join inner, full_outer, and require_match must be booleans", { code: "INVALID_QUERY_RESULT_JOIN" });
+      }
+      if (inner && fullOuter) throw new DbtError('A join can not be both "inner" and "full_outer".', { code: "INVALID_QUERY_RESULT_JOIN" });
+      const knownOptions = new Set(["right_table", "left_key", "right_key", "inner", "full_outer", "require_match", "columns"]);
+      const unexpectedOption = Object.keys(parsed.keywords).find((name) => !knownOptions.has(name));
+      if (unexpectedOption) throw new DbtError(`Table.join does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_QUERY_RESULT_JOIN" });
+      const leftIndexes = leftKey === undefined || leftKey === null ? undefined : queryResultColumnIndexes(leftKey, result.columns, "Table.join");
+      const rightIndexes = leftIndexes === undefined ? undefined : queryResultColumnIndexes(rightKey ?? leftKey, rightResult.columns, "Table.join");
+      if (leftIndexes && rightIndexes && leftIndexes.length !== rightIndexes.length) {
+        throw new DbtError("Table.join left_key and right_key must contain the same number of columns", { code: "INVALID_QUERY_RESULT_JOIN" });
+      }
+      let rightColumnIndexes = rightResult.columns.map((_name, index) => index);
+      if (!fullOuter && requestedRightColumns !== undefined && requestedRightColumns !== null) {
+        rightColumnIndexes = queryResultColumnNames(requestedRightColumns, "Table.join columns").map((name) =>
+          queryResultColumnIndex(name, rightResult.columns, "Table.join columns"),
+        );
+      } else if (!fullOuter && rightKey !== undefined && rightKey !== null) {
+        const keyNames = (Array.isArray(rightKey) ? rightKey : [rightKey]).filter((value): value is string => typeof value === "string");
+        rightColumnIndexes = rightColumnIndexes.filter((index) => !keyNames.includes(rightResult.columns[index]!));
+      }
+      const outputColumns = [...result.columns];
+      rightColumnIndexes.forEach((index) => {
+        const name = rightResult.columns[index]!;
+        let candidate = name;
+        while (outputColumns.includes(candidate)) candidate += "2";
+        outputColumns.push(candidate);
+      });
+      const outputRows: unknown[][] = [];
+      const matchedRightRows = new Set<number>();
+      const combine = (leftRow: unknown[] | undefined, rightRow: unknown[] | undefined): unknown[] => [
+        ...result.columns.map((_name, index) => leftRow?.[index] ?? null),
+        ...rightColumnIndexes.map((index) => rightRow?.[index] ?? null),
+      ];
+      if (leftIndexes === undefined || rightIndexes === undefined) {
+        if (requireMatch && result.rows.length !== rightResult.rows.length) {
+          throw new DbtError("Table.join could not match every row", { code: "QUERY_RESULT_JOIN_MATCH_REQUIRED" });
+        }
+        const count = inner
+          ? Math.min(result.rows.length, rightResult.rows.length)
+          : fullOuter
+            ? Math.max(result.rows.length, rightResult.rows.length)
+            : result.rows.length;
+        for (let index = 0; index < count; index += 1) {
+          outputRows.push(combine(result.rows[index], rightResult.rows[index]));
+          if (rightResult.rows[index]) matchedRightRows.add(index);
+        }
+      } else {
+        for (const leftRow of result.rows) {
+          const matches: number[] = [];
+          for (let rightRowIndex = 0; rightRowIndex < rightResult.rows.length; rightRowIndex += 1) {
+            const rightRow = rightResult.rows[rightRowIndex] ?? [];
+            if (leftIndexes.every((leftIndex, keyIndex) => jinjaEqual(leftRow[leftIndex], rightRow[rightIndexes[keyIndex]!]))) {
+              matches.push(rightRowIndex);
+            }
+          }
+          if (matches.length === 0) {
+            if (requireMatch) throw new DbtError("Table.join could not match every left row", { code: "QUERY_RESULT_JOIN_MATCH_REQUIRED" });
+            if (!inner) outputRows.push(combine(leftRow, undefined));
+          } else {
+            for (const rightRowIndex of matches) {
+              matchedRightRows.add(rightRowIndex);
+              outputRows.push(combine(leftRow, rightResult.rows[rightRowIndex]));
+            }
+          }
+        }
+        if (fullOuter) {
+          for (let rightRowIndex = 0; rightRowIndex < rightResult.rows.length; rightRowIndex += 1) {
+            if (!matchedRightRows.has(rightRowIndex)) outputRows.push(combine(undefined, rightResult.rows[rightRowIndex]));
+          }
+        }
+      }
+      const outputTypes = [
+        ...(result.columnTypes ?? result.columns.map(() => "unknown")),
+        ...rightColumnIndexes.map((index) => rightResult.columnTypes?.[index] ?? "unknown"),
+      ];
+      return queryResultTable({ columns: outputColumns, columnTypes: outputTypes, rows: outputRows, rowCount: outputRows.length });
+    },
     get_column: (name: string) => columnByName.get(name),
-    print_table: () => ""
+    index_of_value_in_column: (needle: unknown, index: unknown) => {
+      const resolvedIndex = columnIndex(index);
+      if (resolvedIndex === undefined) return null;
+      const rowIndex = result.rows.findIndex((row) => jinjaEqual(row[resolvedIndex], needle));
+      return rowIndex < 0 ? null : rowIndex;
+    },
+    count_occurrences_of_value_in_column: (needle: unknown, index: unknown) => {
+      const resolvedIndex = columnIndex(index);
+      if (resolvedIndex === undefined) return 0;
+      return result.rows.reduce((count, row) => count + (jinjaEqual(row[resolvedIndex], needle) ? 1 : 0), 0);
+    },
+    print_table: (...args: unknown[]) => {
+      const parsed = queryResultMethodArguments(args);
+      if (parsed.positional.length > 6)
+        throw new DbtError("Table.print_table accepts at most six positional arguments", { code: "INVALID_QUERY_RESULT_PRINT" });
+      const supportedOptions = new Set(["max_rows", "max_columns", "output", "max_column_width", "locale", "max_precision"]);
+      const unexpectedOption = Object.keys(parsed.keywords).find((name) => !supportedOptions.has(name));
+      if (unexpectedOption) throw new DbtError(`Table.print_table does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_QUERY_RESULT_PRINT" });
+      const maxRowsValue = queryResultMethodArgument(parsed, 0, "max_rows", 20);
+      const maxColumnsValue = queryResultMethodArgument(parsed, 1, "max_columns", 6);
+      const legacyWidthPosition =
+        parsed.positional.length === 3 && typeof parsed.positional[2] === "number" && !Object.hasOwn(parsed.keywords, "max_column_width");
+      const maxColumnWidthValue = Object.hasOwn(parsed.keywords, "max_column_width")
+        ? parsed.keywords.max_column_width
+        : legacyWidthPosition
+          ? parsed.positional[2]
+          : parsed.positional[3];
+      const limit = (value: unknown, fallback: number, name: string): number => {
+        if (value === undefined || value === null) return fallback;
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+          throw new DbtError(`Table.print_table ${name} must be a non-negative integer`, { code: "INVALID_QUERY_RESULT_PRINT" });
+        }
+        return value;
+      };
+      const maxRows = limit(maxRowsValue, 20, "max_rows");
+      const maxColumns = limit(maxColumnsValue, 6, "max_columns");
+      const width = Math.max(3, limit(maxColumnWidthValue, 20, "max_column_width"));
+      writeCliOutput(formatQueryResultTable(result, maxRows, maxColumns, width));
+      return "";
+    },
   };
+  queryResultTableData.set(table, result);
+  return table;
 }
 
 class MacroReturnSignal extends Error {
@@ -2742,9 +3511,12 @@ interface JinjaAstNode {
 type JinjaMacroAstNode = JinjaAstNode & { typename: "Macro" | "Caller" };
 
 function isJinjaAstNode(value: unknown): value is JinjaAstNode {
-  return typeof value === "object" && value !== null
-    && typeof (value as JinjaAstNode).typename === "string"
-    && typeof (value as JinjaAstNode).iterFields === "function";
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as JinjaAstNode).typename === "string" &&
+    typeof (value as JinjaAstNode).iterFields === "function"
+  );
 }
 
 function isJinjaMacroNode(value: unknown): value is JinjaMacroAstNode {
@@ -2759,24 +3531,26 @@ function isJinjaReturnCall(value: unknown): boolean {
 function warnForNestedJinjaReturns(template: string, extensions: nunjucks.Extension[]): void {
   if (!/\breturn\s*\(/.test(template)) return;
   const root = nunjucks.parser.parse(template, extensions);
-  const warning = "return is not at the top level of the block. Its value is final and cannot be modified by surrounding expressions. Example: return(0) + 1. The + 1 is ignored and the macro returns 0.";
+  const warning =
+    "return is not at the top level of the block. Its value is final and cannot be modified by surrounding expressions. Example: return(0) + 1. The + 1 is ignored and the macro returns 0.";
   let emitted = false;
   const emitWarning = (): void => {
     if (emitted) return;
     emitted = true;
-    emitDbtWarningOnce(
-      "JinjaTopLevelReturn",
-      warning,
-      `[warning] [JinjaTopLevelReturn (dbt1508)]: ${warning}`
-    );
+    emitDbtWarningOnce("JinjaTopLevelReturn", warning, `[warning] [JinjaTopLevelReturn (dbt1508)]: ${warning}`);
   };
 
   const visitMacro = (macro: JinjaAstNode): void => {
     if (!isJinjaAstNode(macro.body) || !Array.isArray(macro.body.children)) return;
     for (const statement of macro.body.children) {
-      if (isJinjaAstNode(statement) && statement.typename === "Output"
-        && Array.isArray(statement.children) && statement.children.length === 1
-        && isJinjaReturnCall(statement.children[0])) continue;
+      if (
+        isJinjaAstNode(statement) &&
+        statement.typename === "Output" &&
+        Array.isArray(statement.children) &&
+        statement.children.length === 1 &&
+        isJinjaReturnCall(statement.children[0])
+      )
+        continue;
       visit(statement);
     }
   };
@@ -2838,11 +3612,7 @@ function renderWithNativeMacroReturns<T>(render: () => T, capture?: (value: unkn
 
 function dbtNativeYamlValue(value: unknown): unknown {
   if (value instanceof NativeYamlTextValue) return value.toString();
-  const stringValue = typeof value === "string"
-    ? value
-    : value instanceof nunjucks.runtime.SafeString
-      ? value.toString()
-      : undefined;
+  const stringValue = typeof value === "string" ? value : value instanceof nunjucks.runtime.SafeString ? value.toString() : undefined;
   if (stringValue === undefined) return value;
   const parsed = parsePythonLiteral(stringValue);
   return parsed.parsed ? parsed.value : stringValue;
@@ -2851,7 +3621,10 @@ function dbtNativeYamlValue(value: unknown): unknown {
 class NativeYamlTextValue extends String {}
 
 class NativeJinjaFilterValue extends String {
-  constructor(readonly conversion: "text" | "bool" | "number", readonly input: unknown) {
+  constructor(
+    readonly conversion: "text" | "bool" | "number",
+    readonly input: unknown,
+  ) {
     super(jinjaTextValue(input));
   }
 }
@@ -2970,17 +3743,18 @@ function installFilters(environment: nunjucks.Environment): void {
   environment.addFilter("indent", (value: unknown, ...arguments_: unknown[]) => jinjaIndent(value, arguments_));
   environment.addFilter("map", function (this: unknown, value: unknown, ...arguments_: unknown[]) {
     const lastArgument = arguments_.at(-1);
-    const keywordArguments = typeof lastArgument === "object" && lastArgument !== null && !Array.isArray(lastArgument)
-      && Object.hasOwn(lastArgument, "__keywords")
-      ? lastArgument as Record<string, unknown>
-      : undefined;
+    const keywordArguments =
+      typeof lastArgument === "object" && lastArgument !== null && !Array.isArray(lastArgument) && Object.hasOwn(lastArgument, "__keywords")
+        ? (lastArgument as Record<string, unknown>)
+        : undefined;
     const positionalArguments = keywordArguments ? arguments_.slice(0, -1) : arguments_;
     const attributeArgument = positionalArguments[0];
     const values = iterableValues(value, "map");
-    const mapAttribute = (name: string | number): unknown[] => values.map((entry) => {
-      const attributeValue = jinjaAttributeValue(entry, name);
-      return attributeValue === undefined ? keywordArguments?.default : attributeValue;
-    });
+    const mapAttribute = (name: string | number): unknown[] =>
+      values.map((entry) => {
+        const attributeValue = jinjaAttributeValue(entry, name);
+        return attributeValue === undefined ? keywordArguments?.default : attributeValue;
+      });
     if (keywordArguments && Object.hasOwn(keywordArguments, "attribute")) {
       const attribute = keywordArguments.attribute;
       if (typeof attribute !== "string" && !(typeof attribute === "number" && Number.isInteger(attribute))) {
@@ -3004,10 +3778,10 @@ function installFilters(environment: nunjucks.Environment): void {
   });
   environment.addFilter("unique", (value: unknown, ...arguments_: unknown[]) => {
     const lastArgument = arguments_.at(-1);
-    const keywordArguments = typeof lastArgument === "object" && lastArgument !== null && !Array.isArray(lastArgument)
-      && Object.hasOwn(lastArgument, "__keywords")
-      ? lastArgument as Record<string, unknown>
-      : undefined;
+    const keywordArguments =
+      typeof lastArgument === "object" && lastArgument !== null && !Array.isArray(lastArgument) && Object.hasOwn(lastArgument, "__keywords")
+        ? (lastArgument as Record<string, unknown>)
+        : undefined;
     const positionalArguments = keywordArguments ? arguments_.slice(0, -1) : arguments_;
     const options = keywordArguments ?? {};
     if (positionalArguments.length > 2) throw new DbtError("unique filter accepts case_sensitive and attribute", { code: "INVALID_JINJA_ARGUMENT" });
@@ -3015,7 +3789,7 @@ function installFilters(environment: nunjucks.Environment): void {
     if (unexpectedOption) throw new DbtError(`unique filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
     const caseSensitive = Boolean(positionalArguments[0] ?? options.case_sensitive ?? false);
     const attributeValue = positionalArguments[1] ?? options.attribute;
-    if (attributeValue !== undefined && (typeof attributeValue !== "string" && !(typeof attributeValue === "number" && Number.isInteger(attributeValue)))) {
+    if (attributeValue !== undefined && typeof attributeValue !== "string" && !(typeof attributeValue === "number" && Number.isInteger(attributeValue))) {
       throw new DbtError("unique filter attribute must be a string or integer", { code: "INVALID_JINJA_ARGUMENT" });
     }
     const seen = new Set<unknown>();
@@ -3036,7 +3810,7 @@ function installFilters(environment: nunjucks.Environment): void {
   });
   environment.addFilter("length", (value: unknown) => jinjaLength(value));
   environment.addFilter("count", (value: unknown) => jinjaLength(value));
-  environment.addFilter("list", (value: unknown) => value === undefined ? [] : iterableValues(value, "list"));
+  environment.addFilter("list", (value: unknown) => (value === undefined ? [] : iterableValues(value, "list")));
   environment.addFilter("first", (value: unknown, ...arguments_: unknown[]) => {
     filterOptions("first", arguments_, []);
     return jinjaFirst(value);
@@ -3133,10 +3907,10 @@ function installFilters(environment: nunjucks.Environment): void {
       };
       const formatKey = name === "datetimeformat" ? "DATETIME_FORMAT" : name === "timeformat" ? "TIME_FORMAT" : "DATE_FORMAT";
       const configuredFormat = contextLookup(formatKey);
-      const formatValue = keywords.format === undefined || keywords.format === null ? configuredFormat ?? "medium" : keywords.format;
+      const formatValue = keywords.format === undefined || keywords.format === null ? (configuredFormat ?? "medium") : keywords.format;
       if (typeof formatValue !== "string") throw new DbtError(`${name} format must be a string`, { code: "INVALID_JINJA_ARGUMENT" });
       const configuredTimeZone = contextLookup("TIMEZONE");
-      const timeZoneValue = keywords.tz === undefined || keywords.tz === null ? configuredTimeZone ?? "original" : keywords.tz;
+      const timeZoneValue = keywords.tz === undefined || keywords.tz === null ? (configuredTimeZone ?? "original") : keywords.tz;
       if (typeof timeZoneValue !== "string") throw new DbtError(`${name} timezone must be a string`, { code: "INVALID_JINJA_ARGUMENT" });
       return dbtFormatDateFilter(value, name as DbtDateFormatKind, formatValue, timeZoneValue);
     });
@@ -3166,18 +3940,14 @@ function installFilters(environment: nunjucks.Environment): void {
       if (!Number.isFinite(size)) throw new DbtError("filesizeformat filter cannot format negative infinity", { code: "INVALID_JINJA_ARGUMENT" });
       return `${Math.trunc(size)} Bytes`;
     }
-    const units = binary
-      ? ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB", "YiB"]
-      : ["kB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
-    const formatSize = (number: number): string => Number.isNaN(number) ? "nan"
-      : number === Number.POSITIVE_INFINITY ? "inf"
-        : number === Number.NEGATIVE_INFINITY ? "-inf"
-          : number.toFixed(1);
+    const units = binary ? ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB", "YiB"] : ["kB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
+    const formatSize = (number: number): string =>
+      Number.isNaN(number) ? "nan" : number === Number.POSITIVE_INFINITY ? "inf" : number === Number.NEGATIVE_INFINITY ? "-inf" : number.toFixed(1);
     let unit = base ** 2;
     for (const [index, name] of units.entries()) {
-      if (size < unit) return `${formatSize(base * size / unit)} ${name}`;
+      if (size < unit) return `${formatSize((base * size) / unit)} ${name}`;
       unit *= base;
-      if (index === units.length - 1) return `${formatSize(base * size / (unit / base))} ${name}`;
+      if (index === units.length - 1) return `${formatSize((base * size) / (unit / base))} ${name}`;
     }
     return `${size} Bytes`;
   });
@@ -3191,11 +3961,15 @@ function installFilters(environment: nunjucks.Environment): void {
   environment.addFilter("as_bool", (value: unknown) => convertNativeJinjaFilterValue(value, "bool"));
   environment.addFilter("as_number", (value: unknown) => convertNativeJinjaFilterValue(value, "number"));
   environment.addFilter("as_datetime", (value: unknown) => new Date(String(value)));
-  environment.addFilter("tojson", (value: unknown, ...arguments_: unknown[]) =>
-    new nunjucks.runtime.SafeString(jinjaTojsonFilter(value, arguments_, { code: "INVALID_JINJA_ARGUMENT" })));
+  environment.addFilter(
+    "tojson",
+    (value: unknown, ...arguments_: unknown[]) => new nunjucks.runtime.SafeString(jinjaTojsonFilter(value, arguments_, { code: "INVALID_JINJA_ARGUMENT" })),
+  );
   environment.addFilter("fromjson", (value: unknown) => JSON.parse(String(value)) as unknown);
   environment.addFilter("regex_search", (value: unknown, pattern: string, flags = "") => new RegExp(pattern, flags).test(String(value)));
-  environment.addFilter("regex_replace", (value: unknown, pattern: string, replacement: string, flags = "g") => String(value).replace(new RegExp(pattern, flags), replacement));
+  environment.addFilter("regex_replace", (value: unknown, pattern: string, replacement: string, flags = "g") =>
+    String(value).replace(new RegExp(pattern, flags), replacement),
+  );
   environment.addFilter("hash", (value: unknown) => value);
   environment.addFilter("slice_range", (value: unknown, startValue: unknown, endValue: unknown) => {
     const index = (entry: unknown): number | undefined => {
@@ -3241,13 +4015,19 @@ export class TemplateRenderer {
       throwOnUndefined: false,
       trimBlocks: false,
       lstripBlocks: false,
-      noCache: true
+      noCache: true,
     });
     installJinjaExtensions(this.environment);
     installFilters(this.environment);
-    this.environment.addFilter("as_text", (value: unknown) => this.yamlNativeCaptures ? new NativeJinjaFilterValue("text", value) : convertNativeJinjaFilterValue(value, "text"));
-    this.environment.addFilter("as_bool", (value: unknown) => this.yamlNativeCaptures ? new NativeJinjaFilterValue("bool", value) : convertNativeJinjaFilterValue(value, "bool"));
-    this.environment.addFilter("as_number", (value: unknown) => this.yamlNativeCaptures ? new NativeJinjaFilterValue("number", value) : convertNativeJinjaFilterValue(value, "number"));
+    this.environment.addFilter("as_text", (value: unknown) =>
+      this.yamlNativeCaptures ? new NativeJinjaFilterValue("text", value) : convertNativeJinjaFilterValue(value, "text"),
+    );
+    this.environment.addFilter("as_bool", (value: unknown) =>
+      this.yamlNativeCaptures ? new NativeJinjaFilterValue("bool", value) : convertNativeJinjaFilterValue(value, "bool"),
+    );
+    this.environment.addFilter("as_number", (value: unknown) =>
+      this.yamlNativeCaptures ? new NativeJinjaFilterValue("number", value) : convertNativeJinjaFilterValue(value, "number"),
+    );
     this.environment.addFilter("__dbt_native_yaml_capture", (value: unknown, marker: unknown) => {
       if (typeof marker !== "string") return value;
       this.yamlNativeCaptures?.set(marker, resolveNativeJinjaFilterValue(value));
@@ -3261,9 +4041,29 @@ export class TemplateRenderer {
       adapterType: defaultAdapterType,
       ...(options.profile ? { targetDatabase: options.profile.database, targetSchema: options.profile.schema } : {}),
       ...(options.invocationId ? { invocationId: options.invocationId } : {}),
-      ...(options.invocationStartedAt ? { invocationStartedAt: options.invocationStartedAt } : {})
+      ...(options.invocationStartedAt ? { invocationStartedAt: options.invocationStartedAt } : {}),
     });
-    const checks = Object.fromEntries([...options.discovered.checks, ...options.discovered.disabledChecks].map((check) => [check.uniqueId, serializeCheck(check)]));
+    if (options.defer) {
+      for (const [uniqueId, deferred] of options.deferredRelations ?? []) {
+        const node = manifest.nodes[uniqueId];
+        if (!node || !["model", "seed", "snapshot"].includes(String(node.resource_type))) continue;
+        node.defer_relation = {
+          database: Object.hasOwn(deferred.relation, "database") ? deferred.relation.database : (node.database ?? null),
+          schema: Object.hasOwn(deferred.relation, "schema") ? deferred.relation.schema : (node.schema ?? null),
+          alias: deferred.relation.identifier,
+          relation_name: deferred.relationName ?? null,
+          type: deferred.type ?? "table",
+          description: deferred.description ?? (typeof node.description === "string" ? node.description : ""),
+          compiled_code: deferred.compiledCode !== undefined ? deferred.compiledCode : (node.compiled_code ?? null),
+          meta: deferred.meta ?? node.meta ?? {},
+          tags: deferred.tags ?? node.tags ?? [],
+          config: deferred.config ?? node.config ?? {},
+        };
+      }
+    }
+    const checks = Object.fromEntries(
+      [...options.discovered.checks, ...options.discovered.disabledChecks].map((check) => [check.uniqueId, serializeCheck(check)]),
+    );
     this.graphNodes = jinjaMapping(manifest.nodes);
     this.graph = {
       nodes: this.graphNodes,
@@ -3279,7 +4079,7 @@ export class TemplateRenderer {
       semantic_models: jinjaMapping(manifest.semantic_models),
       parent_map: jinjaMapping(manifest.parent_map),
       child_map: jinjaMapping(manifest.child_map),
-      group_map: jinjaMapping(manifest.group_map)
+      group_map: jinjaMapping(manifest.group_map),
     };
   }
 
@@ -3304,7 +4104,7 @@ export class TemplateRenderer {
         rootPath: project.root,
         fqn: Array.isArray(operation.fqn) ? operation.fqn.filter((part): part is string => typeof part === "string") : [packageName, "hooks", uniqueId],
         database: typeof operation.database === "string" ? operation.database : null,
-        schema: typeof operation.schema === "string" ? operation.schema : this.options.profile?.schema ?? "main",
+        schema: typeof operation.schema === "string" ? operation.schema : (this.options.profile?.schema ?? "main"),
         alias: typeof operation.alias === "string" ? operation.alias : uniqueId,
         rawCode,
         config: {},
@@ -3315,7 +4115,7 @@ export class TemplateRenderer {
         columns: [],
         tags: Array.isArray(operation.tags) ? operation.tags.filter((tag): tag is string => typeof tag === "string") : [],
         checksum: { name: "sha256", checksum: "" },
-        language: "sql"
+        language: "sql",
       };
       try {
         const rendered = this.render(operationNode, rawCode);
@@ -3324,28 +4124,27 @@ export class TemplateRenderer {
         if (phase) {
           renderedHooks.set(uniqueId, {
             phase,
-            adapterType: typeof operation.adapter === "string" ? operation.adapter : this.options.profile?.adapterType ?? "duckdb",
-            sql: rendered.sql
+            adapterType: typeof operation.adapter === "string" ? operation.adapter : (this.options.profile?.adapterType ?? "duckdb"),
+            sql: rendered.sql,
           });
         }
         const dependencyData: ProjectHookReferenceData = {
           refs: rendered.refs,
           sources: rendered.sources,
-          dependsOn: operationNode.dependsOn.filter((dependency) => !dependency.startsWith("function."))
+          dependsOn: operationNode.dependsOn.filter((dependency) => !dependency.startsWith("function.")),
         };
         references.set(uniqueId, dependencyData);
         const serializedRefs = rendered.refs.map((ref) => ({
           name: ref[0],
           ...(ref[1] ? { package: ref[1] } : {}),
-          version: ref[2] ?? null
+          version: ref[2] ?? null,
         }));
-        const serializedDependencies = operation.depends_on && typeof operation.depends_on === "object"
-          ? operation.depends_on as Record<string, unknown>
-          : {};
+        const serializedDependencies =
+          operation.depends_on && typeof operation.depends_on === "object" ? (operation.depends_on as Record<string, unknown>) : {};
         Object.assign(operation, {
           refs: serializedRefs,
           sources: rendered.sources.map((source) => [...source]),
-          depends_on: { ...serializedDependencies, nodes: dependencyData.dependsOn }
+          depends_on: { ...serializedDependencies, nodes: dependencyData.dependsOn },
         });
         parentMap[uniqueId] = dependencyData.dependsOn;
         childMap[uniqueId] ??= [];
@@ -3377,7 +4176,7 @@ export class TemplateRenderer {
       adapterType,
       projectName,
       this.macroCatalog,
-      this.options.discovered.project.config.dispatch
+      this.options.discovered.project.config.dispatch,
     );
     const qualifySchema = (schema: string): string => {
       const lakehouseCatalog = node.config.lakehouse_catalog ?? node.config.lakehouseCatalog;
@@ -3386,9 +4185,11 @@ export class TemplateRenderer {
         : schema;
     };
     if (!hasNamedOverride && !hasDispatchedOverride) {
-      return qualifySchema(customSchemaName === undefined || customSchemaName === null || customSchemaName.trim().length === 0
-        ? defaultSchema
-        : `${defaultSchema}_${customSchemaName.trim()}`);
+      return qualifySchema(
+        customSchemaName === undefined || customSchemaName === null || customSchemaName.trim().length === 0
+          ? defaultSchema
+          : `${defaultSchema}_${customSchemaName.trim()}`,
+      );
     }
     const customSchema = customSchemaName === undefined || customSchemaName === null ? "none" : JSON.stringify(customSchemaName);
     const expression = hasNamedOverride
@@ -3406,22 +4207,23 @@ export class TemplateRenderer {
     if (rendered.nativeReturnValue === null) {
       const message = `generate_schema_name returned null for ${node.uniqueId}`;
       const rawFlags = this.options.discovered.project.config.raw.flags;
-      const projectFlags = typeof rawFlags === "object" && rawFlags !== null && !Array.isArray(rawFlags)
-        ? rawFlags as Record<string, unknown>
-        : {};
+      const projectFlags = typeof rawFlags === "object" && rawFlags !== null && !Array.isArray(rawFlags) ? (rawFlags as Record<string, unknown>) : {};
       if (projectFlags.require_valid_schema_from_generate_schema_name === true) {
         throw new DbtError(message, { code: "GENERATE_SCHEMA_NAME_NULL", filePath: node.originalFilePath });
       }
       emitDbtWarning(
         "GenerateSchemaNameNullValueDeprecation",
         message,
-        `[WARNING][GenerateSchemaNameNullValueDeprecation]: Deprecated functionality\n${message}`
+        `[WARNING][GenerateSchemaNameNullValueDeprecation]: Deprecated functionality\n${message}`,
       );
       return qualifySchema(defaultSchema);
     }
     const generated = (typeof rendered.nativeReturnValue === "string" ? rendered.nativeReturnValue : rendered.sql).trim();
     if (!generated) {
-      throw new DbtError(`generate_schema_name returned an empty schema for ${node.uniqueId}`, { code: "INVALID_GENERATED_SCHEMA", filePath: node.originalFilePath });
+      throw new DbtError(`generate_schema_name returned an empty schema for ${node.uniqueId}`, {
+        code: "INVALID_GENERATED_SCHEMA",
+        filePath: node.originalFilePath,
+      });
     }
     return qualifySchema(generated);
   }
@@ -3436,12 +4238,7 @@ export class TemplateRenderer {
 
   materializationMacroName(node: DbtNode): string | undefined {
     const adapterType = this.options.profile?.adapterType ?? "duckdb";
-    return resolveMaterializationMacro(
-      node.config.materialized ?? "view",
-      adapterType,
-      this.macroCatalog,
-      this.options.discovered.project.config.name
-    );
+    return resolveMaterializationMacro(node.config.materialized ?? "view", adapterType, this.macroCatalog, this.options.discovered.project.config.name);
   }
 
   incrementalStrategyMacroName(node: DbtNode, strategy: string): string | undefined {
@@ -3463,41 +4260,46 @@ export class TemplateRenderer {
   }
 
   registerMaterializationRelations(value: unknown, fallback: unknown): void {
-    const result = typeof value === "object" && value !== null && !Array.isArray(value)
-      ? value as Record<string, unknown>
-      : {};
+    const result = typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
     const returnedRelations = Array.isArray(result.relations) ? result.relations : [];
     const relations = returnedRelations.length > 0 ? returnedRelations : [fallback];
     for (const relation of relations) {
       const parts = relationPartsFrom(relation);
       if (!parts) continue;
-      const relationType = typeof relation === "object" && relation !== null && typeof (relation as Record<string, unknown>).type === "string"
-        ? String((relation as Record<string, unknown>).type)
-        : "table";
+      const relationType =
+        typeof relation === "object" && relation !== null && typeof (relation as Record<string, unknown>).type === "string"
+          ? String((relation as Record<string, unknown>).type)
+          : "table";
       this.relationMetadataResults.set(relationKey(parts), { type: relationType });
     }
   }
 
-  render(node: DbtNode, source = node.rawCode, contextOverrides?: Record<string, unknown>, preservePending = false, preserveWhitespace = false, captureMacroReturn = this.options.captureMacroReturn === true, disableEmptyRelationRewrite = false): RenderedModel {
+  render(
+    node: DbtNode,
+    source = node.rawCode,
+    contextOverrides?: Record<string, unknown>,
+    preservePending = false,
+    preserveWhitespace = false,
+    captureMacroReturn = this.options.captureMacroReturn === true,
+    disableEmptyRelationRewrite = false,
+  ): RenderedModel {
     if (!preservePending) this.pendingOperations.clear();
     const refs: DbtRef[] = [];
     const sources: Array<[string, string]> = [];
     const functionRefs: Array<[string, string?]> = [];
     const runQueries: string[] = [];
     let config: ModelConfig = {
-      ...(node.resourceType === "test" && node.testType === "generic" && node.testConfigBase
-        ? node.testConfigBase
-        : node.unrenderedConfig ?? node.config)
+      ...(node.resourceType === "test" && node.testType === "generic" && node.testConfigBase ? node.testConfigBase : (node.unrenderedConfig ?? node.config)),
     };
     const profile = this.options.profile;
     const adapter = this.options.adapter;
     const projectFlagsValue = this.options.discovered.project.config.raw.flags;
-    const projectFlags = typeof projectFlagsValue === "object" && projectFlagsValue !== null && !Array.isArray(projectFlagsValue)
-      ? projectFlagsValue as Record<string, unknown>
-      : {};
-    const emptyMode = !disableEmptyRelationRewrite
-      && this.options.disableEmptyRelationRewrite !== true
-      && (this.options.empty ?? this.options.runtimeFlags?.EMPTY === true);
+    const projectFlags =
+      typeof projectFlagsValue === "object" && projectFlagsValue !== null && !Array.isArray(projectFlagsValue)
+        ? (projectFlagsValue as Record<string, unknown>)
+        : {};
+    const emptyMode =
+      !disableEmptyRelationRewrite && this.options.disableEmptyRelationRewrite !== true && (this.options.empty ?? this.options.runtimeFlags?.EMPTY === true);
     const useV2EmptySqlRewrite = projectFlags.use_v2_empty_sql_rewrite === true;
     const emptyAliasMarkers = new Map<string, EmptyRelationAliasMarker>();
     const emptyRelationTokens = new Map<string, EmptyRelationToken>();
@@ -3516,7 +4318,7 @@ export class TemplateRenderer {
       emptyAliasMarkers.set(marker, {
         alias: adapter?.quote(parts.identifier) ?? quoteIdentifier(parts.identifier),
         identifier: parts.identifier,
-        adapterType
+        adapterType,
       });
       return { limit: 0, emptyAliasMarker: marker };
     };
@@ -3531,10 +4333,10 @@ export class TemplateRenderer {
     const assertCompileIntrospectionAllowed = (): void => {
       const flags = flagsContext(this.options);
       if (flags.WHICH === "compile" && flags.INTROSPECT === false) {
-        throw new DbtError(
-          "This resource requires an introspective warehouse query, but introspection is disabled. Rerun compile with --introspect.",
-          { code: "INTROSPECTION_DISABLED", filePath: node.originalFilePath }
-        );
+        throw new DbtError("This resource requires an introspective warehouse query, but introspection is disabled. Rerun compile with --introspect.", {
+          code: "INTROSPECTION_DISABLED",
+          filePath: node.originalFilePath,
+        });
       }
     };
     const clearCachedRelation = (key: string): void => {
@@ -3562,12 +4364,14 @@ export class TemplateRenderer {
     const quotePolicy = {
       database: projectQuoting.database ?? quoteByDefault,
       schema: projectQuoting.schema ?? quoteByDefault,
-      identifier: projectQuoting.identifier ?? quoteByDefault
+      identifier: projectQuoting.identifier ?? quoteByDefault,
     };
     const includePolicy = { database: adapter?.type !== "postgres", schema: true, identifier: true };
     const cliVariables = this.options.variables ?? {};
     const projectVariables = this.options.discovered.project.config.vars;
-    const packageProject = this.options.discovered.resourceProjects.find((candidate) => candidate.config.name === node.packageName && candidate.root !== this.options.discovered.project.root);
+    const packageProject = this.options.discovered.resourceProjects.find(
+      (candidate) => candidate.config.name === node.packageName && candidate.root !== this.options.discovered.project.root,
+    );
     const varFunction = (...args: unknown[]): unknown => {
       const name = args[0];
       const fallback = positionalOrKeyword(args, 1, "default");
@@ -3582,7 +4386,8 @@ export class TemplateRenderer {
         }
       }
       const keywordArguments = args.at(-1);
-      const hasKeywordDefault = typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments) && Object.hasOwn(keywordArguments, "default");
+      const hasKeywordDefault =
+        typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments) && Object.hasOwn(keywordArguments, "default");
       if (fallback !== undefined || hasKeywordDefault || args.length > 1) return fallback;
       throw new DbtError(`Required var ${JSON.stringify(name)} was not provided`, { code: "VAR_NOT_FOUND", filePath: node.originalFilePath });
     };
@@ -3594,48 +4399,74 @@ export class TemplateRenderer {
         if (this.options.queryCommentMode) return false;
         if (projectVariable(projectVariables, node.packageName, name).found) return true;
         return packageProject !== undefined && projectVariable(packageProject.config.vars, node.packageName, name).found;
-      }
+      },
     });
-    const currentRelation: RelationParts = { database: node.database ?? profile?.database ?? null, schema: node.schema || profile?.schema || "main", identifier: node.alias };
-    const relationObject = (parts: RelationParts, type: string | null = null, renderedName?: string, base?: DbtRelation, emptyRendering: Pick<DbtRelationOptions, "limit" | "emptyAliasMarker"> = {}, quotePolicyOverride: Partial<RelationQuotePolicy> = {}, relationAdapter: DbtAdapter | undefined = adapter): DbtRelation => {
-      const createRelation = (rendering: Pick<DbtRelationOptions, "limit" | "emptyAliasMarker" | "emptyRelationMarker"> = {}): DbtRelation => new DbtRelation(parts, {
-        ...(relationAdapter ? { adapter: relationAdapter } : {}),
-        type,
-        quotePolicy: { ...(base?.quote_policy ?? quotePolicy), ...quotePolicyOverride },
-        includePolicy: base?.include_policy ?? includePolicy,
-        ...rendering,
-        ...(renderedName !== undefined ? { renderedName } : {})
-      });
+    const currentRelation: RelationParts = {
+      database: node.database ?? profile?.database ?? null,
+      schema: node.schema || profile?.schema || "main",
+      identifier: node.alias,
+    };
+    const relationObject = (
+      parts: RelationParts,
+      type: string | null = null,
+      renderedName?: string,
+      base?: DbtRelation,
+      emptyRendering: Pick<DbtRelationOptions, "limit" | "emptyAliasMarker"> = {},
+      quotePolicyOverride: Partial<RelationQuotePolicy> = {},
+      relationAdapter: DbtAdapter | undefined = adapter,
+    ): DbtRelation => {
+      const createRelation = (rendering: Pick<DbtRelationOptions, "limit" | "emptyAliasMarker" | "emptyRelationMarker"> = {}): DbtRelation =>
+        new DbtRelation(parts, {
+          ...(relationAdapter ? { adapter: relationAdapter } : {}),
+          type,
+          quotePolicy: { ...(base?.quote_policy ?? quotePolicy), ...quotePolicyOverride },
+          includePolicy: base?.include_policy ?? includePolicy,
+          ...rendering,
+          ...(renderedName !== undefined ? { renderedName } : {}),
+        });
       const relation = createRelation(emptyRendering);
       if (emptyRendering.limit !== 0) return relation;
       const token = registerEmptyRelationToken(relation.toString(), createRelation().toString());
       return createRelation({ ...emptyRendering, emptyRelationMarker: token });
     };
-    const eventTimeRelation = (parts: RelationParts, type: string | null, renderedName: string | undefined, eventTime: string | undefined, quotePolicyOverride: Partial<RelationQuotePolicy> = {}, relationAdapter: DbtAdapter | undefined = adapter): DbtRelation => {
+    const eventTimeRelation = (
+      parts: RelationParts,
+      type: string | null,
+      renderedName: string | undefined,
+      eventTime: string | undefined,
+      quotePolicyOverride: Partial<RelationQuotePolicy> = {},
+      relationAdapter: DbtAdapter | undefined = adapter,
+    ): DbtRelation => {
       const microbatch = this.options.microbatch;
-      const eventTimeWindows = [
-        ...(node.language !== "python" && this.options.sample ? [this.options.sample] : []),
-        ...(microbatch ? [microbatch] : [])
-      ];
+      const eventTimeWindows = [...(node.language !== "python" && this.options.sample ? [this.options.sample] : []), ...(microbatch ? [microbatch] : [])];
       const emptyRendering = emptyRelationRendering(parts);
-      if (eventTimeWindows.length === 0 || !eventTime) return relationObject(parts, type, renderedName, undefined, emptyRendering, quotePolicyOverride, relationAdapter);
-      const createRelation = (rendering: Pick<DbtRelationOptions, "limit" | "emptyAliasMarker" | "emptyRelationMarker"> = {}): DbtEventTimeRelation => new DbtEventTimeRelation(parts, {
-        ...(relationAdapter ? { adapter: relationAdapter } : {}),
-        type,
-        quotePolicy: { ...quotePolicy, ...quotePolicyOverride },
-        includePolicy,
-        ...rendering,
-        ...(renderedName !== undefined ? { renderedName } : {})
-      }, eventTime, eventTimeWindows, (identifier) => relationAdapter?.quote(identifier) ?? quoteIdentifier(identifier));
+      if (eventTimeWindows.length === 0 || !eventTime)
+        return relationObject(parts, type, renderedName, undefined, emptyRendering, quotePolicyOverride, relationAdapter);
+      const createRelation = (rendering: Pick<DbtRelationOptions, "limit" | "emptyAliasMarker" | "emptyRelationMarker"> = {}): DbtEventTimeRelation =>
+        new DbtEventTimeRelation(
+          parts,
+          {
+            ...(relationAdapter ? { adapter: relationAdapter } : {}),
+            type,
+            quotePolicy: { ...quotePolicy, ...quotePolicyOverride },
+            includePolicy,
+            ...rendering,
+            ...(renderedName !== undefined ? { renderedName } : {}),
+          },
+          eventTime,
+          eventTimeWindows,
+          (identifier) => relationAdapter?.quote(identifier) ?? quoteIdentifier(identifier),
+        );
       const relation = createRelation(emptyRendering);
       if (emptyRendering.limit !== 0) return relation;
       const token = registerEmptyRelationToken(relation.toString(), createRelation().toString());
       return createRelation({ ...emptyRendering, emptyRelationMarker: token });
     };
     const lookupRelation = (parts: RelationParts, base?: DbtRelation): DbtRelation | null => {
-      const localOwnRelation = node.config.schemaOrigin === "local"
-        && (this.options.which === undefined || this.options.which === "compile" || this.options.which === "check")
-        && relationKey(parts) === relationKey(currentRelation);
+      const localOwnRelation =
+        node.config.schemaOrigin === "local" &&
+        (this.options.which === undefined || this.options.which === "compile" || this.options.which === "check") &&
+        relationKey(parts) === relationKey(currentRelation);
       if (localOwnRelation) return relationObject(parts, "table", undefined, base);
       if (this.options.symbolicIntrospection) return relationObject(parts, base?.type ?? null, undefined, base);
       if (!(this.options.execute ?? false) || !adapter) return null;
@@ -3655,7 +4486,7 @@ export class TemplateRenderer {
                 this.relationMetadataResults.set(key, metadata);
                 sharedCache?.set(key, metadata);
                 this.options.relationCache?.metadataCachedAt?.set(key, Date.now());
-              }
+              },
             });
           }
           return null;
@@ -3689,7 +4520,7 @@ export class TemplateRenderer {
                 this.relationColumnResults.set(key, columns);
                 sharedCache?.set(key, columns);
                 this.options.relationCache?.columnsCachedAt?.set(key, Date.now());
-              }
+              },
             });
           }
           return [];
@@ -3705,7 +4536,7 @@ export class TemplateRenderer {
           run: async () => {
             await action();
             this.completedAdapterActions.add(key);
-          }
+          },
         });
       }
       return "";
@@ -3715,12 +4546,13 @@ export class TemplateRenderer {
     const queueTransactionAction = (name: "begin" | "commit" | "rollback"): string => {
       const occurrence = transactionActionCounts.get(name) ?? 0;
       transactionActionCounts.set(name, occurrence + 1);
-      const transactionMethod = name === "begin" ? adapter?.beginTransaction
-        : name === "commit" ? adapter?.commitTransaction
-        : adapter?.rollbackTransaction;
-      const relationTransactionMethod = name === "begin" ? adapter?.beginTransactionForRelation
-        : name === "commit" ? adapter?.commitTransactionForRelation
-        : adapter?.rollbackTransactionForRelation;
+      const transactionMethod = name === "begin" ? adapter?.beginTransaction : name === "commit" ? adapter?.commitTransaction : adapter?.rollbackTransaction;
+      const relationTransactionMethod =
+        name === "begin"
+          ? adapter?.beginTransactionForRelation
+          : name === "commit"
+            ? adapter?.commitTransactionForRelation
+            : adapter?.rollbackTransactionForRelation;
       const sql = name === "begin" ? "BEGIN TRANSACTION" : name === "commit" ? "COMMIT" : "ROLLBACK";
       const result = queueAdapterAction(`transaction:${name}:${occurrence}`, async () => {
         if (relationTransactionMethod) await relationTransactionMethod.call(adapter, currentRelation);
@@ -3744,9 +4576,7 @@ export class TemplateRenderer {
       if (previousResult) {
         this.statementResults.set(name, {
           response: { code: query.match(/^\s*([A-Za-z]+)/)?.[1]?.toUpperCase() ?? "OK", rows_affected: previousResult.rowCount },
-          table: fetchResult && (previousResult.columns.length > 0 || previousResult.rows.length > 0)
-            ? queryResultTable(previousResult)
-            : null
+          table: fetchResult && (previousResult.columns.length > 0 || previousResult.rows.length > 0) ? queryResultTable(previousResult) : null,
         });
         return query;
       }
@@ -3759,12 +4589,12 @@ export class TemplateRenderer {
             if (queryChangesRelationMetadata(query)) clearRelationCache();
             this.statementCallResults.set(callKey, result);
             this.queryResults.set(query, result);
-          }
+          },
         });
       }
       this.statementResults.set(name, {
         response: { code: query.match(/^\s*([A-Za-z]+)/)?.[1]?.toUpperCase() ?? "OK", rows_affected: 0 },
-        table: null
+        table: null,
       });
       return query;
     };
@@ -3776,20 +4606,21 @@ export class TemplateRenderer {
       this.pendingOperations.set(key, {
         kind: "query",
         run: async () => {
-            const result = await adapter.execute(query, { fetch: true });
-            if (queryChangesRelationMetadata(query)) clearRelationCache();
-            this.queryResults.set(query, result);
-        }
+          const result = await adapter.execute(query, { fetch: true });
+          if (queryChangesRelationMetadata(query)) clearRelationCache();
+          this.queryResults.set(query, result);
+        },
       });
       return query;
     };
     const createSchema = (value: unknown): string => {
       if (!adapter) return "";
-      const schema = typeof value === "string"
-        ? value
-        : typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).schema === "string"
-          ? (value as Record<string, unknown>).schema as string
-          : "";
+      const schema =
+        typeof value === "string"
+          ? value
+          : typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).schema === "string"
+            ? ((value as Record<string, unknown>).schema as string)
+            : "";
       if (!schema) return "";
       return queueAdapterAction("action:create-schema:" + schema, () => adapter.createSchema(schema));
     };
@@ -3805,11 +4636,12 @@ export class TemplateRenderer {
     };
     const dropSchema = (value: unknown): string => {
       if (!adapter) return "";
-      const schema = typeof value === "string"
-        ? value
-        : typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).schema === "string"
-          ? (value as Record<string, unknown>).schema as string
-          : "";
+      const schema =
+        typeof value === "string"
+          ? value
+          : typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).schema === "string"
+            ? ((value as Record<string, unknown>).schema as string)
+            : "";
       if (!schema) return "";
       return queueAdapterAction("action:drop-schema:" + schema, async () => {
         await adapter.dropSchema(schema);
@@ -3888,9 +4720,10 @@ export class TemplateRenderer {
     };
     const loadRelation = (value: unknown): DbtRelation | null => {
       const parts = relationPartsFrom(value);
-      const isDeferredRelation = parts && this.options.defer
-        ? [...(this.options.deferredRelations?.values() ?? [])].some((entry) => relationKey(entry.relation) === relationKey(parts))
-        : false;
+      const isDeferredRelation =
+        parts && this.options.defer
+          ? [...(this.options.deferredRelations?.values() ?? [])].some((entry) => relationKey(entry.relation) === relationKey(parts))
+          : false;
       if (isDeferredRelation && value instanceof DbtRelation) return value;
       return parts ? lookupRelation(parts, value instanceof DbtRelation ? value : undefined) : null;
     };
@@ -3910,7 +4743,7 @@ export class TemplateRenderer {
       type: profile?.adapterType ?? "duckdb",
       schema: profile?.schema ?? node.schema,
       database: profile?.database ?? node.database ?? null,
-      ...(profile ? { threads: profile.threads } : {})
+      ...(profile ? { threads: profile.threads } : {}),
     };
     const configKeyAliases: Record<string, string> = {
       "pre-hook": "preHook",
@@ -3928,7 +4761,7 @@ export class TemplateRenderer {
       batch_size: "batchSize",
       concurrent_batches: "concurrentBatches",
       latest_version_pointer: "latestVersionPointer",
-      static_analysis: "staticAnalysis"
+      static_analysis: "staticAnalysis",
     };
     const configValue = (key: unknown): unknown => {
       if (typeof key !== "string") return undefined;
@@ -3939,19 +4772,23 @@ export class TemplateRenderer {
     };
     const requiredConfigValue = (key: unknown, value: unknown, kind: "config" | "meta"): unknown => {
       if (typeof key !== "string" || key.trim().length === 0) {
-        throw new DbtError(`config.${kind}_require() requires a non-empty configuration name`, { code: "INVALID_CONFIG_REQUIRE", filePath: node.originalFilePath });
+        throw new DbtError(`config.${kind}_require() requires a non-empty configuration name`, {
+          code: "INVALID_CONFIG_REQUIRE",
+          filePath: node.originalFilePath,
+        });
       }
       if (value === undefined || value === null) {
-        throw new DbtError(`Required ${kind} configuration ${JSON.stringify(key)} was not provided for ${node.name}`, { code: "MISSING_REQUIRED_CONFIG", filePath: node.originalFilePath });
+        throw new DbtError(`Required ${kind} configuration ${JSON.stringify(key)} was not provided for ${node.name}`, {
+          code: "MISSING_REQUIRED_CONFIG",
+          filePath: node.originalFilePath,
+        });
       }
       return value;
     };
     const metaValue = (key: unknown): unknown => {
       if (typeof key !== "string") return undefined;
       const meta = config.meta;
-      return typeof meta === "object" && meta !== null && !Array.isArray(meta)
-        ? (meta as Record<string, unknown>)[key]
-        : undefined;
+      return typeof meta === "object" && meta !== null && !Array.isArray(meta) ? (meta as Record<string, unknown>)[key] : undefined;
     };
     const warnForMetaConfigAccess = (key: unknown, method: "get" | "require"): void => {
       if (typeof key !== "string" || key === "meta" || configValue(key) !== undefined) return;
@@ -3961,33 +4798,34 @@ export class TemplateRenderer {
       const message = `The key '${key}' was not found using config.${method}('${key}'), but was detected as a custom config under 'meta'. Please use config.${metaMethod}('${key}') instead.`;
       emitDbtWarningOnce("ConfigGetFromMeta", message, `[WARNING]: ${message}`);
     };
-    const configFunction = Object.assign((...args: unknown[]): string => {
-      const arg = args.find((entry) => typeof entry === "object" && entry !== null && !Array.isArray(entry));
-      if (arg) config = mergeModelConfig(config, arg as Record<string, unknown>);
-      return "";
-    }, {
-      get: (...args: unknown[]) => {
-        const value = configValue(args[0]);
-        warnForMetaConfigAccess(args[0], "get");
-        return value === undefined ? positionalOrKeyword(args, 1, "default") : value;
+    const configFunction = Object.assign(
+      (...args: unknown[]): string => {
+        const arg = args.find((entry) => typeof entry === "object" && entry !== null && !Array.isArray(entry));
+        if (arg) config = mergeModelConfig(config, arg as Record<string, unknown>);
+        return "";
       },
-      require: (...args: unknown[]) => {
-        const value = configValue(args[0]);
-        warnForMetaConfigAccess(args[0], "require");
-        return requiredConfigValue(args[0], value, "config");
+      {
+        get: (...args: unknown[]) => {
+          const value = configValue(args[0]);
+          warnForMetaConfigAccess(args[0], "get");
+          return value === undefined ? positionalOrKeyword(args, 1, "default") : value;
+        },
+        require: (...args: unknown[]) => {
+          const value = configValue(args[0]);
+          warnForMetaConfigAccess(args[0], "require");
+          return requiredConfigValue(args[0], value, "config");
+        },
+        meta_get: (...args: unknown[]) => {
+          const value = metaValue(args[0]);
+          return value === undefined ? positionalOrKeyword(args, 1, "default") : value;
+        },
+        meta_require: (...args: unknown[]) => requiredConfigValue(args[0], metaValue(args[0]), "meta"),
       },
-      meta_get: (...args: unknown[]) => {
-        const value = metaValue(args[0]);
-        return value === undefined ? positionalOrKeyword(args, 1, "default") : value;
-      },
-      meta_require: (...args: unknown[]) => requiredConfigValue(args[0], metaValue(args[0]), "meta")
-    });
+    );
     const refFunction = (...args: unknown[]): DbtRelation => {
       const keywordArguments = args.at(-1);
       const hasKeywordOptions = typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments);
-      const keywords = hasKeywordOptions
-        ? keywordArguments as Record<string, unknown>
-        : {};
+      const keywords = hasKeywordOptions ? (keywordArguments as Record<string, unknown>) : {};
       const positional = hasKeywordOptions ? args.slice(0, -1) : args;
       const first = positional[0];
       const second = positional[1];
@@ -3998,42 +4836,61 @@ export class TemplateRenderer {
         throw new DbtError(`ref() version in ${node.name} must be a string or number`, { code: "INVALID_REF", filePath: node.originalFilePath });
       }
       if (!modelName) throw new DbtError(`ref() in ${node.name} requires a model name`, { code: "INVALID_REF", filePath: node.originalFilePath });
-      const candidates = models.filter((candidate) => (candidate.resourceType === "model" || candidate.resourceType === "seed" || candidate.resourceType === "snapshot") && candidate.name === modelName);
+      const candidates = models.filter(
+        (candidate) =>
+          (candidate.resourceType === "model" || candidate.resourceType === "seed" || candidate.resourceType === "snapshot") && candidate.name === modelName,
+      );
       const matchingCandidates = selectRefCandidates(candidates, this.options.discovered.project, node.packageName, packageName);
       const hasVersionedModel = matchingCandidates.some((candidate) => candidate.resourceType === "model" && candidate.version !== undefined);
-      const targetModel = requestedVersion !== undefined
-        ? matchingCandidates.find((candidate) => candidate.resourceType === "model" && candidate.version !== undefined && String(candidate.version) === String(requestedVersion))
-        : matchingCandidates.find((candidate) => candidate.version === undefined)
-          ?? matchingCandidates.find((candidate) => candidate.version !== undefined && String(candidate.version) === String(candidate.latestVersion))
-          ?? (hasVersionedModel ? undefined : matchingCandidates[0]);
-      if (!targetModel) throw new DbtError(`Model ${node.name} references unknown${requestedVersion === undefined ? "" : ` version ${JSON.stringify(requestedVersion)} of`} model ${packageName ? `${packageName}.` : ""}${modelName}`, { code: "REF_NOT_FOUND", filePath: node.originalFilePath });
+      const targetModel =
+        requestedVersion !== undefined
+          ? matchingCandidates.find(
+              (candidate) => candidate.resourceType === "model" && candidate.version !== undefined && String(candidate.version) === String(requestedVersion),
+            )
+          : (matchingCandidates.find((candidate) => candidate.version === undefined) ??
+            matchingCandidates.find((candidate) => candidate.version !== undefined && String(candidate.version) === String(candidate.latestVersion)) ??
+            (hasVersionedModel ? undefined : matchingCandidates[0]));
+      if (!targetModel)
+        throw new DbtError(
+          `Model ${node.name} references unknown${requestedVersion === undefined ? "" : ` version ${JSON.stringify(requestedVersion)} of`} model ${packageName ? `${packageName}.` : ""}${modelName}`,
+          { code: "REF_NOT_FOUND", filePath: node.originalFilePath },
+        );
       const partitionValue = targetModel.config.partitionBy ?? targetModel.config.partition_by;
-      const partitionConfig = typeof partitionValue === "object" && partitionValue !== null && !Array.isArray(partitionValue)
-        ? partitionValue as Record<string, unknown>
-        : {};
+      const partitionConfig =
+        typeof partitionValue === "object" && partitionValue !== null && !Array.isArray(partitionValue) ? (partitionValue as Record<string, unknown>) : {};
       const propagationTarget = targetModel.effectivePropagationTarget ?? targetModel.canonicalRelationAdapter;
-      const targetAdapterType = targetModel.adapter
-        ?? (targetModel.config.adapter === undefined
-          ? this.options.profile?.adapterType ?? adapter?.type
+      const targetAdapterType =
+        targetModel.adapter ??
+        (targetModel.config.adapter === undefined
+          ? (this.options.profile?.adapterType ?? adapter?.type)
           : adapterTypeForNode(targetModel, this.options.profile));
-      const targetProfile = this.options.profile && targetAdapterType
-        ? targetAdapterType === this.options.profile.adapterType ? this.options.profile : profileForAdapterType(this.options.profile, targetAdapterType)
-        : profile;
+      const targetProfile =
+        this.options.profile && targetAdapterType
+          ? targetAdapterType === this.options.profile.adapterType
+            ? this.options.profile
+            : profileForAdapterType(this.options.profile, targetAdapterType)
+          : profile;
       const relationOwnerAdapterType = propagationTarget === "bigquery" ? "bigquery" : targetAdapterType;
       const relationRenderingAdapterType = this.options.profile?.adapterType ?? adapter?.type;
-      const relationRenderingAdapter = (relationRenderingAdapterType ? this.options.adapters?.get(relationRenderingAdapterType) : undefined)
-        ?? adapter
-        ?? (relationOwnerAdapterType ? this.options.adapters?.get(relationOwnerAdapterType) : undefined);
-      const ingestionEventTime = (propagationTarget === "bigquery" || relationOwnerAdapterType === "bigquery")
-        && targetModel.config.materialized !== "ephemeral"
-        && (partitionConfig.time_ingestion_partitioning === true || partitionConfig.timeIngestionPartitioning === true)
-        && typeof targetModel.config.eventTime === "string"
-        && typeof partitionConfig.field === "string"
-        && partitionConfig.field.toLowerCase() === targetModel.config.eventTime.toLowerCase();
+      const relationRenderingAdapter =
+        (relationRenderingAdapterType ? this.options.adapters?.get(relationRenderingAdapterType) : undefined) ??
+        adapter ??
+        (relationOwnerAdapterType ? this.options.adapters?.get(relationOwnerAdapterType) : undefined);
+      const ingestionEventTime =
+        (propagationTarget === "bigquery" || relationOwnerAdapterType === "bigquery") &&
+        targetModel.config.materialized !== "ephemeral" &&
+        (partitionConfig.time_ingestion_partitioning === true || partitionConfig.timeIngestionPartitioning === true) &&
+        typeof targetModel.config.eventTime === "string" &&
+        typeof partitionConfig.field === "string" &&
+        partitionConfig.field.toLowerCase() === targetModel.config.eventTime.toLowerCase();
       const eventTimeColumn = ingestionEventTime ? "_PARTITIONTIME" : targetModel.config.eventTime;
       const ref: DbtRef = packageName
-        ? (requestedVersion === undefined ? [modelName, packageName] : [modelName, packageName, requestedVersion])
-        : (requestedVersion === undefined ? [modelName] : [modelName, undefined, requestedVersion]);
+        ? requestedVersion === undefined
+          ? [modelName, packageName]
+          : [modelName, packageName, requestedVersion]
+        : requestedVersion === undefined
+          ? [modelName]
+          : [modelName, undefined, requestedVersion];
       if (!refs.some((entry) => JSON.stringify(entry) === JSON.stringify(ref))) refs.push(ref);
       const dependencyId = targetModel.uniqueId;
       if (!node.dependsOn.includes(dependencyId)) node.dependsOn.push(dependencyId);
@@ -4043,35 +4900,46 @@ export class TemplateRenderer {
         const quotedCteName = relationRenderingAdapter?.quote(cteName) ?? quoteIdentifier(cteName);
         return eventTimeRelation({ identifier: cteName }, "cte", relationOverride ?? quotedCteName, eventTimeColumn);
       }
-      const type = targetModel.config.materialized === "metric_view" ? "metric_view"
-        : targetModel.config.materialized === "view" || targetModel.config.materialized === "table_function" ? "view"
-        : targetModel.config.materialized === "materialized_view" ? "materialized_view"
-        : targetModel.config.materialized === "dictionary" ? "dictionary"
-        : targetModel.config.materialized === "streaming_table" ? "streaming_table"
-        : "table";
+      const type =
+        targetModel.config.materialized === "metric_view"
+          ? "metric_view"
+          : targetModel.config.materialized === "view" || targetModel.config.materialized === "table_function"
+            ? "view"
+            : targetModel.config.materialized === "materialized_view"
+              ? "materialized_view"
+              : targetModel.config.materialized === "dictionary"
+                ? "dictionary"
+                : targetModel.config.materialized === "streaming_table"
+                  ? "streaming_table"
+                  : "table";
       let localRelation: RelationParts = {
         database: targetModel.database ?? targetProfile?.database ?? null,
         schema: targetModel.schema || targetProfile?.schema || "main",
-        identifier: targetModel.alias
+        identifier: targetModel.alias,
       };
       const configQuotingValue = targetModel.config.quoting;
-      const configQuoting = typeof configQuotingValue === "object" && configQuotingValue !== null && !Array.isArray(configQuotingValue)
-        ? configQuotingValue as Record<string, unknown>
-        : {};
+      const configQuoting =
+        typeof configQuotingValue === "object" && configQuotingValue !== null && !Array.isArray(configQuotingValue)
+          ? (configQuotingValue as Record<string, unknown>)
+          : {};
       const defaultAdapterType = this.options.profile?.defaultAdapterType ?? this.options.profile?.adapterType ?? relationOwnerAdapterType;
       const effectiveRelationAdapterType = relationOwnerAdapterType ?? defaultAdapterType ?? adapter?.type ?? "duckdb";
-      const targetProjectQuoting = projectQuotingPolicyForAdapter(this.options.discovered.project.config, effectiveRelationAdapterType, defaultAdapterType ?? effectiveRelationAdapterType);
+      const targetProjectQuoting = projectQuotingPolicyForAdapter(
+        this.options.discovered.project.config,
+        effectiveRelationAdapterType,
+        defaultAdapterType ?? effectiveRelationAdapterType,
+      );
       const quoteByDefault = effectiveRelationAdapterType !== "snowflake" && effectiveRelationAdapterType !== "lakecompute";
       let targetQuotePolicy: Partial<RelationQuotePolicy> = {
-        database: typeof configQuoting.database === "boolean" ? configQuoting.database : targetProjectQuoting.database ?? quoteByDefault,
-        schema: typeof configQuoting.schema === "boolean" ? configQuoting.schema : targetProjectQuoting.schema ?? quoteByDefault,
-        identifier: typeof configQuoting.identifier === "boolean" ? configQuoting.identifier : targetProjectQuoting.identifier ?? quoteByDefault
+        database: typeof configQuoting.database === "boolean" ? configQuoting.database : (targetProjectQuoting.database ?? quoteByDefault),
+        schema: typeof configQuoting.schema === "boolean" ? configQuoting.schema : (targetProjectQuoting.schema ?? quoteByDefault),
+        identifier: typeof configQuoting.identifier === "boolean" ? configQuoting.identifier : (targetProjectQuoting.identifier ?? quoteByDefault),
       };
       if (propagationTarget === "databricks") {
         localRelation = {
           database: localRelation.database?.toLowerCase() ?? null,
           schema: localRelation.schema?.toLowerCase() ?? "main",
-          identifier: localRelation.identifier.toLowerCase()
+          identifier: localRelation.identifier.toLowerCase(),
         };
         targetQuotePolicy = { database: false, schema: false, identifier: false };
       }
@@ -4079,56 +4947,97 @@ export class TemplateRenderer {
       const stateRelation = this.options.deferredRelations?.get(targetModel.uniqueId);
       const selected = this.options.deferSelectedIds?.has(targetModel.uniqueId) ?? false;
       if (this.options.defer && stateRelation && !selected) {
-        const deferred = eventTimeRelation(stateRelation.relation, stateRelation.type ?? type, stateRelation.relationName, eventTimeColumn, targetQuotePolicy, relationRenderingAdapter);
+        const deferred = eventTimeRelation(
+          stateRelation.relation,
+          stateRelation.type ?? type,
+          stateRelation.relationName,
+          eventTimeColumn,
+          targetQuotePolicy,
+          relationRenderingAdapter,
+        );
         if (this.options.favorState) return deferred;
         if (this.options.execute && adapter) {
           const local = lookupRelation(localRelation);
-          if (!this.relationMetadataResults.has(relationKey(localRelation))) return eventTimeRelation(localRelation, type, undefined, eventTimeColumn, targetQuotePolicy, relationRenderingAdapter);
+          if (!this.relationMetadataResults.has(relationKey(localRelation)))
+            return eventTimeRelation(localRelation, type, undefined, eventTimeColumn, targetQuotePolicy, relationRenderingAdapter);
           if (!local) return deferred;
         }
       }
       return eventTimeRelation(localRelation, type, undefined, eventTimeColumn, targetQuotePolicy, relationRenderingAdapter);
     };
     const sourceFunction = (sourceName: unknown, tableName: unknown): DbtRelation => {
-      if (typeof sourceName !== "string" || typeof tableName !== "string") throw new DbtError("source() requires source and table names", { code: "INVALID_SOURCE_REF", filePath: node.originalFilePath });
+      if (typeof sourceName !== "string" || typeof tableName !== "string")
+        throw new DbtError("source() requires source and table names", { code: "INVALID_SOURCE_REF", filePath: node.originalFilePath });
       const definition = sourceDefinitions.get(`${node.packageName}.${sourceName}.${tableName}`);
-      if (!definition) throw new DbtError(`Model ${node.name} references unknown source ${sourceName}.${tableName}`, { code: "SOURCE_NOT_FOUND", filePath: node.originalFilePath });
+      if (!definition)
+        throw new DbtError(`Model ${node.name} references unknown source ${sourceName}.${tableName}`, {
+          code: "SOURCE_NOT_FOUND",
+          filePath: node.originalFilePath,
+        });
       const source: [string, string] = [sourceName, tableName];
       if (!sources.some((entry) => entry[0] === sourceName && entry[1] === tableName)) sources.push(source);
       const sourceNodeId = `source.${node.packageName}.${sourceName}.${tableName}`;
       if (!node.dependsOn.includes(sourceNodeId)) node.dependsOn.push(sourceNodeId);
       const relationOverride = this.options.relationOverrides?.get(sourceNodeId);
       const sourceNode = this.options.discovered.sources.find((candidate) => candidate.uniqueId === sourceNodeId);
-      const sourceAdapterType = sourceNode?.adapter
-        ?? (sourceNode?.config.adapter === undefined
-          ? this.options.profile?.adapterType ?? adapter?.type
+      const sourceAdapterType =
+        sourceNode?.adapter ??
+        (sourceNode?.config.adapter === undefined
+          ? (this.options.profile?.adapterType ?? adapter?.type)
           : adapterTypeForNode(sourceNode, this.options.profile));
-      const sourceProfile = this.options.profile && sourceAdapterType
-        ? sourceAdapterType === this.options.profile.adapterType ? this.options.profile : profileForAdapterType(this.options.profile, sourceAdapterType)
-        : profile;
+      const sourceProfile =
+        this.options.profile && sourceAdapterType
+          ? sourceAdapterType === this.options.profile.adapterType
+            ? this.options.profile
+            : profileForAdapterType(this.options.profile, sourceAdapterType)
+          : profile;
       const sourceRenderingAdapterType = this.options.profile?.adapterType ?? adapter?.type;
-      const sourceRenderingAdapter = (sourceRenderingAdapterType ? this.options.adapters?.get(sourceRenderingAdapterType) : undefined)
-        ?? adapter
-        ?? (sourceAdapterType ? this.options.adapters?.get(sourceAdapterType) : undefined);
-      const externalSourceLocation = sourceAdapterType === "duckdb" && sourceNode
-        ? duckdbExternalSourceLocation(sourceNode, definition, this.options.discovered.catalogs)
-        : undefined;
-      const sourceRelationAdapter = externalSourceLocation !== undefined && relationOverride === undefined && sourceAdapterType
-        ? this.options.adapters?.get(sourceAdapterType) ?? (adapter?.type === sourceAdapterType ? adapter : undefined)
-        : sourceRenderingAdapter;
+      const sourceRenderingAdapter =
+        (sourceRenderingAdapterType ? this.options.adapters?.get(sourceRenderingAdapterType) : undefined) ??
+        adapter ??
+        (sourceAdapterType ? this.options.adapters?.get(sourceAdapterType) : undefined);
+      const externalSourceLocation =
+        sourceAdapterType === "duckdb" && sourceNode ? duckdbExternalSourceLocation(sourceNode, definition, this.options.discovered.catalogs) : undefined;
+      const sourceRelationAdapter =
+        externalSourceLocation !== undefined && relationOverride === undefined && sourceAdapterType
+          ? (this.options.adapters?.get(sourceAdapterType) ?? (adapter?.type === sourceAdapterType ? adapter : undefined))
+          : sourceRenderingAdapter;
       const sourceQuoteByDefault = sourceAdapterType !== "snowflake" && sourceAdapterType !== "lakecompute";
-      const defaultAdapterType = this.options.profile?.defaultAdapterType ?? this.options.profile?.adapterType ?? sourceAdapterType ?? sourceRenderingAdapterType ?? "duckdb";
-      const sourceProjectQuoting = projectQuotingPolicyForAdapter(this.options.discovered.project.config, sourceAdapterType ?? defaultAdapterType, defaultAdapterType);
+      const defaultAdapterType =
+        this.options.profile?.defaultAdapterType ?? this.options.profile?.adapterType ?? sourceAdapterType ?? sourceRenderingAdapterType ?? "duckdb";
+      const sourceProjectQuoting = projectQuotingPolicyForAdapter(
+        this.options.discovered.project.config,
+        sourceAdapterType ?? defaultAdapterType,
+        defaultAdapterType,
+      );
       const sourceQuotePolicy: Partial<RelationQuotePolicy> = {
         database: sourceNode?.quoting?.database ?? sourceProjectQuoting.database ?? sourceQuoteByDefault,
         schema: sourceNode?.quoting?.schema ?? sourceProjectQuoting.schema ?? sourceQuoteByDefault,
-        identifier: sourceNode?.quoting?.identifier ?? sourceProjectQuoting.identifier ?? sourceQuoteByDefault
+        identifier: sourceNode?.quoting?.identifier ?? sourceProjectQuoting.identifier ?? sourceQuoteByDefault,
       };
-      return eventTimeRelation({
-        database: (sourceNode ? sourceCatalogName(sourceNode) : undefined) ?? sourceNode?.database ?? definition.database ?? sourceProfile?.database ?? null,
-        schema: sourceNode?.schema ?? definition.schema ?? sourceProfile?.schema ?? "main",
-        identifier: sourceNode?.identifier ?? definition.identifier
-      }, null, relationOverride ?? externalSourceLocation, definition.eventTime, sourceQuotePolicy, sourceRelationAdapter);
+      const sourceCatalogReference = sourceNode ? sourceCatalogReferenceName(sourceNode) : undefined;
+      const sourceCatalogNameValue = sourceNode ? sourceCatalogName(sourceNode, this.options.discovered.catalogs, sourceAdapterType) : undefined;
+      const sourceCatalog = sourceCatalogReference
+        ? this.options.discovered.catalogs.find((entry) => entry.name.toLowerCase() === sourceCatalogReference.toLowerCase())
+        : undefined;
+      const sourceCatalogConfig = sourceCatalog?.config.duckdb ?? sourceCatalog?.config.default;
+      const defaultCatalogSchema =
+        sourceAdapterType === "duckdb" && typeof sourceCatalogConfig?.default_schema === "string" ? sourceCatalogConfig.default_schema.trim() : undefined;
+      return eventTimeRelation(
+        {
+          database: sourceCatalogNameValue ?? sourceNode?.database ?? definition.database ?? sourceProfile?.database ?? null,
+          schema:
+            defaultCatalogSchema && sourceNode?.schemaExplicit !== true
+              ? defaultCatalogSchema
+              : (sourceNode?.schema ?? definition.schema ?? sourceProfile?.schema ?? "main"),
+          identifier: sourceNode?.identifier ?? definition.identifier,
+        },
+        null,
+        relationOverride ?? externalSourceLocation,
+        definition.eventTime,
+        sourceQuotePolicy,
+        sourceRelationAdapter,
+      );
     };
     const functionFunction = (nameValue: unknown, packageValue?: unknown): string => {
       if (typeof nameValue !== "string" || nameValue.trim().length === 0) {
@@ -4136,11 +5045,12 @@ export class TemplateRenderer {
       }
       const requestedPackage = typeof packageValue === "string" ? packageValue : undefined;
       const candidates = models.filter((candidate) => candidate.resourceType === "function" && candidate.name === nameValue);
-      const functionNode = candidates.find((candidate) => candidate.packageName === (requestedPackage ?? node.packageName))
-        ?? (requestedPackage === undefined ? candidates.find((candidate) => candidate.packageName === this.options.discovered.project.config.name) : undefined)
-        ?? (requestedPackage === undefined && candidates.length === 1 ? candidates[0] : undefined);
-      const deferredEntry = [...(this.options.deferredRelations?.entries() ?? [])].find(([, entry]) =>
-        entry.type === "function" && entry.name === nameValue && (requestedPackage === undefined || entry.packageName === requestedPackage)
+      const functionNode =
+        candidates.find((candidate) => candidate.packageName === (requestedPackage ?? node.packageName)) ??
+        (requestedPackage === undefined ? candidates.find((candidate) => candidate.packageName === this.options.discovered.project.config.name) : undefined) ??
+        (requestedPackage === undefined && candidates.length === 1 ? candidates[0] : undefined);
+      const deferredEntry = [...(this.options.deferredRelations?.entries() ?? [])].find(
+        ([, entry]) => entry.type === "function" && entry.name === nameValue && (requestedPackage === undefined || entry.packageName === requestedPackage),
       );
       if (!functionNode) {
         if (this.options.defer && deferredEntry) {
@@ -4156,7 +5066,7 @@ export class TemplateRenderer {
       const localRelation: RelationParts = {
         database: functionNode.database ?? profile?.database ?? null,
         schema: functionNode.schema || profile?.schema || "main",
-        identifier: functionNode.alias
+        identifier: functionNode.alias,
       };
       const stateRelation = this.options.deferredRelations?.get(functionNode.uniqueId);
       const selected = this.options.deferSelectedIds?.has(functionNode.uniqueId) ?? false;
@@ -4167,10 +5077,7 @@ export class TemplateRenderer {
     };
     const getWhereSubquery = (value: unknown): string => {
       const parts = relationPartsFrom(value);
-      const relation = value instanceof DbtRelation
-        ? value.render()
-        : typeof value === "string" ? value
-          : parts ? relationSql(parts, adapter) : "";
+      const relation = value instanceof DbtRelation ? value.render() : typeof value === "string" ? value : parts ? relationSql(parts, adapter) : "";
       if (!relation) throw new DbtError("get_where_subquery() requires a relation", { code: "INVALID_DATA_TEST_CONFIG", filePath: node.originalFilePath });
       const override = node.testType === "generic" ? node.testConfigOverrides : undefined;
       const whereValue = override && Object.hasOwn(override, "where") ? override.where : config.where;
@@ -4196,10 +5103,12 @@ export class TemplateRenderer {
       return defaultSchema;
     };
     const graphSources = this.graph.sources as Record<string, Record<string, unknown>>;
-    const storedModel = this.graphNodes[node.uniqueId] ?? graphSources[node.uniqueId] ?? { name: node.name, resource_type: node.resourceType, unique_id: node.uniqueId };
-    const storedModelConfig = typeof storedModel.config === "object" && storedModel.config !== null && !Array.isArray(storedModel.config)
-      ? storedModel.config as Record<string, unknown>
-      : {};
+    const storedModel = this.graphNodes[node.uniqueId] ??
+      graphSources[node.uniqueId] ?? { name: node.name, resource_type: node.resourceType, unique_id: node.uniqueId };
+    const storedModelConfig =
+      typeof storedModel.config === "object" && storedModel.config !== null && !Array.isArray(storedModel.config)
+        ? (storedModel.config as Record<string, unknown>)
+        : {};
     const currentModel = {
       ...storedModel,
       database: node.database,
@@ -4207,20 +5116,23 @@ export class TemplateRenderer {
       alias: node.alias,
       tags: node.tags,
       config: { ...storedModelConfig, ...config },
-      batch: this.options.microbatch ? {
-        id: this.options.microbatch.id,
-        event_time_start: microbatchJinjaDateTime(this.options.microbatch.eventTimeStart),
-        event_time_end: microbatchJinjaDateTime(this.options.microbatch.eventTimeEnd)
-      } : null
+      batch: this.options.microbatch
+        ? {
+            id: this.options.microbatch.id,
+            event_time_start: microbatchJinjaDateTime(this.options.microbatch.eventTimeStart),
+            event_time_end: microbatchJinjaDateTime(this.options.microbatch.eventTimeEnd),
+          }
+        : null,
     };
     const invocationFlags = flagsContext(this.options);
     const jinjaNamespaces = new WeakSet<object>();
     const debugCallback = function (this: RuntimeJinjaContext, ...args: unknown[]): string {
       if (process.env.DBT_ENGINE_MACRO_DEBUGGING?.trim().toLowerCase() !== "write") return "";
       const debugArgument = args[args.length - 1];
-      const frame = typeof debugArgument === "object" && debugArgument !== null && Object.hasOwn(debugArgument, dbtDebugFrameMarker)
-        ? (debugArgument as Record<string, unknown>)[dbtDebugFrameMarker]
-        : undefined;
+      const frame =
+        typeof debugArgument === "object" && debugArgument !== null && Object.hasOwn(debugArgument, dbtDebugFrameMarker)
+          ? (debugArgument as Record<string, unknown>)[dbtDebugFrameMarker]
+          : undefined;
       return jinjaDebugSnapshot(this, frame);
     };
     dbtDebugCallbacks.add(debugCallback);
@@ -4237,7 +5149,10 @@ export class TemplateRenderer {
       dict: createJinjaDictFunction(),
       dbt_namespace_set: (targetValue: unknown, attributeValue: unknown, value: unknown) => {
         if (typeof targetValue !== "object" || targetValue === null || !jinjaNamespaces.has(targetValue)) {
-          throw new DbtError("Jinja namespace attribute assignment requires an object created by namespace()", { code: "INVALID_JINJA_NAMESPACE_ASSIGNMENT", filePath: node.originalFilePath });
+          throw new DbtError("Jinja namespace attribute assignment requires an object created by namespace()", {
+            code: "INVALID_JINJA_NAMESPACE_ASSIGNMENT",
+            filePath: node.originalFilePath,
+          });
         }
         Object.defineProperty(targetValue, String(attributeValue), { configurable: true, enumerable: true, writable: true, value });
         return null;
@@ -4268,11 +5183,11 @@ export class TemplateRenderer {
         type_boolean: () => "BOOLEAN",
         type_timestamp: () => "TIMESTAMP",
         type_date: () => "DATE",
-        concat: (values: unknown) => Array.isArray(values) ? `concat(${values.map(String).join(", ")})` : `concat(${String(values)})`,
+        concat: (values: unknown) => (Array.isArray(values) ? `concat(${values.map(String).join(", ")})` : `concat(${String(values)})`),
         hash: (value: unknown) => `md5(${String(value)})`,
         safe_cast: (value: unknown, type: unknown) => `try_cast(${String(value)} as ${String(type)})`,
         date: (value: unknown) => `cast(${String(value)} as date)`,
-        current_timestamp: () => "current_timestamp"
+        current_timestamp: () => "current_timestamp",
       },
       equals: (left: unknown, right: unknown) => {
         const leftSql = String(left);
@@ -4284,27 +5199,44 @@ export class TemplateRenderer {
       },
       api: { Relation: { create: relationCreate } },
       info_schema: (value?: unknown) => {
-        const name = typeof value === "string" ? value.trim().replace(/^dbt\./i, "").toLowerCase() : "";
+        const name =
+          typeof value === "string"
+            ? value
+                .trim()
+                .replace(/^dbt\./i, "")
+                .toLowerCase()
+            : "";
         const relation = this.options.infoSchemaTables?.get(name);
         if (!relation) {
           const available = [...(this.options.infoSchemaTables?.keys() ?? [])].sort();
-          throw new DbtError(`Information Schema view ${JSON.stringify(name || value)} is not available. Available views: ${available.join(", ") || "none"}`, { code: "INFO_SCHEMA_VIEW_NOT_FOUND", filePath: node.originalFilePath });
+          throw new DbtError(`Information Schema view ${JSON.stringify(name || value)} is not available. Available views: ${available.join(", ") || "none"}`, {
+            code: "INFO_SCHEMA_VIEW_NOT_FOUND",
+            filePath: node.originalFilePath,
+          });
         }
         return adapter?.quote(relation) ?? quoteIdentifier(relation);
       },
       target,
       schema: profile?.schema ?? node.schema,
-      this: relationObject(currentRelation,
-        node.config.materialized === "metric_view" ? "metric_view"
-          : node.config.materialized === "view" || node.config.materialized === "external" || node.config.materialized === "table_function" ? "view"
-          : node.config.materialized === "materialized_view" ? "materialized_view"
-          : node.config.materialized === "dictionary" ? "dictionary"
-          : node.config.materialized === "streaming_table" ? "streaming_table"
-          : node.config.materialized === "ephemeral" ? "cte"
-          : "table",
+      this: relationObject(
+        currentRelation,
+        node.config.materialized === "metric_view"
+          ? "metric_view"
+          : node.config.materialized === "view" || node.config.materialized === "external" || node.config.materialized === "table_function"
+            ? "view"
+            : node.config.materialized === "materialized_view"
+              ? "materialized_view"
+              : node.config.materialized === "dictionary"
+                ? "dictionary"
+                : node.config.materialized === "streaming_table"
+                  ? "streaming_table"
+                  : node.config.materialized === "ephemeral"
+                    ? "cte"
+                    : "table",
         this.options.thisOverride,
         undefined,
-        emptyRelationRendering(currentRelation, useV2EmptySqlRewrite)),
+        emptyRelationRendering(currentRelation, useV2EmptySqlRewrite),
+      ),
       model: currentModel,
       node: currentModel,
       connection_name: this.options.threadId ?? "Thread-1",
@@ -4320,26 +5252,10 @@ export class TemplateRenderer {
       now: () => Date.now() / 1000,
       thread_id: this.options.threadId ?? "Thread-1",
       dbt_metadata_envs: dbtMetadataEnvs(),
-      fromjson: (...args: unknown[]) => serializeWithDefault(
-        positionalOrKeyword(args, 1, "default"),
-        () => JSON.parse(String(args[0])) as unknown,
-        "fromjson"
-      ),
-      fromyaml: (...args: unknown[]) => serializeWithDefault(
-        positionalOrKeyword(args, 1, "default"),
-        () => parseYaml(String(args[0])) as unknown,
-        "fromyaml"
-      ),
-      tojson: (...args: unknown[]) => serializeWithDefault(
-        positionalOrKeyword(args, 1, "default"),
-        () => JSON.stringify(args[0]) ?? "null",
-        "tojson"
-      ),
-      toyaml: (...args: unknown[]) => serializeWithDefault(
-        positionalOrKeyword(args, 1, "default"),
-        () => stringifyYaml(args[0], { lineWidth: 0 }),
-        "toyaml"
-      ),
+      fromjson: (...args: unknown[]) => serializeWithDefault(positionalOrKeyword(args, 1, "default"), () => JSON.parse(String(args[0])) as unknown, "fromjson"),
+      fromyaml: (...args: unknown[]) => serializeWithDefault(positionalOrKeyword(args, 1, "default"), () => parseYaml(String(args[0])) as unknown, "fromyaml"),
+      tojson: (...args: unknown[]) => serializeWithDefault(positionalOrKeyword(args, 1, "default"), () => JSON.stringify(args[0]) ?? "null", "tojson"),
+      toyaml: (...args: unknown[]) => serializeWithDefault(positionalOrKeyword(args, 1, "default"), () => stringifyYaml(args[0], { lineWidth: 0 }), "toyaml"),
       local_md5: (value: unknown) => createHash("md5").update(String(value)).digest("hex"),
       set: (...args: unknown[]) => {
         const fallback = positionalOrKeyword(args, 1, "default");
@@ -4354,9 +5270,8 @@ export class TemplateRenderer {
       set_strict: (value: unknown) => [...new Set(iterableValues(value, "set_strict"))],
       zip: (...args: unknown[]) => {
         const keywords = args.at(-1);
-        const values = typeof keywords === "object" && keywords !== null && !Array.isArray(keywords) && Object.hasOwn(keywords, "default")
-          ? args.slice(0, -1)
-          : args;
+        const values =
+          typeof keywords === "object" && keywords !== null && !Array.isArray(keywords) && Object.hasOwn(keywords, "default") ? args.slice(0, -1) : args;
         const fallback = positionalOrKeyword(args, values.length, "default");
         try {
           if (values.length === 0) return [];
@@ -4385,34 +5300,46 @@ export class TemplateRenderer {
       doc: (...args: unknown[]) => {
         const name = args[0];
         const requestedPackage = positionalOrKeyword(args, 1, "package");
-        if (typeof name !== "string") throw new DbtError("doc() requires a documentation block name", { code: "DOC_BLOCK_NOT_FOUND", filePath: node.originalFilePath });
+        if (typeof name !== "string")
+          throw new DbtError("doc() requires a documentation block name", { code: "DOC_BLOCK_NOT_FOUND", filePath: node.originalFilePath });
         const block = findDocsBlock(
           this.options.discovered.docs,
           name,
           node.packageName,
           this.options.discovered.project.config.name,
-          typeof requestedPackage === "string" ? requestedPackage : undefined
+          typeof requestedPackage === "string" ? requestedPackage : undefined,
         );
-        if (!block) throw new DbtError(`Documentation block ${JSON.stringify(name)} was not found`, { code: "DOC_BLOCK_NOT_FOUND", filePath: node.originalFilePath });
+        if (!block)
+          throw new DbtError(`Documentation block ${JSON.stringify(name)} was not found`, { code: "DOC_BLOCK_NOT_FOUND", filePath: node.originalFilePath });
         return block.contents;
       },
       env_var: (...args: unknown[]) => {
         const name = args[0];
         const fallback = positionalOrKeyword(args, 1, "default");
-        if (typeof name !== "string") throw new DbtError("env_var() requires an environment variable name", { code: "INVALID_ENV_VAR", filePath: node.originalFilePath });
+        if (typeof name !== "string")
+          throw new DbtError("env_var() requires an environment variable name", { code: "INVALID_ENV_VAR", filePath: node.originalFilePath });
         if (isDbtSecretEnvironmentVariable(name)) {
-          throw new DbtError("Secret environment variables are only available in profiles.yml and package configuration", { code: "SECRET_ENV_VAR_NOT_ALLOWED", filePath: node.originalFilePath });
+          throw new DbtError("Secret environment variables are only available in profiles.yml and package configuration", {
+            code: "SECRET_ENV_VAR_NOT_ALLOWED",
+            filePath: node.originalFilePath,
+          });
         }
         if (!this.options.discovered.projectEnvVars.includes(name)) this.options.discovered.projectEnvVars.push(name);
-        const value = this.options.environmentVariables && Object.hasOwn(this.options.environmentVariables, name)
-          ? this.options.environmentVariables[name]
-          : process.env[name];
+        const value =
+          this.options.environmentVariables && Object.hasOwn(this.options.environmentVariables, name)
+            ? this.options.environmentVariables[name]
+            : process.env[name];
         if (value !== undefined) return value;
         if (fallback !== undefined) return fallback;
         throw new DbtError(`Environment variable ${JSON.stringify(name)} was not set`, { code: "MISSING_ENV_VAR", filePath: node.originalFilePath });
       },
       log: (...args: unknown[]) => {
-        writeJinjaLog(this.options.discovered.project.root, String(args[0] ?? ""), positionalOrKeyword(args, 1, "info") === true, positionalOrKeyword(args, 1, "info") === true);
+        writeJinjaLog(
+          this.options.discovered.project.root,
+          String(args[0] ?? ""),
+          positionalOrKeyword(args, 1, "info") === true,
+          positionalOrKeyword(args, 1, "info") === true,
+        );
         return "";
       },
       print: (...args: unknown[]) => {
@@ -4425,9 +5352,11 @@ export class TemplateRenderer {
         if (macroCallDepth > 0) throw new MacroReturnSignal(value);
         return value;
       },
-      is_incremental: () => typeof this.options.macroOverrides?.is_incremental === "boolean"
-        ? this.options.macroOverrides.is_incremental
-        : (node.config.materialized === "incremental" || node.config.materialized === "distributed_incremental") && this.options.incrementalModels?.has(node.uniqueId) === true,
+      is_incremental: () =>
+        typeof this.options.macroOverrides?.is_incremental === "boolean"
+          ? this.options.macroOverrides.is_incremental
+          : (node.config.materialized === "incremental" || node.config.materialized === "distributed_incremental") &&
+            this.options.incrementalModels?.has(node.uniqueId) === true,
       run_query: (...args: unknown[]) => {
         if (typeof args[0] !== "string" && !(args[0] instanceof String)) return null;
         const query = String(args[0]).trim();
@@ -4450,14 +5379,15 @@ export class TemplateRenderer {
         const keywordArguments = args.at(-1);
         const fetchResult = positionalOrKeyword(args, 1, "fetch_result") === true;
         const autoBegin = positionalOrKeyword(args, 2, "auto_begin") !== false;
-        const caller = typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments)
-          ? (keywordArguments as Record<string, unknown>).caller
-          : undefined;
+        const caller =
+          typeof keywordArguments === "object" && keywordArguments !== null && !Array.isArray(keywordArguments)
+            ? (keywordArguments as Record<string, unknown>).caller
+            : undefined;
         const query = typeof caller === "function" ? finalizeEmptyAliases(String((caller as () => unknown)()).trim()) : "";
         if (this.options.symbolicIntrospection) {
           this.statementResults.set(name, {
             response: {},
-            table: queryResultTable({ columns: ["your_column"], rows: [["your_value"]], rowCount: 1 })
+            table: queryResultTable({ columns: ["your_column"], rows: [["your_value"]], rowCount: 1 }),
           });
           return "";
         }
@@ -4470,15 +5400,11 @@ export class TemplateRenderer {
         queueStatement(name, query, fetchResult, autoBegin);
         return "";
       },
-      load_result: (name: unknown) => typeof name === "string" ? this.statementResults.get(name) : undefined,
+      load_result: (name: unknown) => (typeof name === "string" ? this.statementResults.get(name) : undefined),
       store_result: (name: unknown, response: unknown, table: unknown) => {
         if (typeof name !== "string") return "";
-        const normalizedResponse = typeof response === "object" && response !== null && !Array.isArray(response)
-          ? response as Record<string, unknown>
-          : {};
-        const normalizedTable = typeof table === "object" && table !== null && !Array.isArray(table)
-          ? table as Record<string, unknown>
-          : null;
+        const normalizedResponse = typeof response === "object" && response !== null && !Array.isArray(response) ? (response as Record<string, unknown>) : {};
+        const normalizedTable = typeof table === "object" && table !== null && !Array.isArray(table) ? (table as Record<string, unknown>) : null;
         this.statementResults.set(name, { response: normalizedResponse, table: normalizedTable });
         return "";
       },
@@ -4505,8 +5431,8 @@ export class TemplateRenderer {
           if (typeof identifier !== "string") return [];
           return columnsInRelation({
             database: profile?.database ?? null,
-            schema: typeof schema === "string" ? schema : profile?.schema ?? node.schema,
-            identifier
+            schema: typeof schema === "string" ? schema : (profile?.schema ?? node.schema),
+            identifier,
           });
         },
         already_exists: (...args: unknown[]) => {
@@ -4515,22 +5441,24 @@ export class TemplateRenderer {
           if (typeof identifier !== "string") return false;
           const parts: RelationParts = {
             database: profile?.database ?? null,
-            schema: typeof schema === "string" ? schema : profile?.schema ?? node.schema,
-            identifier
+            schema: typeof schema === "string" ? schema : (profile?.schema ?? node.schema),
+            identifier,
           };
           return lookupRelation(parts) !== null;
         },
         dispatch: (name: string) => name,
         begin: () => queueTransactionAction("begin"),
         commit: () => queueTransactionAction("commit"),
-        rollback: () => queueTransactionAction("rollback")
+        rollback: () => queueTransactionAction("rollback"),
       },
       exceptions: {
-        raise_compiler_error: (message: unknown) => { throw new DbtError(String(message), { code: "COMPILER_ERROR", filePath: node.originalFilePath }); },
+        raise_compiler_error: (message: unknown) => {
+          throw new DbtError(String(message), { code: "COMPILER_ERROR", filePath: node.originalFilePath });
+        },
         warn: (message: unknown) => {
           emitDbtWarning("JinjaLogWarning", String(message));
           return "";
-        }
+        },
       },
       modules: dbtJinjaModules,
       validation: dbtValidationModule,
@@ -4543,26 +5471,21 @@ export class TemplateRenderer {
         const insideTransaction = requestedInsideTransaction !== false;
         const hooks = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
         const applicableHooks = hooks.filter((hook) => {
-          const transaction = typeof hook === "object" && hook !== null && !Array.isArray(hook)
-            ? (hook as Record<string, unknown>).transaction
-            : undefined;
+          const transaction = typeof hook === "object" && hook !== null && !Array.isArray(hook) ? (hook as Record<string, unknown>).transaction : undefined;
           const hookInsideTransaction = transaction === undefined ? true : transaction === true;
           return !hasTransactionFilter || hookInsideTransaction === insideTransaction;
         });
         if (hasTransactionFilter && !insideTransaction && applicableHooks.length > 0 && transactionScheduledOpen) queueTransactionAction("commit");
         let hookIndex = 0;
         for (const hook of applicableHooks) {
-          const hookTransaction = typeof hook === "object" && hook !== null && !Array.isArray(hook)
-            ? (hook as Record<string, unknown>).transaction
-            : undefined;
-          const hookInsideTransaction = hasTransactionFilter
-            ? insideTransaction
-            : hookTransaction === undefined ? true : hookTransaction === true;
-          const script = typeof hook === "string"
-            ? hook
-            : typeof hook === "object" && hook !== null && typeof (hook as Record<string, unknown>).sql === "string"
-              ? String((hook as Record<string, unknown>).sql)
-              : "";
+          const hookTransaction = typeof hook === "object" && hook !== null && !Array.isArray(hook) ? (hook as Record<string, unknown>).transaction : undefined;
+          const hookInsideTransaction = hasTransactionFilter ? insideTransaction : hookTransaction === undefined ? true : hookTransaction === true;
+          const script =
+            typeof hook === "string"
+              ? hook
+              : typeof hook === "object" && hook !== null && typeof (hook as Record<string, unknown>).sql === "string"
+                ? String((hook as Record<string, unknown>).sql)
+                : "";
           if (!script.trim()) continue;
           const renderedHook = this.render(node, script, contextOverrides ?? this.options.contextOverrides, true, false, undefined, true);
           const query = renderedHook.sql.trim();
@@ -4576,7 +5499,7 @@ export class TemplateRenderer {
         return "";
       },
       ...(this.options.contextOverrides ?? {}),
-      ...(contextOverrides ?? {})
+      ...(contextOverrides ?? {}),
     };
 
     try {
@@ -4588,36 +5511,59 @@ export class TemplateRenderer {
         adapterType,
         this.macros,
         this.options.discovered.project.config.name,
-        this.options.discovered.project.config.dispatch
+        this.options.discovered.project.config.dispatch,
       );
       const templateExtensions = (this.environment as nunjucks.Environment & { extensionsList?: nunjucks.Extension[] }).extensionsList ?? [];
       warnForNestedJinjaReturns(template, templateExtensions);
       let nativeReturnValue: unknown;
       let hasNativeReturnValue = false;
       const capture = captureMacroReturn
-        ? (value: unknown): void => { nativeReturnValue = value; hasNativeReturnValue = true; }
+        ? (value: unknown): void => {
+            nativeReturnValue = value;
+            hasNativeReturnValue = true;
+          }
         : undefined;
-      const sql = renderWithNativeMacroReturns(() => this.environment.renderString(template, context), capture);
+      const renderedTemplate = new nunjucks.Template(template, this.environment, node.originalFilePath);
+      const sql = renderWithNativeMacroReturns(() => renderedTemplate.render(context), capture);
       const finalizedSql = finalizeEmptyAliases(sql);
-      const renderedConfig = node.resourceType === "test" && node.testType === "generic" && node.testConfigOverrides
-        ? mergeDataTestConfig(node.testConfigBase ?? {}, config, node.testConfigOverrides)
-        : config;
-      const resolvedConfig = node.resourceType === "model"
-        ? resolveCatalogModelConfig(renderedConfig, this.options.discovered.catalogs, profile?.adapterType, node.originalFilePath)
-        : renderedConfig;
+      const renderedConfig =
+        node.resourceType === "test" && node.testType === "generic" && node.testConfigOverrides
+          ? mergeDataTestConfig(node.testConfigBase ?? {}, config, node.testConfigOverrides)
+          : config;
+      const resolvedConfig =
+        node.resourceType === "model"
+          ? resolveCatalogModelConfig(
+              renderedConfig,
+              this.options.discovered.catalogs,
+              node.adapter ?? adapterTypeForNode(node, profile),
+              node.originalFilePath,
+            )
+          : renderedConfig;
       return {
-        sql: preserveWhitespace ? finalizedSql : finalizedSql.trim(), runQueries: runQueries.map((query) => finalizeEmptyAliases(query)), refs, sources, functionRefs, config: resolvedConfig,
-        ...(hasNativeReturnValue ? { nativeReturnValue } : {})
+        sql: preserveWhitespace ? finalizedSql : finalizedSql.trim(),
+        runQueries: runQueries.map((query) => finalizeEmptyAliases(query)),
+        refs,
+        sources,
+        functionRefs,
+        config: resolvedConfig,
+        ...(hasNativeReturnValue ? { nativeReturnValue } : {}),
       };
     } catch (error) {
       if (error instanceof DbtError) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      throw new DbtError(`Could not render ${node.originalFilePath}: ${message}`, { code: "TEMPLATE_RENDER_ERROR", filePath: node.originalFilePath, cause: error });
+      const templatePathPrefix = `(${node.originalFilePath})`;
+      const detail = message.startsWith(templatePathPrefix) ? message.slice(templatePathPrefix.length).trimStart() : message;
+      throw new DbtError(`Could not render ${node.originalFilePath}: ${detail}`, {
+        code: "TEMPLATE_RENDER_ERROR",
+        filePath: node.originalFilePath,
+        cause: error,
+      });
     }
   }
 
   async renderExecuting(node: DbtNode, source = node.rawCode, contextOverrides?: Record<string, unknown>): Promise<RenderedModel> {
-    if (!this.options.execute) throw new DbtError("Execution rendering requires execute mode", { code: "RENDER_EXECUTION_REQUIRED", filePath: node.originalFilePath });
+    if (!this.options.execute)
+      throw new DbtError("Execution rendering requires execute mode", { code: "RENDER_EXECUTION_REQUIRED", filePath: node.originalFilePath });
     const adapter = this.options.adapter;
     if (!adapter) throw new DbtError("Execution rendering requires a database adapter", { code: "ADAPTER_NOT_FOUND", filePath: node.originalFilePath });
     this.queryResults.clear();
@@ -4638,10 +5584,18 @@ export class TemplateRenderer {
       for (const operation of operations) {
         if (operation.kind === "query") {
           executedQueries += 1;
-          if (executedQueries > 100) throw new DbtError("Jinja rendering for " + node.name + " produced more than 100 distinct run_query statements", { code: "RUN_QUERY_LIMIT", filePath: node.originalFilePath });
+          if (executedQueries > 100)
+            throw new DbtError("Jinja rendering for " + node.name + " produced more than 100 distinct run_query statements", {
+              code: "RUN_QUERY_LIMIT",
+              filePath: node.originalFilePath,
+            });
         } else {
           executedAdapterRequests += 1;
-          if (executedAdapterRequests > 100) throw new DbtError("Jinja rendering for " + node.name + " requested more than 100 distinct adapter operations", { code: "JINJA_ADAPTER_REQUEST_LIMIT", filePath: node.originalFilePath });
+          if (executedAdapterRequests > 100)
+            throw new DbtError("Jinja rendering for " + node.name + " requested more than 100 distinct adapter operations", {
+              code: "JINJA_ADAPTER_REQUEST_LIMIT",
+              filePath: node.originalFilePath,
+            });
         }
         await operation.run();
       }
@@ -4649,13 +5603,17 @@ export class TemplateRenderer {
     }
   }
 
-  renderYamlWithNativeValues(node: DbtNode, source: string, contextOverrides?: Record<string, unknown>): { sql: string; nativeValues: ReadonlyMap<string, unknown> } {
+  renderYamlWithNativeValues(
+    node: DbtNode,
+    source: string,
+    contextOverrides?: Record<string, unknown>,
+  ): { sql: string; nativeValues: ReadonlyMap<string, unknown> } {
     const nativeValues = new Map<string, unknown>();
     this.yamlNativeCaptures = nativeValues;
     try {
       return {
         sql: this.render(node, source, contextOverrides, false, true).sql,
-        nativeValues
+        nativeValues,
       };
     } finally {
       this.yamlNativeCaptures = undefined;
@@ -4768,7 +5726,7 @@ function captureYamlJinjaOutputs(source: string): { source: string; hasOutputs: 
         replacements.push({
           start: index,
           end: expression.closeEnd,
-          source: `${opening}${leadingWhitespace}${expressionBody} | __dbt_native_yaml_capture(${JSON.stringify(marker)})${trailingWhitespace}${closing}`
+          source: `${opening}${leadingWhitespace}${expressionBody} | __dbt_native_yaml_capture(${JSON.stringify(marker)})${trailingWhitespace}${closing}`,
         });
       }
     }
@@ -4815,7 +5773,7 @@ function renderCapturedYamlOutputs(source: string, values: ReadonlyMap<string, u
     }
     return text;
   };
-  let document;
+  let document: ReturnType<typeof parseDocument>;
   try {
     document = parseDocument(source, { uniqueKeys: true, prettyErrors: true });
   } catch {
@@ -4832,16 +5790,19 @@ function renderCapturedYamlOutputs(source: string, values: ReadonlyMap<string, u
         const containsMarker = [...values.keys()].some((candidate) => marker.includes(candidate));
         if (!exactMarker && !containsMarker) return;
         const nativeValue = exactMarker ? exactValue : renderAsText(marker);
-        const value = key !== "key" && exactMarker && shouldRenderYamlValueNatively(yamlKeypath(path))
-          ? dbtNativeYamlValue(nativeValue)
-          : exactMarker ? jinjaOutputString(nativeValue) : nativeValue;
+        const value =
+          key !== "key" && exactMarker && shouldRenderYamlValueNatively(yamlKeypath(path))
+            ? dbtNativeYamlValue(nativeValue)
+            : exactMarker
+              ? jinjaOutputString(nativeValue)
+              : nativeValue;
         const replacement = document.createNode(value, { flow: true, keepUndefined: true });
         if (node.comment !== undefined) replacement.comment = node.comment;
         if (node.commentBefore !== undefined) replacement.commentBefore = node.commentBefore;
         if (node.spaceBefore !== undefined) replacement.spaceBefore = node.spaceBefore;
         if (node.anchor && "anchor" in replacement) replacement.anchor = node.anchor;
         return replacement;
-      }
+      },
     });
     return renderAsText(document.toString());
   } catch {
@@ -4894,16 +5855,16 @@ export class ProjectYamlRenderer {
       disabledSavedQueries: [],
       checks: [],
       disabledChecks: [],
-      warnings: []
+      warnings: [],
     };
     this.renderer = new TemplateRenderer({
       discovered: this.discovered,
-      ...(options.variables ? { variables: options.variables } : {})
+      ...(options.variables ? { variables: options.variables } : {}),
     });
     this.target = {
       ...(options.target ?? {}),
       name: options.targetName ?? options.target?.name ?? "default",
-      type: options.target?.type ?? "duckdb"
+      type: options.target?.type ?? "duckdb",
     };
   }
 
@@ -4916,8 +5877,7 @@ export class ProjectYamlRenderer {
   }
 
   private renderInternal(source: string, filePath: string, packageName: string, nativeYamlValues: boolean): string {
-    const packageProject = this.discovered.resourceProjects.find((candidate) => candidate.config.name === packageName)
-      ?? this.discovered.project;
+    const packageProject = this.discovered.resourceProjects.find((candidate) => candidate.config.name === packageName) ?? this.discovered.project;
     const nodeName = "__yaml__";
     const node: DbtNode = {
       name: nodeName,
@@ -4940,32 +5900,41 @@ export class ProjectYamlRenderer {
       columns: [],
       tags: [],
       checksum: { name: "sha256", checksum: createHash("sha256").update(source).digest("hex") },
-      language: "sql"
+      language: "sql",
     };
-    const unavailable = (name: string): (() => never) => () => {
-      throw new DbtError(`${name}() is not available in properties.yml or selectors.yml`, {
-        code: "JINJA_CONTEXT_NOT_AVAILABLE",
-        filePath
-      });
-    };
-    const metricFlowTemplate = (name: "Dimension" | "TimeDimension" | "Entity" | "Metric") => (...args: unknown[]): string => {
-      if (typeof args[0] !== "string") throw new DbtError(`${name}() requires a string name in properties.yml or selectors.yml`, { code: "INVALID_SAVED_QUERY", filePath });
-      if (name === "Metric") {
-        const metricName = `'${args[0].replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
-        const groupBy = positionalOrKeyword(args, 1, "group_by");
-        if (groupBy === undefined) return `{{Metric(${metricName})}}`;
-        if (!Array.isArray(groupBy) || groupBy.some((value) => typeof value !== "string")) {
-          throw new DbtError("Metric() group_by in properties.yml or selectors.yml must be a list of entity names", { code: "INVALID_SAVED_QUERY", filePath });
+    const unavailable =
+      (name: string): (() => never) =>
+      () => {
+        throw new DbtError(`${name}() is not available in properties.yml or selectors.yml`, {
+          code: "JINJA_CONTEXT_NOT_AVAILABLE",
+          filePath,
+        });
+      };
+    const metricFlowTemplate =
+      (name: "Dimension" | "TimeDimension" | "Entity" | "Metric") =>
+      (...args: unknown[]): string => {
+        if (typeof args[0] !== "string")
+          throw new DbtError(`${name}() requires a string name in properties.yml or selectors.yml`, { code: "INVALID_SAVED_QUERY", filePath });
+        if (name === "Metric") {
+          const metricName = `'${args[0].replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+          const groupBy = positionalOrKeyword(args, 1, "group_by");
+          if (groupBy === undefined) return `{{Metric(${metricName})}}`;
+          if (!Array.isArray(groupBy) || groupBy.some((value) => typeof value !== "string")) {
+            throw new DbtError("Metric() group_by in properties.yml or selectors.yml must be a list of entity names", {
+              code: "INVALID_SAVED_QUERY",
+              filePath,
+            });
+          }
+          const groupByValues = groupBy.map((value) => `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`);
+          return `{{Metric(${metricName}, group_by=[${groupByValues.join(", ")}])}}`;
         }
-        const groupByValues = groupBy.map((value) => `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`);
-        return `{{Metric(${metricName}, group_by=[${groupByValues.join(", ")}])}}`;
-      }
-      const values = args.map((value) => {
-        if (typeof value !== "string") throw new DbtError(`${name}() arguments must be strings in properties.yml or selectors.yml`, { code: "INVALID_SAVED_QUERY", filePath });
-        return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
-      });
-      return `{{${name}(${values.join(", ")})}}`;
-    };
+        const values = args.map((value) => {
+          if (typeof value !== "string")
+            throw new DbtError(`${name}() arguments must be strings in properties.yml or selectors.yml`, { code: "INVALID_SAVED_QUERY", filePath });
+          return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+        });
+        return `{{${name}(${values.join(", ")})}}`;
+      };
     const blocked = {
       config: unavailable("config"),
       ref: unavailable("ref"),
@@ -4993,12 +5962,12 @@ export class ProjectYamlRenderer {
       builtins: {
         config: unavailable("config"),
         ref: unavailable("ref"),
-        source: unavailable("source")
-      }
+        source: unavailable("source"),
+      },
     };
     const context = {
       ...blocked,
-      target: this.target
+      target: this.target,
     };
     if (!nativeYamlValues) return this.renderer.render(node, source, context, false, true).sql;
     const capturedSource = captureYamlJinjaOutputs(source);

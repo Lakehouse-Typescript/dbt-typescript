@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DuckDbAdapter } from "../adapter/duckdb/duckdb-adapter.js";
 import { DbtError } from "../core/errors.js";
+import { writeCliError } from "../core/logging.js";
 import { emitDbtWarning } from "../core/warnings.js";
 import type { CheckDefinition, DbtNode, DbtProfile, DbtProject } from "../core/types.js";
 import { TemplateRenderer } from "../compiler/renderer.js";
@@ -28,7 +29,7 @@ function localProfile(project: DbtProject, target?: DbtProfile): DbtProfile {
     path: ":memory:",
     threads: 1,
     credentials: {},
-    target: { ...(target?.target ?? {}), type: adapterType, path: ":memory:", schema, threads: 1 }
+    target: { ...(target?.target ?? {}), type: adapterType, path: ":memory:", schema, threads: 1 },
   };
 }
 
@@ -54,7 +55,7 @@ function checkNode(check: CheckDefinition, profile: DbtProfile): DbtNode {
     columns: [],
     tags: check.tags,
     checksum: check.checksum,
-    language: "sql"
+    language: "sql",
   };
 }
 
@@ -64,30 +65,33 @@ function selectionColumns(check: CheckDefinition, resultColumns: string[]): stri
   const implicit = raw === undefined;
   const columns = implicit ? ["unique_id"] : typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
   if (columns.length === 0 || columns.some((column) => typeof column !== "string" || !column.trim())) {
-    throw new DbtError(`Check ${check.name} config.selection_filter_on must be a column name, a list of column names, or "none"`, { code: "INVALID_CHECK_CONFIG", filePath: check.originalFilePath });
+    throw new DbtError(`Check ${check.name} config.selection_filter_on must be a column name, a list of column names, or "none"`, {
+      code: "INVALID_CHECK_CONFIG",
+      filePath: check.originalFilePath,
+    });
   }
   const indexes = new Map(resultColumns.map((column, index) => [column.toLowerCase(), index]));
   const missing = columns.filter((column) => !indexes.has(column.toLowerCase()));
   if (implicit && missing.length === 1 && missing[0]?.toLowerCase() === "unique_id") return undefined;
   if (missing.length > 0) {
-    throw new DbtError(`Check ${check.name} result is missing selection_filter_on column${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`, { code: "CHECK_FILTER_COLUMN_NOT_FOUND", filePath: check.originalFilePath });
+    throw new DbtError(`Check ${check.name} result is missing selection_filter_on column${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`, {
+      code: "CHECK_FILTER_COLUMN_NOT_FOUND",
+      filePath: check.originalFilePath,
+    });
   }
   return columns;
 }
 
-function filteredRows(
-  check: CheckDefinition,
-  columns: string[],
-  rows: unknown[][],
-  selectedResourceIds: ReadonlySet<string>
-): unknown[][] {
+function filteredRows(check: CheckDefinition, columns: string[], rows: unknown[][], selectedResourceIds: ReadonlySet<string>): unknown[][] {
   const filterColumns = selectionColumns(check, columns);
   if (!filterColumns) return rows;
   const indexes = new Map(columns.map((column, index) => [column.toLowerCase(), index]));
-  return rows.filter((row) => filterColumns.some((column) => {
-    const value = row[indexes.get(column.toLowerCase()) ?? -1];
-    return value !== null && value !== undefined && selectedResourceIds.has(String(value));
-  }));
+  return rows.filter((row) =>
+    filterColumns.some((column) => {
+      const value = row[indexes.get(column.toLowerCase()) ?? -1];
+      return value !== null && value !== undefined && selectedResourceIds.has(String(value));
+    }),
+  );
 }
 
 function rowObject(columns: string[], row: unknown[]): Record<string, unknown> {
@@ -95,7 +99,7 @@ function rowObject(columns: string[], row: unknown[]): Record<string, unknown> {
 }
 
 function displayRow(value: unknown): string {
-  return JSON.stringify(value, (_key, entry: unknown) => typeof entry === "bigint" ? entry.toString() : entry);
+  return JSON.stringify(value, (_key, entry: unknown) => (typeof entry === "bigint" ? entry.toString() : entry));
 }
 
 async function writeCompiledCheck(project: DbtProject, check: CheckDefinition, sql: string): Promise<void> {
@@ -104,7 +108,11 @@ async function writeCompiledCheck(project: DbtProject, check: CheckDefinition, s
   await writeFile(outputPath, `${sql.trim()}\n`, "utf8");
 }
 
-function selectedChecks(checks: CheckDefinition[], disabledChecks: CheckDefinition[], names: string[]): { enabled: CheckDefinition[]; disabled: CheckDefinition[] } {
+function selectedChecks(
+  checks: CheckDefinition[],
+  disabledChecks: CheckDefinition[],
+  names: string[],
+): { enabled: CheckDefinition[]; disabled: CheckDefinition[] } {
   if (names.length === 0) return { enabled: checks, disabled: [] };
   const byName = new Map<string, CheckDefinition[]>();
   for (const check of [...checks, ...disabledChecks]) {
@@ -140,7 +148,9 @@ export async function executeProjectChecks(options: {
   const summary: CheckExecutionSummary = { passed: 0, warned: 0, failed: 0, skipped: selected.disabled.length };
   for (const check of selected.disabled) {
     console.log(`SKIP ${check.name} (disabled)`);
-    options.runResults?.add(makeRunResultEntry({ status: "skipped", uniqueId: check.uniqueId, startedAt: new Date(), completedAt: new Date(), message: "Check is disabled" }));
+    options.runResults?.add(
+      makeRunResultEntry({ status: "skipped", uniqueId: check.uniqueId, startedAt: new Date(), completedAt: new Date(), message: "Check is disabled" }),
+    );
   }
   if (checks.length === 0) return summary;
 
@@ -151,7 +161,7 @@ export async function executeProjectChecks(options: {
   }
   const profile = localProfile(options.project, options.target);
   const adapter = new DuckDbAdapter();
-  await adapter.connect(profile);
+  await adapter.connect(profile, options.discovered.catalogs);
   try {
     const infoSchemaTables = await createCheckInfoSchema(adapter, options.discovered, options.target?.adapterType);
     for (const check of checks) {
@@ -167,7 +177,7 @@ export async function executeProjectChecks(options: {
           ...(options.runtimeFlags ? { runtimeFlags: options.runtimeFlags } : {}),
           ...(options.variables ? { variables: options.variables } : {}),
           execute: false,
-          which: "check"
+          which: "check",
         });
         compiledCode = renderer.render(node, check.rawCode).sql.trim();
         if (!compiledCode) throw new DbtError(`Check ${check.name} compiled to an empty query`, { code: "EMPTY_CHECK", filePath: check.originalFilePath });
@@ -188,30 +198,35 @@ export async function executeProjectChecks(options: {
           console.error(`FAIL ${check.name} (${rows.length} result rows)`);
         }
         for (const row of visibleRows) console.log(displayRow(rowObject(result.columns, row)));
-        if (visibleRows.length < rows.length) console.log(`Showing ${visibleRows.length} of ${rows.length} result rows; rerun with --limit -1 to show all rows`);
-        options.runResults?.add(makeRunResultEntry({
-          status,
-          uniqueId: check.uniqueId,
-          startedAt,
-          completedAt: new Date(),
-          compiledCode,
-          failures: rows.length,
-          adapterResponse: { rows_returned: rows.length, rows_displayed: visibleRows.length },
-          message: rows.length === 0 ? null : `${rows.length} result rows`
-        }));
+        if (visibleRows.length < rows.length)
+          console.log(`Showing ${visibleRows.length} of ${rows.length} result rows; rerun with --limit -1 to show all rows`);
+        options.runResults?.add(
+          makeRunResultEntry({
+            status,
+            uniqueId: check.uniqueId,
+            startedAt,
+            completedAt: new Date(),
+            compiledCode,
+            failures: rows.length,
+            adapterResponse: { rows_returned: rows.length, rows_displayed: visibleRows.length },
+            message: rows.length === 0 ? null : `${rows.length} result rows`,
+          }),
+        );
       } catch (error) {
         summary.failed += 1;
         const message = error instanceof Error ? error.message : String(error);
-        console.error(`ERROR ${check.name}: ${message}`);
-        options.runResults?.add(makeRunResultEntry({
-          status: "error",
-          uniqueId: check.uniqueId,
-          startedAt,
-          completedAt: new Date(),
-          ...(compiledCode === undefined ? {} : { compiledCode }),
-          failures: null,
-          message
-        }));
+        writeCliError(`ERROR ${check.name}: ${message}`);
+        options.runResults?.add(
+          makeRunResultEntry({
+            status: "error",
+            uniqueId: check.uniqueId,
+            startedAt,
+            completedAt: new Date(),
+            ...(compiledCode === undefined ? {} : { compiledCode }),
+            failures: null,
+            message,
+          }),
+        );
       }
     }
   } finally {
