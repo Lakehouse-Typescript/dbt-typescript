@@ -107,6 +107,8 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@duckdb/duckdb-wasm": "^1.32.0",
+    "@electric-sql/pglite": "0.6.3",
+    "@electric-sql/pglite-socket": "0.3.4",
     "@types/node": "^24.10.1",
     "@types/nunjucks": "^3.2.6",
     "@types/pg": "^8.23.1",
