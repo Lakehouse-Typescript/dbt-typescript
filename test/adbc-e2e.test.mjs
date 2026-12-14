@@ -33,6 +33,14 @@ test("runs metadata, seeds, and SQL errors through the ADBC driver manager", {
     const orders = { schema: "main", identifier: "orders" };
     assert.deepEqual(await adapter.getRelationMetadata(orders), { type: "table" });
     assert.equal(await adapter.relationExists(orders), true);
+    assert.deepEqual(
+      (await adapter.getColumnsInRelation(orders)).map((column) => column.name),
+      ["id", "label"],
+    );
+    assert.deepEqual(
+      (await adapter.getColumnsInQuery("SELECT 1 AS id, 'ready' AS label")).map((column) => column.name),
+      ["id", "label"],
+    );
 
     // SQLite's main schema already exists when the connection opens.
     adapter.createSchema = async () => {};
@@ -47,6 +55,16 @@ test("runs metadata, seeds, and SQL errors through the ADBC driver manager", {
     ]);
     assert.equal(result.rowCount, 2);
     await assert.rejects(adapter.execute("SELECT missing FROM absent_table", { fetch: true }), /no such table: absent_table/);
+
+    const renamedOrders = { schema: "main", identifier: "renamed_orders" };
+    await adapter.renameRelation(orders, renamedOrders);
+    assert.equal(await adapter.relationExists(renamedOrders), true);
+    await adapter.beginTransaction();
+    await adapter.execute("INSERT INTO renamed_orders VALUES (3, 'rolled back')");
+    await adapter.rollbackTransaction();
+    assert.equal((await adapter.execute("SELECT * FROM renamed_orders", { fetch: true })).rowCount, 1);
+    await adapter.dropRelation(renamedOrders);
+    assert.equal(await adapter.relationExists(renamedOrders), false);
   } finally {
     await adapter.close();
     await rm(root, { recursive: true, force: true });

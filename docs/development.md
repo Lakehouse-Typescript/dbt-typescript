@@ -29,9 +29,10 @@ npm run format:check
 
 | Area | Test files | Coverage focus |
 | --- | --- | --- |
-| CLI and project execution | `duckdb-e2e.test.mjs`, `postgres-e2e.test.mjs`, `seed-macro-e2e.test.mjs` | Temporary DuckDB and PostgreSQL projects, commands, dependency builds, generic tests, incremental models, snapshots, seed loading, macros, and query output |
+| CLI and project execution | `cli-command-name.test.mjs`, `duckdb-e2e.test.mjs`, `postgres-e2e.test.mjs`, `seed-macro-e2e.test.mjs` | CLI entry points, temporary DuckDB and PostgreSQL projects, dependency builds, generic tests, incremental models, snapshots, seed loading, macros, and query output |
 | Rendering and project graph | `compiler-renderer.test.mjs`, `dependency-graph.test.mjs`, `selectors.test.mjs` | Jinja rendering, ephemeral dependencies, graph ordering, and resource selection |
-| Adapters and loading | `adbc-e2e.test.mjs`, `adbc-retry.test.mjs`, `postgres-adapter.test.mjs`, `salesforce-adapter.test.mjs`, `seed-csv.test.mjs` | ADBC metadata and seed execution, SQL error handling, retry classification, PostgreSQL query metadata, JWT refresh, and CSV normalization |
+| ADBC profiles and contracts | `adbc-profile-options.test.mjs`, `adbc-contract.test.mjs` | All 11 warehouse profile mappings, driver overrides, relation formatting, constraints, and adapter capabilities |
+| Adapters and loading | `adbc-e2e.test.mjs`, `adbc-retry.test.mjs`, `postgres-adapter.test.mjs`, `salesforce-adapter.test.mjs`, `seed-csv.test.mjs` | ADBC metadata, column discovery, seed execution, relation rename/drop and transactions, SQL errors, retry classification, PostgreSQL query metadata, JWT refresh, and CSV normalization |
 | State and language tools | `state.test.mjs`, `state-run-cache.test.mjs`, `lsp.test.mjs` | State artifacts, cache requests, selectors, language-server navigation, and diagnostics |
 | Semantic and generated resources | `metricflow-planner.test.mjs`, `generic-test-names.test.mjs`, `legacy-test-arguments.test.mjs` | Metric query planning and generic-test compatibility |
 
