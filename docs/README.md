@@ -1,0 +1,14 @@
+# Documentation
+
+Explore the project documentation by topic:
+
+- [Install and run](../README.md#install-and-run)
+- [Project configuration](project-configuration.md)
+- [SQL analysis and selection](sql-analysis-and-selection.md)
+- [Warehouse support](warehouse-support.md)
+- [Resources and execution](resources-and-execution.md)
+- [Packages and project layout](packages-and-layout.md)
+- [SQL formatting and linting](sql-quality.md)
+- [Development guide](development.md)
+
+The root [README](../README.md) provides a quick start and links into these guides.
