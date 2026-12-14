@@ -391,7 +391,7 @@ export interface DbtNode {
   constraints?: DbtConstraint[];
   timeSpine?: TimeSpineConfig;
   tags: string[];
-  checksum: { name: "sha256"; checksum: string };
+  checksum: { name: "sha256" | "none"; checksum: string };
   buildPath?: string;
   language: "sql" | "csv" | "python" | "javascript";
   testType?: "generic" | "singular";

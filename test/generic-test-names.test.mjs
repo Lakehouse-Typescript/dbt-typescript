@@ -16,7 +16,10 @@ async function discoverLongGenericTest(config = "") {
     await writeFile(path.join(root, "dbt_project.yml"), [
       "name: generated_test_names",
       "version: '1.0.0'",
-      "config-version: 2"
+      "config-version: 2",
+      "vars:",
+      "  test_severity: warn",
+      "  environment: development"
     ].join("\n"));
     await writeFile(path.join(root, "models", `${modelName}.sql`), `select 1 as ${columnName}\n`);
     await writeFile(path.join(root, "models", "schema.yml"), [
@@ -55,6 +58,8 @@ test("sets config aliases to auto-truncated generic test names", async () => {
     assert.equal(generatedTest.config.alias, generatedTest.name);
     assert.equal(generatedTest.unrenderedConfig?.alias, generatedTest.name);
     assert.equal(generatedTest.testConfigBase?.alias, generatedTest.name);
+    assert.equal(generatedTest.checksum.name, "none");
+    assert.ok(generatedTest.rawCode.includes(`config(alias="${generatedTest.name}")`));
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -70,6 +75,23 @@ test("preserves an explicit alias for an auto-truncated generic test", async () 
     assert.equal(generatedTest.alias, generatedTest.name);
     assert.equal(generatedTest.config.alias, "short_custom_alias");
     assert.equal(generatedTest.unrenderedConfig?.alias, "short_custom_alias");
+    assert.ok(generatedTest.rawCode.includes('config(alias="short_custom_alias")'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("renders Jinja config expressions inside generated generic tests", async () => {
+  const { root, generatedTest } = await discoverLongGenericTest([
+    "config:",
+    "  severity: \"{{ var('test_severity', 'error') }}\"",
+    "  meta:",
+    "    owner: analytics",
+    "    environment: \"{{ var('environment') }}\""
+  ].join("\n"));
+  try {
+    assert.ok(generatedTest.rawCode.includes("severity=var('test_severity', 'error')"));
+    assert.ok(generatedTest.rawCode.includes('meta={"environment":var(\'environment\'),"owner":"analytics"}'));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1709,6 +1709,23 @@ function genericTestRawCodeConfigKey(value: string): string {
   return value.replace(/^\+/, "").replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`).replaceAll("-", "_");
 }
 
+function genericTestRawCodeConfigArgument(value: unknown): string {
+  if (typeof value === "string") {
+    if (value.startsWith("get_where_subquery(") || /^\s*(?:env_var|ref|var|source|doc)\s*\(.+\)\s*$/.test(value)) return value;
+    if (value.startsWith("{{") && value.endsWith("}}")) return value.slice(2, -2).trim();
+    return JSON.stringify(value);
+  }
+  if (value === null || value === undefined) return "none";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  if (Array.isArray(value)) return `[${value.map(genericTestRawCodeConfigArgument).join(",")}]`;
+  if (typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${genericTestRawCodeConfigArgument((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  }
+  return "none";
+}
+
 function genericTestRawCodeConfig(configs: Record<string, unknown>[], alias?: string): string {
   const supportedKeys = new Set<string>(genericTestRawCodeConfigKeys);
   const values = new Map<string, unknown>();
@@ -1728,7 +1745,7 @@ function genericTestRawCodeConfig(configs: Record<string, unknown>[], alias?: st
     if (key === "severity" && typeof value === "string" && !(value.includes("{{") && value.includes("}}"))) {
       value = value.toLowerCase();
     }
-    return [`${key}=${genericTestArgumentExpression(value)}`];
+    return [`${key}=${genericTestRawCodeConfigArgument(value)}`];
   });
 
   return args.length === 0 ? "" : `{{ config(${args.join(", ")}) }}`;
