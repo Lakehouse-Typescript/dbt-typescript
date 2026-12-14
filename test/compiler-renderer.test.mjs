@@ -8,12 +8,14 @@ import { ProjectYamlRenderer, TemplateRenderer } from "../dist/compiler/renderer
 import { loadProject } from "../dist/config/project.js";
 import { discoverProject } from "../dist/project/discover.js";
 
-async function createProject(modelSql) {
+async function createProject(modelSql, macroSource) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-renderer-test-"));
   try {
     await mkdir(path.join(root, "models"), { recursive: true });
+    if (macroSource) await mkdir(path.join(root, "macros"), { recursive: true });
     await writeFile(path.join(root, "dbt_project.yml"), ["name: renderer_fixture", "version: '1.0.0'", "config-version: 2"].join("\n"));
     await writeFile(path.join(root, "models", "answer.sql"), modelSql);
+    if (macroSource) await writeFile(path.join(root, "macros", "math.sql"), macroSource);
     const project = await loadProject(root);
     const discovered = await discoverProject(project, { partialParse: false });
     return { root, discovered };
@@ -77,6 +79,49 @@ test("renders project YAML variables and MetricFlow references with a restricted
       () => renderer.render("{{ ref('orders') }}", projectFile, "renderer_fixture"),
       (error) => error.code === "TEMPLATE_RENDER_ERROR" && error.message.includes("ref() is not available in properties.yml or selectors.yml"),
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("executes run_query results and rerenders the model with adapter rows", async () => {
+  const { root, discovered } = await createProject("select 1 as answer\n");
+  const adapterQueries = [];
+  try {
+    const model = discovered.nodes.find((node) => node.resourceType === "model");
+    assert.ok(model, "project discovery should return the SQL model");
+    const adapter = {
+      type: "duckdb",
+      quote: (identifier) => `"${identifier.replaceAll('"', '""')}"`,
+      renderRelation: ({ database, schema, identifier }) =>
+        [database, schema, identifier]
+          .filter(Boolean)
+          .map((part) => `"${part}"`)
+          .join("."),
+      execute: async (sql) => {
+        adapterQueries.push(sql);
+        return { columns: ["value"], columnTypes: ["INTEGER"], rows: [[7]], rowCount: 1 };
+      },
+    };
+    const renderer = new TemplateRenderer({ discovered, adapter, execute: true });
+    const rendered = await renderer.renderExecuting(model, "{% set result = run_query('select 7 as value') %}\nselect {{ result.rows[0].value }} as answer");
+
+    assert.equal(rendered.sql, "select 7 as answer");
+    assert.deepEqual(rendered.runQueries, ["select 7 as value"]);
+    assert.deepEqual(adapterQueries, ["select 7 as value"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("renders nested project macros into model SQL", async () => {
+  const macroSource = ["{% macro twice(value) %}{{ value * 2 }}{% endmacro %}", "{% macro answer() %}{{ twice(21) }}{% endmacro %}"].join("\n");
+  const { root, discovered } = await createProject("select {{ answer() }} as answer\n", macroSource);
+  try {
+    const model = discovered.nodes.find((node) => node.resourceType === "model");
+    assert.ok(model, "project discovery should return the SQL model");
+    const renderer = new TemplateRenderer({ discovered, execute: false });
+    assert.equal(renderer.render(model).sql, "select 42 as answer");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
