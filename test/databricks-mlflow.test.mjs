@@ -26,89 +26,129 @@ test("prints the dbt runtime version with the documented CLI options", () => {
 });
 
 test("parses Databricks MLflow settings and defaults to the Unity Catalog registry", () => {
-  assert.deepEqual(parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    run_name: "validation",
-    autolog: true,
-    tags: { team: "analytics", sample_count: 12, "owner:team": "ml", "équipe/analytics": true }
-  }, filePath), {
-    experimentName: "/Shared/analytics/churn",
-    runName: "validation",
-    registryUri: "databricks-uc",
-    autolog: true,
-    tags: { team: "analytics", sample_count: "12", "owner:team": "ml", "équipe/analytics": "true" }
-  });
+  assert.deepEqual(
+    parseDatabricksMlflowConfig(
+      {
+        experiment_name: "/Shared/analytics/churn",
+        run_name: "validation",
+        autolog: true,
+        tags: { team: "analytics", sample_count: 12, "owner:team": "ml", "équipe/analytics": true },
+      },
+      filePath,
+    ),
+    {
+      experimentName: "/Shared/analytics/churn",
+      runName: "validation",
+      registryUri: "databricks-uc",
+      autolog: true,
+      tags: { team: "analytics", sample_count: "12", "owner:team": "ml", "équipe/analytics": "true" },
+    },
+  );
 });
 
 test("accepts camel-case settings and the Databricks workspace registry", () => {
-  assert.deepEqual(parseDatabricksMlflowConfig({
-    experimentName: "/Shared/analytics/churn",
-    registryUri: "databricks",
-    runName: "legacy-compatible"
-  }, filePath), {
-    experimentName: "/Shared/analytics/churn",
-    runName: "legacy-compatible",
-    registryUri: "databricks",
-    autolog: false,
-    tags: {}
-  });
+  assert.deepEqual(
+    parseDatabricksMlflowConfig(
+      {
+        experimentName: "/Shared/analytics/churn",
+        registryUri: "databricks",
+        runName: "legacy-compatible",
+      },
+      filePath,
+    ),
+    {
+      experimentName: "/Shared/analytics/churn",
+      runName: "legacy-compatible",
+      registryUri: "databricks",
+      autolog: false,
+      tags: {},
+    },
+  );
 });
 
 test("parses opt-in GenAI tracing and Unity Catalog trace storage", () => {
-  const config = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    tracing: {
-      integrations: ["openai", "langchain", "langgraph", "dspy", "anthropic"],
-      unity_catalog: {
-        catalog_name: "main",
-        schema_name: "mlflow_traces",
-        table_prefix: "churn",
-        sql_warehouse_id: "abc123def456"
-      }
-    }
-  }, filePath);
+  const config = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      tracing: {
+        integrations: ["openai", "langchain", "langgraph", "dspy", "anthropic"],
+        unity_catalog: {
+          catalog_name: "main",
+          schema_name: "mlflow_traces",
+          table_prefix: "churn",
+          sql_warehouse_id: "abc123def456",
+        },
+      },
+    },
+    filePath,
+  );
 
   assert.deepEqual(config?.tracing, {
     integrations: ["openai", "langchain", "langgraph", "dspy", "anthropic"],
-    unityCatalog: { catalogName: "main", schemaName: "mlflow_traces", tablePrefix: "churn", sqlWarehouseId: "abc123def456" }
+    unityCatalog: { catalogName: "main", schemaName: "mlflow_traces", tablePrefix: "churn", sqlWarehouseId: "abc123def456" },
   });
 });
 
 test("accepts MLflow GenAI tracing integrations and deduplicates shared autolog modules", () => {
   const integrations = [
-    "ag2", "agno", "anthropic", "autogen", "bedrock", "claude_agent_sdk", "crewai", "dspy",
-    "gemini", "groq", "haystack", "langchain", "langgraph", "llama_index", "litellm", "mistral",
-    "openai", "openai_agents", "pydantic_ai", "smolagents", "strands", "typesafe"
+    "ag2",
+    "agno",
+    "anthropic",
+    "autogen",
+    "bedrock",
+    "claude_agent_sdk",
+    "crewai",
+    "dspy",
+    "gemini",
+    "groq",
+    "haystack",
+    "langchain",
+    "langgraph",
+    "llama_index",
+    "litellm",
+    "mistral",
+    "openai",
+    "openai_agents",
+    "pydantic_ai",
+    "smolagents",
+    "strands",
+    "typesafe",
   ];
-  const config = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    tracing: { integrations }
-  }, filePath);
+  const config = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      tracing: { integrations },
+    },
+    filePath,
+  );
   assert.ok(config);
   assert.deepEqual(config?.tracing?.integrations, integrations);
 
   const code = databricksMlflowRunCode(config, {}, ["df = model(dbt, session)"], "analytics.churn_model");
-  assert.deepEqual(code.filter((line) => /^mlflow\..+\.autolog\(\)$/.test(line)), [
-    "mlflow.ag2.autolog()",
-    "mlflow.agno.autolog()",
-    "mlflow.anthropic.autolog()",
-    "mlflow.bedrock.autolog()",
-    "mlflow.crewai.autolog()",
-    "mlflow.dspy.autolog()",
-    "mlflow.gemini.autolog()",
-    "mlflow.groq.autolog()",
-    "mlflow.haystack.autolog()",
-    "mlflow.langchain.autolog()",
-    "mlflow.llama_index.autolog()",
-    "mlflow.litellm.autolog()",
-    "mlflow.mistral.autolog()",
-    "mlflow.openai.autolog()",
-    "mlflow.pydantic_ai.autolog()",
-    "mlflow.smolagents.autolog()",
-    "mlflow.strands.autolog()",
-    "mlflow.typesafe.autolog()",
-    "mlflow.autogen.autolog()"
-  ]);
+  assert.deepEqual(
+    code.filter((line) => /^mlflow\..+\.autolog\(\)$/.test(line)),
+    [
+      "mlflow.ag2.autolog()",
+      "mlflow.agno.autolog()",
+      "mlflow.anthropic.autolog()",
+      "mlflow.bedrock.autolog()",
+      "mlflow.crewai.autolog()",
+      "mlflow.dspy.autolog()",
+      "mlflow.gemini.autolog()",
+      "mlflow.groq.autolog()",
+      "mlflow.haystack.autolog()",
+      "mlflow.langchain.autolog()",
+      "mlflow.llama_index.autolog()",
+      "mlflow.litellm.autolog()",
+      "mlflow.mistral.autolog()",
+      "mlflow.openai.autolog()",
+      "mlflow.pydantic_ai.autolog()",
+      "mlflow.smolagents.autolog()",
+      "mlflow.strands.autolog()",
+      "mlflow.typesafe.autolog()",
+      "mlflow.autogen.autolog()",
+    ],
+  );
 });
 
 test("supports disabling inherited MLflow tracking", () => {
@@ -129,7 +169,7 @@ test("records stable dbt model identity as MLflow tags", () => {
     isIncremental: false,
     uniqueId: "model.analytics.churn_model",
     packageName: "analytics",
-    invocationId: "invocation-123"
+    invocationId: "invocation-123",
   });
 
   assert.deepEqual(tags, {
@@ -142,9 +182,12 @@ test("records stable dbt model identity as MLflow tags", () => {
     "dbt.is_incremental": "false",
     "dbt.unique_id": "model.analytics.churn_model",
     "dbt.package_name": "analytics",
-    "dbt.invocation_id": "invocation-123"
+    "dbt.invocation_id": "invocation-123",
   });
-  assert.equal(Object.values(tags).some((tag) => tag.includes("/home/")), false);
+  assert.equal(
+    Object.values(tags).some((tag) => tag.includes("/home/")),
+    false,
+  );
 });
 
 test("rejects invalid settings with a model-scoped configuration error", () => {
@@ -177,28 +220,37 @@ test("rejects invalid settings with a model-scoped configuration error", () => {
     [{ experiment_name: "/Shared/churn", tracing: { integrations: ["openai", "openai"] } }, "configured more than once"],
     [{ experiment_name: "/Shared/churn", tracing: { unity_catalog: { schema_name: "mlflow_traces" } } }, "requires catalog_name and schema_name"],
     [{ experiment_name: "/Shared/churn", tracing: { unity_catalog: { catalog_name: "main", schema_name: " " } } }, "must be a non-empty string"],
-    [{ experiment_name: "/Shared/churn", tracing: { unity_catalog: { catalog_name: "main", schema_name: "traces", sql_warehouse_id: " " } } }, "sql_warehouse_id must be a non-empty string"]
+    [
+      { experiment_name: "/Shared/churn", tracing: { unity_catalog: { catalog_name: "main", schema_name: "traces", sql_warehouse_id: " " } } },
+      "sql_warehouse_id must be a non-empty string",
+    ],
   ];
 
   for (const [config, message] of invalidConfigs) {
-    assert.throws(() => parseDatabricksMlflowConfig(config, filePath), (error) => {
-      assert.ok(error instanceof DbtError);
-      assert.equal(error.code, "INVALID_PYTHON_CONFIG");
-      assert.equal(error.filePath, filePath);
-      assert.match(error.message, new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-      return true;
-    });
+    assert.throws(
+      () => parseDatabricksMlflowConfig(config, filePath),
+      (error) => {
+        assert.ok(error instanceof DbtError);
+        assert.equal(error.code, "INVALID_PYTHON_CONFIG");
+        assert.equal(error.filePath, filePath);
+        assert.match(error.message, new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+        return true;
+      },
+    );
   }
 });
 
 test("accepts MLflow run names and tag values at the character limit", () => {
-  const config = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    run_name: "é".repeat(5000),
-    tags: { team: "é".repeat(5000) }
-  }, filePath);
+  const config = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      run_name: "é".repeat(5000),
+      tags: { team: "é".repeat(5000) },
+    },
+    filePath,
+  );
   assert.ok(config);
-  assert.equal([...config.runName ?? ""].length, 5000);
+  assert.equal([...(config.runName ?? "")].length, 5000);
   assert.equal([...config.tags.team].length, 5000);
 
   const code = databricksMlflowRunCode(config, {}, [], "analytics.churn_model");
@@ -211,33 +263,42 @@ test("accepts MLflow run names and tag values at the character limit", () => {
 });
 
 test("builds an active MLflow run around model execution", () => {
-  const config = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    autolog: true,
-    tags: { team: "analytics" }
-  }, filePath);
+  const config = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      autolog: true,
+      tags: { team: "analytics" },
+    },
+    filePath,
+  );
   assert.ok(config);
 
   const tags = {
     team: "analytics",
-    "dbt.unique_id": "model.analytics.churn_model"
+    "dbt.unique_id": "model.analytics.churn_model",
   };
-  assert.deepEqual(databricksMlflowRunCode(config, tags, ["df = model(dbt, session)", "df.write.saveAsTable('analytics.churn_model')"], "analytics.churn_model"), [
-    "import mlflow",
-    'mlflow.set_registry_uri("databricks-uc")',
-    'mlflow.set_experiment("/Shared/analytics/churn")',
-    "mlflow.autolog(exclusive=False)",
-    `with mlflow.start_run(run_name="analytics.churn_model", tags=json.loads(${JSON.stringify(JSON.stringify(tags))})):`,
-    "    df = model(dbt, session)",
-    "    df.write.saveAsTable('analytics.churn_model')"
-  ]);
+  assert.deepEqual(
+    databricksMlflowRunCode(config, tags, ["df = model(dbt, session)", "df.write.saveAsTable('analytics.churn_model')"], "analytics.churn_model"),
+    [
+      "import mlflow",
+      'mlflow.set_registry_uri("databricks-uc")',
+      'mlflow.set_experiment("/Shared/analytics/churn")',
+      "mlflow.autolog(exclusive=False)",
+      `with mlflow.start_run(run_name="analytics.churn_model", tags=json.loads(${JSON.stringify(JSON.stringify(tags))})):`,
+      "    df = model(dbt, session)",
+      "    df.write.saveAsTable('analytics.churn_model')",
+    ],
+  );
 });
 
 test("uses an explicit run name and omits autolog setup when disabled", () => {
-  const config = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    run_name: "training-2026-12-13"
-  }, filePath);
+  const config = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      run_name: "training-2026-12-13",
+    },
+    filePath,
+  );
   assert.ok(config);
 
   const code = databricksMlflowRunCode(config, {}, ["df = model(dbt, session)"], "analytics.churn_model");
@@ -249,23 +310,29 @@ test("uses an explicit run name and omits autolog setup when disabled", () => {
 test("validates the relation-derived MLflow run name before source generation", () => {
   const config = parseDatabricksMlflowConfig({ experiment_name: "/Shared/analytics/churn" }, filePath);
   assert.ok(config);
-  assert.throws(() => databricksMlflowRunCode(config, {}, [], "r".repeat(5001), filePath), (error) => {
-    assert.ok(error instanceof DbtError);
-    assert.equal(error.code, "INVALID_PYTHON_CONFIG");
-    assert.equal(error.filePath, filePath);
-    assert.match(error.message, /run_name must be at most 5000 characters/);
-    return true;
-  });
+  assert.throws(
+    () => databricksMlflowRunCode(config, {}, [], "r".repeat(5001), filePath),
+    (error) => {
+      assert.ok(error instanceof DbtError);
+      assert.equal(error.code, "INVALID_PYTHON_CONFIG");
+      assert.equal(error.filePath, filePath);
+      assert.match(error.message, /run_name must be at most 5000 characters/);
+      return true;
+    },
+  );
 });
 
 test("generates selected GenAI tracing setup and Unity Catalog trace location", () => {
-  const config = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    tracing: {
-      integrations: ["openai", "langchain", "langgraph", "dspy"],
-      unity_catalog: { catalog_name: "main", schema_name: "mlflow_traces", table_prefix: "churn" }
-    }
-  }, filePath);
+  const config = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      tracing: {
+        integrations: ["openai", "langchain", "langgraph", "dspy"],
+        unity_catalog: { catalog_name: "main", schema_name: "mlflow_traces", table_prefix: "churn" },
+      },
+    },
+    filePath,
+  );
   assert.ok(config);
 
   const code = databricksMlflowRunCode(config, {}, ["df = model(dbt, session)"], "analytics.churn_model");
@@ -282,7 +349,7 @@ test("generates selected GenAI tracing setup and Unity Catalog trace location", 
     "    ),",
     ")",
     "mlflow.openai.autolog()",
-    "mlflow.langchain.autolog()"
+    "mlflow.langchain.autolog()",
   ]);
   assert.equal(code[13], "mlflow.dspy.autolog()");
   assert.ok(code.some((line) => line.startsWith("with mlflow.start_run(")));
@@ -296,26 +363,32 @@ test("configures tracing before model imports and after AutoGen imports", () => 
     config: {},
     refs: {},
     sources: {},
-    isIncremental: false
+    isIncremental: false,
   };
-  const openAiConfig = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    tracing: { integrations: ["openai"] }
-  }, filePath);
+  const openAiConfig = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      tracing: { integrations: ["openai"] },
+    },
+    filePath,
+  );
   assert.ok(openAiConfig);
   const openAiCode = buildDatabricksPythonModelCode(model, "main.analytics.churn_model", "main.analytics.churn_model_out", openAiConfig);
   assert.ok(openAiCode.indexOf('mlflow.set_experiment("/Shared/analytics/churn")') < openAiCode.indexOf("from openai import OpenAI"));
   assert.ok(openAiCode.indexOf("mlflow.openai.autolog()") < openAiCode.indexOf("from openai import OpenAI"));
   assert.ok(openAiCode.indexOf("client = OpenAI()") < openAiCode.indexOf("with mlflow.start_run("));
 
-  const autoGenConfig = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    tracing: { integrations: ["autogen"] }
-  }, filePath);
+  const autoGenConfig = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      tracing: { integrations: ["autogen"] },
+    },
+    filePath,
+  );
   assert.ok(autoGenConfig);
   const autoGenModel = {
     ...model,
-    code: "from autogen_agentchat.agents import AssistantAgent\ndef model(dbt, session):\n    agent = AssistantAgent(name='assistant')\n    return session.table('features')"
+    code: "from autogen_agentchat.agents import AssistantAgent\ndef model(dbt, session):\n    agent = AssistantAgent(name='assistant')\n    return session.table('features')",
   };
   const autoGenCode = buildDatabricksPythonModelCode(autoGenModel, "main.analytics.churn_model", "main.analytics.churn_model_out", autoGenConfig);
   assert.ok(autoGenCode.indexOf("from autogen_agentchat.agents import AssistantAgent") < autoGenCode.indexOf("mlflow.autogen.autolog()"));
@@ -323,10 +396,13 @@ test("configures tracing before model imports and after AutoGen imports", () => 
 });
 
 test("supports Unity Catalog trace storage for custom manual traces", () => {
-  const config = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    tracing: { unityCatalog: { catalogName: "main", schemaName: "mlflow_traces", sqlWarehouseId: "abc123def456" } }
-  }, filePath);
+  const config = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      tracing: { unityCatalog: { catalogName: "main", schemaName: "mlflow_traces", sqlWarehouseId: "abc123def456" } },
+    },
+    filePath,
+  );
   assert.ok(config);
 
   const code = databricksMlflowRunCode(config, {}, ["df = model(dbt, session)"], "analytics.churn_model");
@@ -334,15 +410,25 @@ test("supports Unity Catalog trace storage for custom manual traces", () => {
   assert.ok(code.includes("from mlflow.entities.trace_location import UnityCatalog"));
   assert.ok(code.includes('os.environ["MLFLOW_TRACING_SQL_WAREHOUSE_ID"] = "abc123def456"'));
   assert.ok(code.includes('        schema_name="mlflow_traces",'));
-  assert.equal(code.some((line) => line.includes("table_prefix=")), false);
-  assert.equal(code.some((line) => line.includes(".autolog()")), false);
+  assert.equal(
+    code.some((line) => line.includes("table_prefix=")),
+    false,
+  );
+  assert.equal(
+    code.some((line) => line.includes(".autolog()")),
+    false,
+  );
 });
 
 test("installs MLflow 3 for notebook-scoped Databricks execution", () => {
-  const code = prepareDatabricksPythonCode("import mlflow", {
-    packages: ["mlflow[databricks]>=3.14.0", "openai"],
-    notebook_scoped_libraries: true
-  }, filePath);
+  const code = prepareDatabricksPythonCode(
+    "import mlflow",
+    {
+      packages: ["mlflow[databricks]>=3.14.0", "openai"],
+      notebook_scoped_libraries: true,
+    },
+    filePath,
+  );
 
   assert.match(code, /^%pip install -q 'mlflow\[databricks\]>=3\.14\.0' 'openai'/);
   assert.match(code, /dbutils\.library\.restartPython\(\)/);
@@ -357,11 +443,14 @@ test("uses notebook job submission for all-purpose cluster package installs", ()
 });
 
 test("generates the complete Databricks model source inside an MLflow run", () => {
-  const mlflowConfig = parseDatabricksMlflowConfig({
-    experiment_name: "/Shared/analytics/churn",
-    tracing: { integrations: ["openai"] },
-    tags: { team: "analytics", note: "quoted \"value\"\nwith Unicode ☕" }
-  }, filePath);
+  const mlflowConfig = parseDatabricksMlflowConfig(
+    {
+      experiment_name: "/Shared/analytics/churn",
+      tracing: { integrations: ["openai"] },
+      tags: { team: "analytics", note: 'quoted "value"\nwith Unicode ☕' },
+    },
+    filePath,
+  );
   assert.ok(mlflowConfig);
 
   const model = {
@@ -375,7 +464,7 @@ test("generates the complete Databricks model source inside an MLflow run", () =
     config: { materialized: "table" },
     refs: {},
     sources: {},
-    isIncremental: false
+    isIncremental: false,
   };
   const code = buildDatabricksPythonModelCode(model, "main.analytics.churn_model", "main.analytics.churn_model_out", mlflowConfig);
   const runStart = code.indexOf("with mlflow.start_run(");
@@ -396,7 +485,7 @@ test("generates the complete Databricks model source inside an MLflow run", () =
   assert.equal(tags["dbt.unique_id"], "model.analytics.churn_model");
   assert.equal(tags["dbt.package_name"], "analytics");
   assert.equal(tags["dbt.invocation_id"], "invocation-123");
-  assert.equal(tags.note, "quoted \"value\"\nwith Unicode ☕");
+  assert.equal(tags.note, 'quoted "value"\nwith Unicode ☕');
   assert.equal(code.includes("/local/workspace/"), false);
 });
 
@@ -407,7 +496,7 @@ test("generates normal Databricks model source when MLflow is disabled", () => {
     config: {},
     refs: {},
     sources: {},
-    isIncremental: false
+    isIncremental: false,
   };
   const code = buildDatabricksPythonModelCode(model, "main.analytics.churn_model", "main.analytics.churn_model", undefined);
 
@@ -420,21 +509,24 @@ test("passes inherited project MLflow config through discovery into model source
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-mlflow-discovery-"));
   try {
     await mkdir(path.join(root, "models"), { recursive: true });
-    await writeFile(path.join(root, "dbt_project.yml"), [
-      "name: mlflow_demo",
-      "version: '1.0.0'",
-      "config-version: 2",
-      "models:",
-      "  mlflow_demo:",
-      "    churn_model:",
-      "      +materialized: table",
-      "      +mlflow:",
-      "        experiment_name: /Shared/analytics/churn",
-      "        autolog: true",
-      "        tracing:",
-      "          integrations:",
-      "            - openai"
-    ].join("\n"));
+    await writeFile(
+      path.join(root, "dbt_project.yml"),
+      [
+        "name: mlflow_demo",
+        "version: '1.0.0'",
+        "config-version: 2",
+        "models:",
+        "  mlflow_demo:",
+        "    churn_model:",
+        "      +materialized: table",
+        "      +mlflow:",
+        "        experiment_name: /Shared/analytics/churn",
+        "        autolog: true",
+        "        tracing:",
+        "          integrations:",
+        "            - openai",
+      ].join("\n"),
+    );
     await writeFile(path.join(root, "models", "churn_model.py"), "def model(dbt, session):\n    return session.table('features')\n");
 
     const project = await loadProject(root);
@@ -444,17 +536,22 @@ test("passes inherited project MLflow config through discovery into model source
 
     const mlflowConfig = parseDatabricksMlflowConfig(model.config.mlflow, model.originalFilePath);
     assert.ok(mlflowConfig);
-    const code = buildDatabricksPythonModelCode({
-      relation: { database: "main", schema: "analytics", identifier: model.alias ?? model.name },
-      modelSourcePath: model.originalFilePath,
-      modelUniqueId: model.uniqueId,
-      modelPackageName: model.packageName,
-      code: model.rawCode,
-      config: model.config,
-      refs: {},
-      sources: {},
-      isIncremental: false
-    }, "main.analytics.churn_model", "main.analytics.churn_model", mlflowConfig);
+    const code = buildDatabricksPythonModelCode(
+      {
+        relation: { database: "main", schema: "analytics", identifier: model.alias ?? model.name },
+        modelSourcePath: model.originalFilePath,
+        modelUniqueId: model.uniqueId,
+        modelPackageName: model.packageName,
+        code: model.rawCode,
+        config: model.config,
+        refs: {},
+        sources: {},
+        isIncremental: false,
+      },
+      "main.analytics.churn_model",
+      "main.analytics.churn_model",
+      mlflowConfig,
+    );
 
     assert.match(code, /mlflow\.set_experiment\("\/Shared\/analytics\/churn"\)/);
     assert.match(code, /mlflow\.autolog\(exclusive=False\)/);
@@ -494,17 +591,19 @@ for (const submissionMethod of ["all_purpose_cluster", "job_cluster", "serverles
       notebook_scoped_libraries: true,
       mlflow: {
         experiment_name: "/Shared/analytics/churn",
-        autolog: true
+        autolog: true,
       },
       ...(submissionMethod === "all_purpose_cluster" ? { cluster_id: "cluster-1" } : {}),
       ...(submissionMethod === "job_cluster" ? { job_cluster_config: { spark_version: "16.4.x-scala2.12", node_type_id: "m6i.large", num_workers: 1 } } : {}),
-      ...(submissionMethod === "serverless_cluster" ? {
-        environment_key: "serverless",
-        python_job_config: {
-          environments: [{ environment_key: "serverless", spec: { environment_version: "4", dependencies: ["mlflow>=3.0"] } }]
-        }
-      } : {}),
-      ...(submissionMethod === "workflow_job" ? { python_job_config: { name: "dbt-mlflow-churn" } } : {})
+      ...(submissionMethod === "serverless_cluster"
+        ? {
+            environment_key: "serverless",
+            python_job_config: {
+              environments: [{ environment_key: "serverless", spec: { environment_version: "4", dependencies: ["mlflow>=3.0"] } }],
+            },
+          }
+        : {}),
+      ...(submissionMethod === "workflow_job" ? { python_job_config: { name: "dbt-mlflow-churn" } } : {}),
     };
     const model = {
       relation: { database: "main", schema: "analytics", identifier: "churn_model" },
@@ -516,7 +615,7 @@ for (const submissionMethod of ["all_purpose_cluster", "job_cluster", "serverles
       config,
       refs: {},
       sources: {},
-      isIncremental: false
+      isIncremental: false,
     };
     const mlflowConfig = parseDatabricksMlflowConfig(config.mlflow, model.modelPath);
     assert.ok(mlflowConfig);
@@ -527,7 +626,7 @@ for (const submissionMethod of ["all_purpose_cluster", "job_cluster", "serverles
       profile: { target: {} },
       submissionMethod,
       code,
-      request
+      request,
     });
 
     assert.match(uploadedCode, /^%pip install -q 'mlflow>=3\.0'/);
@@ -537,8 +636,6 @@ for (const submissionMethod of ["all_purpose_cluster", "job_cluster", "serverles
     assert.match(uploadedCode, /dbt\.source_path/);
     assert.equal(uploadedCode.includes("/local/workspace/"), false);
     assert.ok(requests.some((entry) => entry.endpoint === "/api/2.0/workspace/import"));
-    assert.ok(requests.some((entry) => entry.endpoint === (
-      submissionMethod === "workflow_job" ? "/api/2.2/jobs/create" : "/api/2.2/jobs/runs/submit"
-    )));
+    assert.ok(requests.some((entry) => entry.endpoint === (submissionMethod === "workflow_job" ? "/api/2.2/jobs/create" : "/api/2.2/jobs/runs/submit")));
   });
 }
