@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planDimensionValuesQuery, planMetricFlowQuery, savedQueryRequest } from "../dist/metricflow/planner.js";
+import { findSavedQuery, metricFlowCatalog, planDimensionValuesQuery, planMetricFlowQuery, savedQueryRequest } from "../dist/metricflow/planner.js";
 
 function fixture() {
   const modelId = "model.analytics.orders";
@@ -139,5 +139,131 @@ test("reports unavailable dimensions and unselected order-by fields", () => {
   assert.throws(
     () => planMetricFlowQuery({ metrics: ["revenue"], groupBy: [], where: [], orderBy: ["status"] }, discovered, adapter),
     (error) => error.code === "INVALID_ORDER_BY",
+  );
+});
+
+test("validates metric selection and avoids planning duplicate metric ids", () => {
+  const { discovered, adapter } = fixture();
+  assert.throws(() => planMetricFlowQuery({ metrics: [], groupBy: [], where: [], orderBy: [] }, discovered, adapter), { code: "CLI_USAGE" });
+  assert.throws(() => planMetricFlowQuery({ metrics: ["missing"], groupBy: [], where: [], orderBy: [] }, discovered, adapter), { code: "METRIC_NOT_FOUND" });
+
+  const plan = planMetricFlowQuery({ metrics: ["revenue", "analytics.revenue"], groupBy: [], where: [], orderBy: [] }, discovered, adapter);
+  assert.deepEqual(plan.metrics, ["revenue"]);
+  assert.equal((plan.sql.match(/SUM\(/g) ?? []).length, 1);
+});
+
+test("resolves saved queries by package and reports unqualified ambiguity", () => {
+  const { discovered } = fixture();
+  const analyticsQuery = { name: "daily", packageName: "analytics" };
+  const shopQuery = { name: "daily", packageName: "shop" };
+  discovered.savedQueries = [analyticsQuery, shopQuery];
+
+  assert.equal(findSavedQuery("shop.daily", discovered), shopQuery);
+  assert.throws(() => findSavedQuery("daily", discovered), { code: "SAVED_QUERY_AMBIGUOUS" });
+  assert.throws(() => findSavedQuery("missing", discovered), { code: "SAVED_QUERY_NOT_FOUND" });
+});
+
+test("plans ratio metrics from their simple inputs", () => {
+  const { discovered, adapter, semanticModel } = fixture();
+  semanticModel.measures.push({ name: "order_count", agg: "count", expr: "id" });
+  const revenue = discovered.metrics[0];
+  const orderCount = {
+    ...revenue,
+    name: "order_count",
+    uniqueId: "metric.analytics.order_count",
+    definition: { type_params: { measure: "order_count" } },
+    dependencyNames: [{ kind: "measure", name: "order_count" }],
+  };
+  const revenuePerOrder = {
+    ...revenue,
+    name: "revenue_per_order",
+    uniqueId: "metric.analytics.revenue_per_order",
+    type: "ratio",
+    definition: { numerator: "revenue", denominator: "order_count" },
+    dependencyNames: [
+      { kind: "metric", name: "revenue" },
+      { kind: "metric", name: "order_count" },
+    ],
+    dependsOn: [revenue.uniqueId, orderCount.uniqueId],
+  };
+  discovered.metrics.push(orderCount, revenuePerOrder);
+
+  const plan = planMetricFlowQuery({ metrics: ["revenue_per_order"], groupBy: [], where: [], orderBy: [] }, discovered, adapter);
+  assert.match(plan.sql, /\(1\.0 \* \(SUM\("mf_source"\."net_amount"\)\)\) \/ NULLIF\(\(COUNT\("mf_source"\."id"\)\), 0\)/);
+  assert.deepEqual(plan.dataflow.map((entry) => entry.measure).sort(), ["net_amount", "order_count"]);
+});
+
+test("combines metrics from independent semantic models with a cross join", () => {
+  const { discovered, adapter, metric } = fixture();
+  const customersModelId = "model.analytics.customers";
+  discovered.nodes.push({
+    name: "customers",
+    uniqueId: customersModelId,
+    resourceType: "model",
+    packageName: "analytics",
+    database: "analytics",
+    schema: "main",
+    alias: "customers",
+    columns: [{ name: "id", dataType: "BIGINT" }],
+  });
+  discovered.semanticModels.push({
+    ...discovered.semanticModels[0],
+    name: "customers",
+    uniqueId: "semantic_model.analytics.customers",
+    modelName: "customers",
+    modelUniqueId: customersModelId,
+    measures: [{ name: "customer_count", agg: "count", expr: "id" }],
+    dimensions: [],
+    dependsOn: [customersModelId],
+  });
+  discovered.metrics.push({
+    ...metric,
+    name: "customer_count",
+    uniqueId: "metric.analytics.customer_count",
+    semanticModelName: "customers",
+    definition: { type_params: { measure: "customer_count" } },
+    dependencyNames: [{ kind: "measure", name: "customer_count" }],
+    dependsOn: ["semantic_model.analytics.customers"],
+  });
+
+  const plan = planMetricFlowQuery({ metrics: ["revenue", "customer_count"], groupBy: [], where: [], orderBy: [] }, discovered, adapter);
+  assert.match(plan.sql, /WITH[\s\S]*CROSS JOIN/);
+  assert.match(plan.sql, /SUM\("mf_source"\."net_amount"\)/);
+  assert.match(plan.sql, /COUNT\("mf_source"\."id"\)/);
+  assert.equal(plan.dataflow.length, 2);
+});
+
+test("plans time-grain dimensions and time-filtered dimension values", () => {
+  const { discovered, adapter } = fixture();
+  const plan = planMetricFlowQuery({ metrics: ["revenue"], groupBy: ["ordered_at__month"], where: [], orderBy: [] }, discovered, adapter);
+  assert.match(plan.sql, /DATE_TRUNC\('month', "mf_source"\."ordered_at"\) AS "ordered_at__month"/);
+
+  const dimensionValues = planDimensionValuesQuery("status", ["revenue"], ["{{ Dimension('status') }} = 'open'"], discovered, adapter, {
+    startTime: "2026-01-01",
+    endTime: "2026-01-31",
+  });
+  assert.match(dimensionValues, /WHERE \("mf_source"\."status" = 'open'\)/);
+  assert.match(dimensionValues, /"mf_source"\."ordered_at" >= '2026-01-01'/);
+  assert.match(dimensionValues, /"mf_source"\."ordered_at" <= '2026-01-31'/);
+});
+
+test("filters the semantic catalog to metric dependencies", () => {
+  const { discovered } = fixture();
+  discovered.semanticModels.push({
+    ...discovered.semanticModels[0],
+    name: "unused",
+    uniqueId: "semantic_model.analytics.unused",
+    modelName: "unused",
+    modelUniqueId: "model.analytics.unused",
+  });
+
+  const catalog = metricFlowCatalog(discovered, ["revenue"]);
+  assert.deepEqual(
+    catalog.metrics.map((entry) => entry.name),
+    ["revenue"],
+  );
+  assert.deepEqual(
+    catalog.semanticModels.map((entry) => entry.name),
+    ["orders"],
   );
 });

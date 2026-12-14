@@ -4,7 +4,7 @@ import test from "node:test";
 import os from "node:os";
 import path from "node:path";
 import { injectEphemeralCtes } from "../dist/compiler/compiler.js";
-import { TemplateRenderer } from "../dist/compiler/renderer.js";
+import { ProjectYamlRenderer, TemplateRenderer } from "../dist/compiler/renderer.js";
 import { loadProject } from "../dist/config/project.js";
 import { discoverProject } from "../dist/project/discover.js";
 
@@ -49,6 +49,33 @@ test("reports the model path once for Jinja syntax errors", async () => {
         assert.doesNotMatch(error.message, /unknown path/i);
         return true;
       },
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("renders project YAML variables and MetricFlow references with a restricted context", async () => {
+  const { root, discovered } = await createProject("select 1 as answer\n");
+  try {
+    const renderer = new ProjectYamlRenderer({
+      project: discovered.project,
+      resourceProjects: discovered.resourceProjects,
+      macroFiles: discovered.macroFiles,
+      docs: discovered.docs,
+      variables: { answer: 42 },
+      targetName: "ci",
+      target: { type: "duckdb", schema: "main" },
+    });
+    const projectFile = path.join(root, "dbt_project.yml");
+    assert.equal(renderer.render("{{ target.name }}-{{ var('answer') }}", projectFile, "renderer_fixture").trim(), "ci-42");
+    assert.equal(
+      renderer.renderSchema("{{ Metric('revenue', group_by=['customer_id']) }}", projectFile, "renderer_fixture").trim(),
+      `"{{Metric('revenue', group_by=['customer_id'])}}"`,
+    );
+    assert.throws(
+      () => renderer.render("{{ ref('orders') }}", projectFile, "renderer_fixture"),
+      (error) => error.code === "TEMPLATE_RENDER_ERROR" && error.message.includes("ref() is not available in properties.yml or selectors.yml"),
     );
   } finally {
     await rm(root, { recursive: true, force: true });
