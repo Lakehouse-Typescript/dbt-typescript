@@ -10,7 +10,7 @@ export function parseSeedCsvRows(source: string, delimiter: string, quote: strin
   let quoted = false;
   let rowStarted = false;
 
-  for (let index = 0; index < input.length;) {
+  for (let index = 0; index < input.length; ) {
     const character = input[index] ?? "";
     const next = input[index + 1] ?? "";
     if (quoted) {

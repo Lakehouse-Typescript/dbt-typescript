@@ -10,6 +10,7 @@ The project follows dbt v2's project and artifact conventions, with project-leve
 - [Development](#development)
   - [Tests](#tests)
   - [Source formatting and linting](#source-formatting-and-linting)
+  - [Development guide](docs/development.md)
 - [SQL static analysis](#sql-static-analysis)
 - [Packages](#packages)
 - [Project layout](#project-layout)
@@ -40,11 +41,11 @@ npm test
 
 ### Tests
 
-`npm test` compiles the TypeScript sources and runs the Node.js test suite. Tests in `test/` cover selectors, incremental configuration and merge execution, seed CSV handling, compiler rendering, dependency graphs, MetricFlow planning, ADBC retries, PostgreSQL query metadata, Salesforce JWT and query handling, legacy generic-test arguments, query output, state artifacts, and LSP navigation. A temporary DuckDB project exercises parsing, builds, tests, snapshot versioning, and inline queries end to end. Run `npm run coverage` to view the test suite's line, branch, and function coverage. `npm run typecheck` checks the TypeScript sources without emitting build output. CI runs the tests, linter, formatter check, build, and package dry run on Node.js 22 and 24.
+`npm test` compiles the TypeScript sources and runs the Node.js test suite. Tests in `test/` cover selectors, incremental configuration and merge execution, seed CSV parsing and CLI loading, project macro execution, compiler rendering, dependency graphs, MetricFlow planning, ADBC retries, PostgreSQL query metadata, Salesforce JWT and query handling, legacy generic-test arguments, query output, state artifacts, and LSP navigation. Temporary DuckDB projects exercise parsing, builds, tests, incremental updates, snapshot versioning, seeds, macros, and inline queries end to end. Run `npm run coverage` to view the test suite's line, branch, and function coverage. `npm run typecheck` checks the TypeScript sources without emitting build output. CI runs the tests, linter, formatter check, build, and package dry run on Node.js 22 and 24.
 
 ### Source formatting and linting
 
-Biome formats the CLI helper modules and test files. Run `npm run format` to apply their style, `npm run format:check` to verify formatting, and `npm run lint` to run static checks across the source and test trees. CI runs formatting and lint checks on both supported Node.js versions.
+Biome formats the CLI helper and seed CSV modules, plus test files. Run `npm run format` to apply their style, `npm run format:check` to verify formatting, and `npm run lint` to run static checks across the source and test trees. CI runs formatting and lint checks on both supported Node.js versions.
 
 The package provides the `dbt-typescript` command and the shorter `dbt-ts` alias. Use `mf-typescript` for semantic-layer commands. Run a command from a dbt project directory, pass `--project-dir`, or set `DBT_ENGINE_PROJECT_DIR`. The CLI option takes precedence over the environment variable; without either, dbt searches the current directory and its parents. Artifact output defaults to `target/`; `--target-path` takes precedence over `DBT_ENGINE_TARGET_PATH`, which takes precedence over `target-path` in `dbt_project.yml`:
 
