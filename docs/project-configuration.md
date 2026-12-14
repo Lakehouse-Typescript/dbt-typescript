@@ -116,4 +116,3 @@ Set `query-comment` in `dbt_project.yml` to add Jinja-rendered metadata to wareh
 Use `--warn-error` or `--warn-error-options` to promote selected dbt warnings to errors. Configure warning names under `flags.warn_error_options` in `dbt_project.yml`, or override project settings with `DBT_WARN_ERROR_OPTIONS`. Warning options support `error`, `warn`, and `silence` lists; `error: all` promotes every warning, and `warn` keeps listed warnings at warning level.
 
 Unmatched selection criteria and commands with no selected resources report the `NoNodesForSelectionCriteria` and `NoNodesSelected` warnings. Configure either name in `warn_error_options` to promote or silence it.
-

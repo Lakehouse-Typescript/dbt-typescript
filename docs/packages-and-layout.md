@@ -46,4 +46,3 @@ Jinja `ref()`, `source()`, and `this` values are typed Relation objects with `ap
 During parse-time rendering, `adapter.get_relation()` returns a Relation with the requested database, schema, and identifier. Execution rendering resolves whether it exists and its catalog type.
 
 The `compile` command exposes `flags.INTROSPECT` to Jinja and supports `--introspect` and `--no-introspect` to control warehouse metadata and query reads. Introspection is enabled by default; use `flags.introspect` in `~/.dbt/user_settings.yml` to set a personal default.
-
