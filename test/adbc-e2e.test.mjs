@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AdbcAdapter } from "../dist/adapter/adbc/adbc-adapter.js";
 
 const driverPath = process.env.DBT_TEST_ADBC_DRIVER;
 
 test("executes SQL through the ADBC driver manager and SQLite driver", {
   skip: driverPath ? false : "Set DBT_TEST_ADBC_DRIVER to the SQLite ADBC shared library",
 }, async () => {
+  const { AdbcAdapter } = await import("../dist/adapter/adbc/adbc-adapter.js");
   const adapter = new AdbcAdapter("trino");
   try {
     await adapter.connect({

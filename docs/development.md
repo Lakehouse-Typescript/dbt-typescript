@@ -23,7 +23,7 @@ npm run lint
 npm run format:check
 ```
 
-`npm run coverage` prints line, branch, and function coverage for the Node.js test suite. `npm run typecheck` checks TypeScript without emitting files. `npm run lint` and `npm run format:check` cover the full `src/` and `test/` trees.
+`npm run coverage` prints line, branch, and function coverage for the Node.js test suite. Set `DBT_TEST_ADBC_DRIVER` to include ADBC driver-manager execution in the coverage run. `npm run typecheck` checks TypeScript without emitting files. `npm run lint` and `npm run format:check` cover the full `src/` and `test/` trees.
 
 ## Test layout
 
