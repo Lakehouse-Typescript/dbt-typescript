@@ -127,6 +127,39 @@ test("renders nested project macros into model SQL", async () => {
   }
 });
 
+test("renders common Jinja tests and collection filters", async () => {
+  const { root, discovered } = await createProject("select 1 as answer\n");
+  try {
+    const model = discovered.nodes.find((node) => node.resourceType === "model");
+    assert.ok(model, "project discovery should return the SQL model");
+    const renderer = new TemplateRenderer({
+      discovered,
+      variables: {
+        values: [1, 2, 3, 4],
+        labels: { zulu: 9, alpha: 1 },
+      },
+      execute: false,
+    });
+    const rendered = renderer.render(
+      model,
+      [
+        "{% set values = var('values') %}",
+        "{% set labels = var('labels') %}",
+        "{% if values is sequence and values[1] is even and values[3] is divisibleby(2) %}",
+        "select {{ values | sum }} as total, '{{ values | batch(2) | first | join(',') }}' as first_pair, '{{ labels | dictsort | first | join(':') }}' as first_label",
+        "{% else %}",
+        "select 'invalid' as result",
+        "{% endif %}",
+      ].join("\n"),
+    );
+
+    assert.match(rendered.sql, /select 10 as total, '1,2' as first_pair, 'alpha:1' as first_label/);
+    assert.doesNotMatch(rendered.sql, /invalid/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 function ephemeralFixture(compiledCode, language = "sql") {
   const parent = {
     uniqueId: "model.analytics.prep",
