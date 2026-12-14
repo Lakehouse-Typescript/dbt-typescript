@@ -27,11 +27,11 @@
     "node": ">=22.15.0"
   },
   "bin": {
-    "dbt": "./dist/cli.js",
-    "dbt-ts": "./dist/cli.js",
-    "dbt-typescript": "./dist/cli.js",
-    "mf": "./dist/cli.js",
-    "snowflake-analytics": "./dist/snowflake-cli.js"
+    "dbt": "dist/cli.js",
+    "dbt-ts": "dist/cli.js",
+    "dbt-typescript": "dist/cli.js",
+    "mf": "dist/cli.js",
+    "snowflake-analytics": "dist/snowflake-cli.js"
   },
   "files": [
     "dist/",
