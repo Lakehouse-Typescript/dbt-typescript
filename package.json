@@ -74,8 +74,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node dist/build-docs.js",
-    "test": "tsc -p tsconfig.json && node --test",
-    "coverage": "tsc -p tsconfig.json && node --experimental-test-coverage --test",
+    "test": "npm run build && node --test",
+    "coverage": "npm run build && node --experimental-test-coverage --test",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome lint",
     "format": "biome format --write src test",
