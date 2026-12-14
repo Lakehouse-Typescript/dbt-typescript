@@ -81,12 +81,14 @@ function contractType(type: string, adapterType: string, aliasTypes: boolean): s
   return type.trim();
 }
 
-function constraintPrefix(adapter: DbtAdapter, constraint: DbtConstraint): string {
+type ContractRenderer = Pick<DbtAdapter, "type" | "quote" | "renderRelation" | "getModelConstraintSupport" | "supportsModelConstraints">;
+
+function constraintPrefix(adapter: ContractRenderer, constraint: DbtConstraint): string {
   if (adapter.type === "bigquery" && (constraint.type === "not_null" || constraint.type === "primary_key")) return "";
   return typeof constraint.name === "string" && constraint.name.trim() ? `CONSTRAINT ${adapter.quote(constraint.name.trim())} ` : "";
 }
 
-function constraintSupport(adapter: DbtAdapter, constraintType: string, materialized: string): DbtModelConstraintSupport {
+function constraintSupport(adapter: ContractRenderer, constraintType: string, materialized: string): DbtModelConstraintSupport {
   if (materialized.toLowerCase() === "view") return "unsupported";
   if (adapter.getModelConstraintSupport) return adapter.getModelConstraintSupport(constraintType);
   return adapter.supportsModelConstraints === true ? "enforced" : "unsupported";
@@ -115,7 +117,7 @@ function constraintToColumns(constraint: DbtConstraint): string[] {
   return Array.isArray(constraint.to_columns) ? constraint.to_columns.filter((column): column is string => typeof column === "string") : [];
 }
 
-function renderConstraint(adapter: DbtAdapter, constraint: DbtConstraint, columnName?: string): string | undefined {
+function renderConstraint(adapter: ContractRenderer, constraint: DbtConstraint, columnName?: string): string | undefined {
   const support = constraintSupport(adapter, constraint.type, "table");
   if (support === "unsupported") return undefined;
   const prefix = constraintPrefix(adapter, constraint);
@@ -166,7 +168,7 @@ function renderConstraint(adapter: DbtAdapter, constraint: DbtConstraint, column
   }
 }
 
-export function renderContractTableSchema(adapter: DbtAdapter, contract: DbtModelContract): string {
+export function renderContractTableSchema(adapter: ContractRenderer, contract: DbtModelContract): string {
   const modelNotNullColumns =
     adapter.type === "bigquery" || adapter.type === "exasol"
       ? new Set((contract.constraints ?? []).filter((constraint) => constraint.type === "not_null").flatMap((constraint) => constraintColumns(constraint)))
