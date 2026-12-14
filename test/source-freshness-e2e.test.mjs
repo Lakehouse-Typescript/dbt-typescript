@@ -12,6 +12,7 @@ async function createFreshnessProject({
   loadedAtQuery,
   warnAfter = { count: 1, period: "hour" },
   errorAfter = { count: 3, period: "hour" },
+  modelFreshness = false,
 } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-source-freshness-e2e-"));
   const profilesDirectory = path.join(root, "profiles");
@@ -44,6 +45,23 @@ async function createFreshnessProject({
         `          error_after: {count: ${errorAfter.count}, period: ${errorAfter.period}}`,
       ].join("\n"),
     );
+    if (modelFreshness) {
+      await writeFile(path.join(projectDirectory, "models", "events_model.sql"), "SELECT TIMESTAMP '2099-01-01 00:00:00' AS loaded_at");
+      await writeFile(
+        path.join(projectDirectory, "models", "events_model.yml"),
+        [
+          "version: 2",
+          "models:",
+          "  - name: events_model",
+          "    config:",
+          "      materialized: table",
+          "      loaded_at_field: loaded_at",
+          "      freshness:",
+          "        warn_after: {count: 1, period: hour}",
+          "        error_after: {count: 3, period: hour}",
+        ].join("\n"),
+      );
+    }
     await writeFile(
       path.join(profilesDirectory, "profiles.yml"),
       ["freshness_e2e:", "  target: dev", "  outputs:", "    dev:", "      type: duckdb", "      path: ./warehouse.duckdb", "      schema: main"].join("\n"),
@@ -160,5 +178,64 @@ test("uses adapter relation metadata when no timestamp field or query is configu
     if (original) DuckDbAdapter.prototype.getRelationLastModifiedAt = original;
     else delete DuckDbAdapter.prototype.getRelationLastModifiedAt;
     await project.close();
+  }
+});
+
+test("evaluates freshness for table models", async () => {
+  const project = await createFreshnessProject({ modelFreshness: true });
+  try {
+    const run = await project.runner.invoke(["run"], project.options);
+    assert.equal(run.exitCode, 0, run.exception?.message);
+
+    const result = await project.runner.invoke(["freshness"], project.options);
+    assert.equal(result.exitCode, 0, result.exception?.message);
+    const freshnessArtifact = await readArtifact(project.projectDirectory, "freshness.json");
+    const modelResult = freshnessArtifact.results.find((row) => row.unique_id === "model.freshness_e2e.events_model");
+    assert.equal(modelResult?.status, "Pass");
+    assert.equal(modelResult?.resource_type, "model");
+    assert.equal(modelResult?.criteria.loaded_at_field, "loaded_at");
+  } finally {
+    await project.close();
+  }
+});
+
+test("records freshness measurement failures and returns a failing exit code", async (context) => {
+  const cases = [
+    {
+      name: "missing query timestamp",
+      loadedAtQuery: "SELECT NULL",
+      expectedError: "returned no loaded timestamp",
+    },
+    {
+      name: "query execution error",
+      loadedAtQuery: "SELECT * FROM missing_freshness_relation",
+      expectedError: "missing_freshness_relation",
+    },
+    {
+      name: "unavailable adapter metadata",
+      loadedAtField: null,
+      expectedError: "adapter metadata is unavailable",
+    },
+  ];
+
+  for (const scenario of cases) {
+    await context.test(scenario.name, async () => {
+      const project = await createFreshnessProject({
+        ...(scenario.loadedAtQuery ? { loadedAtQuery: scenario.loadedAtQuery } : {}),
+        ...(Object.hasOwn(scenario, "loadedAtField") ? { loadedAtField: scenario.loadedAtField } : {}),
+      });
+      try {
+        const result = await project.runner.invoke(["freshness"], project.options);
+        assert.equal(result.exitCode, 1, result.exception?.message);
+
+        const freshnessArtifact = await readArtifact(project.projectDirectory, "freshness.json");
+        assert.equal(freshnessArtifact.results[0]?.status, "Error");
+        const sourcesArtifact = await readArtifact(project.projectDirectory, "sources.json");
+        assert.equal(sourcesArtifact.results[0]?.status, "runtime error");
+        assert.match(sourcesArtifact.results[0]?.error ?? "", new RegExp(scenario.expectedError, "i"));
+      } finally {
+        await project.close();
+      }
+    });
   }
 });
