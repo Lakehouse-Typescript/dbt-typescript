@@ -1,0 +1,112 @@
+{
+  "name": "dbt-typescript",
+  "version": "0.1.0",
+  "description": "A TypeScript implementation of dbt's project compiler and execution engine.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/dbt-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/dbt-typescript#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/dbt-typescript/issues"
+  },
+  "keywords": [
+    "dbt",
+    "analytics",
+    "data-transformation",
+    "sql",
+    "typescript",
+    "warehouse"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "bin": {
+    "dbt": "./dist/cli.js",
+    "dbt-ts": "./dist/cli.js",
+    "dbt-typescript": "./dist/cli.js",
+    "mf": "./dist/cli.js",
+    "snowflake-analytics": "./dist/snowflake-cli.js"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE",
+    "UNICODE-DATA-LICENSE.txt"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./adapter/duckdb": {
+      "types": "./dist/adapter/duckdb/duckdb-adapter.d.ts",
+      "default": "./dist/adapter/duckdb/duckdb-adapter.js"
+    },
+    "./adapter/postgres": {
+      "types": "./dist/adapter/postgres/postgres-adapter.d.ts",
+      "default": "./dist/adapter/postgres/postgres-adapter.js"
+    },
+    "./adapter/salesforce": {
+      "types": "./dist/adapter/salesforce/salesforce-adapter.d.ts",
+      "default": "./dist/adapter/salesforce/salesforce-adapter.js"
+    },
+    "./adapter/adbc": {
+      "types": "./dist/adapter/adbc/adbc-adapter.d.ts",
+      "default": "./dist/adapter/adbc/adbc-adapter.js"
+    },
+    "./snowflake/analytics": {
+      "types": "./dist/snowflake/analytics.d.ts",
+      "default": "./dist/snowflake/analytics.js"
+    },
+    "./graph": {
+      "types": "./dist/graph/dependency-graph.d.ts",
+      "default": "./dist/graph/dependency-graph.js"
+    },
+    "./lsp": {
+      "types": "./dist/lsp/server.d.ts",
+      "default": "./dist/lsp/server.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node dist/build-docs.js",
+    "test": "tsc -p tsconfig.json && node --test test/databricks-mlflow.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@apache-arrow/adbc-driver-manager": "^0.25.0",
+    "@aws-sdk/client-athena": "^3.1189.0",
+    "@aws-sdk/client-glue": "^3.1189.0",
+    "@aws-sdk/client-lakeformation": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/credential-providers": "^3.1189.0",
+    "@aws-sdk/lib-storage": "^3.1189.0",
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
+    "apache-arrow": "^21.2.0",
+    "entities": "^9.0.0",
+    "ignore": "^7.0.17",
+    "nunjucks": "^3.2.4",
+    "pg": "^8.23.1",
+    "semver": "^7.8.6",
+    "sql-formatter": "^15.10.0",
+    "sqllens": "1.11.0",
+    "tar": "^8.1.7",
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@duckdb/duckdb-wasm": "^1.32.0",
+    "@types/node": "^24.10.1",
+    "@types/nunjucks": "^3.2.6",
+    "@types/pg": "^8.23.1",
+    "@types/semver": "^7.8.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}

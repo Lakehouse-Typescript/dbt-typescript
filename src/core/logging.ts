@@ -1,0 +1,455 @@
+import { appendFileSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { format } from "node:util";
+import { dbtMetadataEnvs, redactDbtSecretData, redactDbtSecretValues } from "../config/environment.js";
+import {
+  beginAnonymousUsageTelemetry,
+  configureAnonymousUsageTelemetry,
+  finishAnonymousUsageTelemetry,
+  recordAnonymousUsageResource,
+  type AnonymousUsageResourceResult
+} from "./anonymous-telemetry.js";
+import {
+  createInvocationId,
+  createOtlpEndpoint,
+  DbtTelemetrySession,
+  type DbtTelemetrySpanHandle
+} from "./telemetry.js";
+
+export type DbtLogLevel = "debug" | "info" | "warn" | "error";
+export type DbtLogLevelSetting = DbtLogLevel | "none";
+export type DbtLogLevelFileSetting = DbtLogLevelSetting | "trace";
+export type DbtLogFormat = "default" | "text" | "json" | "otel";
+export type DbtLogFormatFile = Exclude<DbtLogFormat, "otel">;
+
+export interface CliLoggingOptions {
+  projectRoot: string;
+  command?: string;
+  targetPath?: string;
+  logPath?: string;
+  logFormat?: DbtLogFormat;
+  logLevel?: DbtLogLevelSetting;
+  logFormatFile?: DbtLogFormatFile;
+  logLevelFile?: DbtLogLevelFileSetting;
+  otelFileName?: string;
+  otelParquetFileName?: string;
+  exportToOtlp?: boolean;
+  sendAnonymousUsageStats?: boolean;
+  profilesDirectory?: string;
+  projectName?: string;
+  debug?: boolean;
+  quiet?: boolean;
+  useColors?: boolean;
+  useColorsFile?: boolean;
+  userSettingsFlags?: Record<string, unknown>;
+}
+
+interface CliLoggingConfiguration extends CliLoggingOptions {
+  invocationId: string;
+  invocationStartedAt: Date;
+}
+
+const LEVEL_RANK: Record<DbtLogLevelFileSetting, number> = {
+  trace: 5,
+  debug: 10,
+  info: 20,
+  warn: 30,
+  error: 40,
+  none: 50
+};
+const ANSI_COLOR_BY_LEVEL: Partial<Record<DbtLogLevel, string>> = {
+  debug: "90",
+  warn: "33",
+  error: "31"
+};
+
+let activeConfiguration: CliLoggingConfiguration | undefined;
+let activeTelemetrySession: DbtTelemetrySession | undefined;
+
+function recordValue(record: Record<string, unknown> | undefined, key: string): unknown {
+  if (!record) return undefined;
+  if (Object.hasOwn(record, key)) return record[key];
+  const normalized = key.toLowerCase();
+  const actual = Object.keys(record).find((candidate) => candidate.toLowerCase() === normalized);
+  return actual === undefined ? undefined : record[actual];
+}
+
+function isLogFormat(value: unknown): value is DbtLogFormat {
+  return value === "default" || value === "text" || value === "json" || value === "otel";
+}
+
+function isFileLogFormat(value: unknown): value is DbtLogFormatFile {
+  return value === "default" || value === "text" || value === "json";
+}
+
+function isLogLevel(value: unknown): value is DbtLogLevelSetting {
+  return value === "debug" || value === "info" || value === "warn" || value === "error" || value === "none";
+}
+
+function isFileLogLevel(value: unknown): value is DbtLogLevelFileSetting {
+  return value === "trace" || isLogLevel(value);
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === "boolean";
+}
+
+function environmentBoolean(name: string): boolean | undefined {
+  const value = process.env[name];
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (["1", "true", "yes"].includes(normalized)) return true;
+  if (["0", "false", "no"].includes(normalized)) return false;
+  return undefined;
+}
+
+function useColors(configuration: CliLoggingConfiguration | undefined): boolean {
+  return configuration?.useColors ?? environmentBoolean("DBT_ENGINE_USE_COLORS") ?? true;
+}
+
+function useColorsFile(configuration: CliLoggingConfiguration | undefined): boolean {
+  return configuration?.useColorsFile ?? environmentBoolean("DBT_ENGINE_USE_COLORS_FILE") ?? useColors(configuration);
+}
+
+function colorizeLog(message: string, level: DbtLogLevel, enabled: boolean): string {
+  const color = enabled ? ANSI_COLOR_BY_LEVEL[level] : undefined;
+  return color === undefined ? message : `\u001b[${color}m${message}\u001b[0m`;
+}
+
+function consoleLogFormat(configuration: CliLoggingConfiguration | undefined): DbtLogFormat {
+  const value = configuration?.logFormat ?? process.env.DBT_ENGINE_LOG_FORMAT?.trim().toLowerCase();
+  return isLogFormat(value) ? value : "text";
+}
+
+function fileLogFormat(configuration: CliLoggingConfiguration | undefined): DbtLogFormatFile {
+  const explicitFileFormat = configuration?.logFormatFile ?? process.env.DBT_ENGINE_LOG_FORMAT_FILE?.trim().toLowerCase();
+  if (isFileLogFormat(explicitFileFormat)) return explicitFileFormat;
+  const configuredConsoleFormat = consoleLogFormat(configuration);
+  return configuredConsoleFormat === "otel" ? "text" : configuredConsoleFormat;
+}
+
+function consoleLogLevel(configuration: CliLoggingConfiguration | undefined): DbtLogLevelSetting {
+  const value = configuration?.logLevel ?? process.env.DBT_ENGINE_LOG_LEVEL?.trim().toLowerCase();
+  if (isLogLevel(value)) return value;
+  return configuration?.debug || process.env.DBT_ENGINE_DEBUG?.trim().toLowerCase() === "true" ? "debug" : "info";
+}
+
+function fileLogLevel(configuration: CliLoggingConfiguration | undefined): DbtLogLevelFileSetting {
+  const value = configuration?.logLevelFile ?? process.env.DBT_ENGINE_LOG_LEVEL_FILE?.trim().toLowerCase();
+  if (isFileLogLevel(value)) return value;
+  const sharedValue = configuration?.logLevel ?? process.env.DBT_ENGINE_LOG_LEVEL?.trim().toLowerCase();
+  return isLogLevel(sharedValue) ? sharedValue : "debug";
+}
+
+function timestamp(): string {
+  return new Date().toISOString();
+}
+
+function structuredRecord(message: string, level: DbtLogLevel, configuration: CliLoggingConfiguration | undefined, name: string): Record<string, unknown> {
+  const ts = timestamp();
+  const safeMessage = redactDbtSecretValues(message);
+  const safeName = redactDbtSecretValues(name);
+  return {
+    data: { msg: safeMessage },
+    info: {
+      category: "",
+      code: "",
+      extra: redactDbtSecretData(dbtMetadataEnvs()),
+      invocation_id: configuration?.invocationId ?? "",
+      level,
+      msg: safeMessage,
+      name: safeName,
+      pid: process.pid,
+      thread: "main",
+      ts
+    }
+  };
+}
+
+function consoleMessage(message: string, level: DbtLogLevel, configuration: CliLoggingConfiguration | undefined, name: string): string {
+  const format = consoleLogFormat(configuration);
+  if (format === "json") return JSON.stringify(structuredRecord(message, level, configuration, name));
+  return colorizeLog(message, level, useColors(configuration));
+}
+
+function consoleEnabled(level: DbtLogLevel, configuration: CliLoggingConfiguration | undefined): boolean {
+  const threshold = consoleLogLevel(configuration);
+  if (threshold === "none") return false;
+  if (configuration?.quiet && level !== "error") return false;
+  return LEVEL_RANK[level] >= LEVEL_RANK[threshold];
+}
+
+export function writeCliOutput(message: string): void {
+  process.stdout.write(`${redactDbtSecretValues(message)}\n`);
+}
+
+export function writeConsoleLog(message: string, level: DbtLogLevel, name = "Generic"): void {
+  const configuration = activeConfiguration;
+  const safeMessage = redactDbtSecretValues(message);
+  const safeName = redactDbtSecretValues(name);
+  const shouldWriteToConsole = consoleEnabled(level, configuration);
+  const format = consoleLogFormat(configuration);
+  const fileThreshold = fileLogLevel(configuration);
+  const shouldExportLog = activeTelemetrySession?.hasLogExport === true
+    && fileThreshold !== "none"
+    && LEVEL_RANK[level] >= LEVEL_RANK[fileThreshold];
+  if (activeTelemetrySession && ((shouldWriteToConsole && format === "otel") || shouldExportLog)) {
+    activeTelemetrySession.log(safeMessage, level, safeName, {
+      console: shouldWriteToConsole && format === "otel",
+      export: shouldExportLog
+    });
+  }
+  if (!shouldWriteToConsole || format === "otel") return;
+  const rendered = consoleMessage(safeMessage, level, configuration, safeName);
+  const stream = level === "warn" || level === "error" ? process.stderr : process.stdout;
+  stream.write(`${rendered}\n`);
+}
+
+export function writeDbtLog(
+  message: string,
+  level: DbtLogLevel,
+  projectRoot = activeConfiguration?.projectRoot ?? process.cwd(),
+  name = "Generic"
+): void {
+  const configuration = activeConfiguration;
+  if (LEVEL_RANK[level] < LEVEL_RANK[fileLogLevel(configuration)]) return;
+  const safeMessage = redactDbtSecretValues(message);
+
+  const requestedPath = configuration?.logPath?.trim() || process.env.DBT_ENGINE_LOG_PATH?.trim() || "logs";
+  const logDirectory = path.isAbsolute(requestedPath) ? requestedPath : path.resolve(projectRoot, requestedPath);
+  mkdirSync(logDirectory, { recursive: true });
+
+  const ts = timestamp();
+  if (fileLogFormat(configuration) === "json") {
+    const record = structuredRecord(safeMessage, level, configuration, name);
+    appendFileSync(path.join(logDirectory, "dbt.log"), `${JSON.stringify(record)}\n`, "utf8");
+    return;
+  }
+
+  const line = `${ts} [${level.toUpperCase()}] ${safeMessage}`;
+  appendFileSync(path.join(logDirectory, "dbt.log"), `${colorizeLog(line, level, useColorsFile(configuration))}\n`, "utf8");
+}
+
+export function configureCliLogging(
+  options: CliLoggingOptions & {
+    projectFlags?: Record<string, unknown>;
+    userSettingsFlags?: Record<string, unknown>;
+    profileConfig?: Record<string, unknown>;
+  }
+): void {
+  if (!activeConfiguration) return;
+  const projectFlags = options.projectFlags;
+  const userSettingsFlags = options.userSettingsFlags ?? activeConfiguration.userSettingsFlags;
+  const profileConfig = options.profileConfig;
+  const profileValue = (key: string): unknown => recordValue(profileConfig, key);
+  const projectValue = (key: string): unknown => recordValue(projectFlags, key);
+  const userValue = (key: string): unknown => recordValue(userSettingsFlags, key);
+  const environmentFormat = process.env.DBT_ENGINE_LOG_FORMAT?.trim().toLowerCase();
+  const environmentLevel = process.env.DBT_ENGINE_LOG_LEVEL?.trim().toLowerCase();
+  const environmentFormatFile = process.env.DBT_ENGINE_LOG_FORMAT_FILE?.trim().toLowerCase();
+  const environmentLevelFile = process.env.DBT_ENGINE_LOG_LEVEL_FILE?.trim().toLowerCase();
+  const environmentDebug = process.env.DBT_ENGINE_DEBUG?.trim().toLowerCase();
+  const environmentQuiet = process.env.DBT_ENGINE_QUIET?.trim().toLowerCase();
+  const environmentUseColors = environmentBoolean("DBT_ENGINE_USE_COLORS");
+  const environmentUseColorsFile = environmentBoolean("DBT_ENGINE_USE_COLORS_FILE");
+  const projectLogFormat = projectValue("log_format");
+  const profileLogFormat = profileValue("log_format");
+  const userLogFormat = userValue("log_format");
+  const projectLogFormatFile = projectValue("log_format_file");
+  const profileLogFormatFile = profileValue("log_format_file");
+  const userLogFormatFile = userValue("log_format_file");
+  const projectLogLevel = projectValue("log_level");
+  const profileLogLevel = profileValue("log_level");
+  const userLogLevel = userValue("log_level");
+  const projectLogLevelFile = projectValue("log_level_file");
+  const profileLogLevelFile = profileValue("log_level_file");
+  const userLogLevelFile = userValue("log_level_file");
+  const projectDebug = projectValue("debug");
+  const profileDebug = profileValue("debug");
+  const userDebug = userValue("debug");
+  const projectQuiet = projectValue("quiet");
+  const profileQuiet = profileValue("quiet");
+  const userQuiet = userValue("quiet");
+  const projectUseColors = projectValue("use_colors");
+  const profileUseColors = profileValue("use_colors");
+  const userUseColors = userValue("use_colors");
+  const projectUseColorsFile = projectValue("use_colors_file");
+  const profileUseColorsFile = profileValue("use_colors_file");
+  const userUseColorsFile = userValue("use_colors_file");
+  const projectLogPath = projectValue("log_path");
+  const profileLogPath = profileValue("log_path");
+  const userLogPath = userValue("log_path");
+  const logFormat = [options.logFormat, environmentFormat, projectLogFormat, userLogFormat, profileLogFormat].find(isLogFormat);
+  const logFormatFile = [options.logFormatFile, environmentFormatFile, projectLogFormatFile, userLogFormatFile, profileLogFormatFile].find(isFileLogFormat);
+  const logLevel = [options.logLevel, environmentLevel, projectLogLevel, userLogLevel, profileLogLevel].find(isLogLevel);
+  const logLevelFile = [options.logLevelFile, environmentLevelFile, projectLogLevelFile, userLogLevelFile, profileLogLevelFile].find(isFileLogLevel);
+  const debug = typeof options.debug === "boolean" ? options.debug
+    : environmentDebug === "true" ? true
+      : environmentDebug === "false" ? false
+        : typeof projectDebug === "boolean" ? projectDebug
+          : typeof userDebug === "boolean" ? userDebug
+            : typeof profileDebug === "boolean" ? profileDebug
+              : undefined;
+  const quiet = typeof options.quiet === "boolean" ? options.quiet
+    : environmentQuiet === "true" ? true
+      : environmentQuiet === "false" ? false
+        : typeof projectQuiet === "boolean" ? projectQuiet
+          : typeof userQuiet === "boolean" ? userQuiet
+            : typeof profileQuiet === "boolean" ? profileQuiet
+              : undefined;
+  const configuredUseColors = [options.useColors, environmentUseColors, projectUseColors, userUseColors, profileUseColors].find(isBoolean);
+  const configuredUseColorsFile = [options.useColorsFile, environmentUseColorsFile, projectUseColorsFile, userUseColorsFile, profileUseColorsFile].find(isBoolean);
+  const logPath = options.logPath ?? process.env.DBT_ENGINE_LOG_PATH ?? projectLogPath ?? userLogPath ?? profileLogPath;
+
+  activeConfiguration = {
+    ...activeConfiguration,
+    projectRoot: options.projectRoot,
+    ...(typeof logPath === "string" ? { logPath } : {}),
+    ...(logFormat === undefined ? {} : { logFormat }),
+    ...(logFormatFile === undefined ? {} : { logFormatFile }),
+    ...(logLevel === undefined ? {} : { logLevel }),
+    ...(logLevelFile === undefined ? {} : { logLevelFile }),
+    ...(debug === undefined ? {} : { debug }),
+    ...(quiet === undefined ? {} : { quiet }),
+    ...(configuredUseColors === undefined ? {} : { useColors: configuredUseColors }),
+    ...(configuredUseColorsFile === undefined ? {} : { useColorsFile: configuredUseColorsFile })
+  };
+  activeTelemetrySession?.configure({
+    projectRoot: options.projectRoot,
+    ...(typeof logPath === "string" ? { logPath } : {}),
+    ...(typeof options.targetPath === "string" ? { targetPath: options.targetPath } : {}),
+    ...(logFormat === undefined ? {} : { logFormat }),
+    ...(logLevelFile === undefined ? {} : { logLevelFile })
+  });
+  configureAnonymousUsageTelemetry({
+    ...(options.projectName === undefined ? {} : { projectName: options.projectName }),
+    ...((options.profilesDirectory ?? activeConfiguration.profilesDirectory) === undefined
+      ? {}
+      : { profilesDirectory: options.profilesDirectory ?? activeConfiguration.profilesDirectory }),
+    ...((options.sendAnonymousUsageStats ?? activeConfiguration.sendAnonymousUsageStats) === undefined
+      ? {}
+      : { sendAnonymousUsageStats: options.sendAnonymousUsageStats ?? activeConfiguration.sendAnonymousUsageStats }),
+    ...(projectFlags === undefined ? {} : { projectFlags }),
+    ...(userSettingsFlags === undefined ? {} : { userSettingsFlags }),
+    ...(profileConfig === undefined ? {} : { profileConfig })
+  });
+}
+
+export function beginCliLogging(configuration: CliLoggingOptions): () => void {
+  const previousConfiguration = activeConfiguration;
+  const previousTelemetrySession = activeTelemetrySession;
+  const previousLog = console.log;
+  const previousInfo = console.info;
+  const previousDebug = console.debug;
+  const previousWarn = console.warn;
+  const previousError = console.error;
+  const invocationId = createInvocationId();
+  const invocationStartedAt = new Date();
+  activeConfiguration = { ...configuration, invocationId, invocationStartedAt };
+  const restoreAnonymousUsageTelemetry = beginAnonymousUsageTelemetry({
+    invocationId,
+    command: configuration.command ?? "dbt",
+    projectRoot: configuration.projectRoot,
+    invocationStartedAt,
+    ...(configuration.profilesDirectory === undefined ? {} : { profilesDirectory: configuration.profilesDirectory }),
+    ...(configuration.sendAnonymousUsageStats === undefined ? {} : { sendAnonymousUsageStats: configuration.sendAnonymousUsageStats }),
+    ...(configuration.userSettingsFlags === undefined ? {} : { userSettingsFlags: configuration.userSettingsFlags })
+  });
+  const otlpEndpoint = configuration.exportToOtlp ? createOtlpEndpoint() : undefined;
+  activeTelemetrySession = new DbtTelemetrySession({
+    projectRoot: configuration.projectRoot,
+    invocationId,
+    command: configuration.command ?? "dbt",
+    ...(configuration.logPath ? { logPath: configuration.logPath } : {}),
+    ...(configuration.targetPath ? { targetPath: configuration.targetPath } : {}),
+    ...(configuration.logFormat ? { logFormat: configuration.logFormat } : {}),
+    ...(configuration.logLevelFile ? { logLevelFile: configuration.logLevelFile } : {}),
+    ...(configuration.otelFileName ? { otelFileName: configuration.otelFileName } : {}),
+    ...(configuration.otelParquetFileName ? { otelParquetFileName: configuration.otelParquetFileName } : {}),
+    ...(otlpEndpoint ? { otlpEndpoint } : {})
+  });
+  configureCliLogging(configuration);
+
+  console.log = (...args: unknown[]): void => {
+    const message = format(...args);
+    writeDbtLog(message, "info");
+    writeConsoleLog(message, "info");
+  };
+  console.info = (...args: unknown[]): void => {
+    const message = format(...args);
+    writeDbtLog(message, "info");
+    writeConsoleLog(message, "info");
+  };
+  console.debug = (...args: unknown[]): void => {
+    const message = format(...args);
+    writeDbtLog(message, "debug");
+    writeConsoleLog(message, "debug");
+  };
+  console.warn = (...args: unknown[]): void => {
+    const message = format(...args);
+    writeDbtLog(message, "warn");
+    writeConsoleLog(message, "warn");
+  };
+  console.error = (...args: unknown[]): void => {
+    const message = format(...args);
+    writeDbtLog(message, "error");
+    writeConsoleLog(message, "error");
+  };
+
+  return () => {
+    console.log = previousLog;
+    console.info = previousInfo;
+    console.debug = previousDebug;
+    console.warn = previousWarn;
+    console.error = previousError;
+    activeConfiguration = previousConfiguration;
+    activeTelemetrySession = previousTelemetrySession;
+    restoreAnonymousUsageTelemetry();
+  };
+}
+
+export function getCliInvocationId(): string | undefined {
+  return activeConfiguration?.invocationId;
+}
+
+export function getCliInvocationStartedAt(): Date | undefined {
+  return activeConfiguration?.invocationStartedAt;
+}
+
+export async function finishCliTelemetry(exitCode: number): Promise<void> {
+  try {
+    await finishAnonymousUsageTelemetry(exitCode);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`WARNING Could not send anonymous usage events: ${redactDbtSecretValues(message)}\n`);
+  }
+  try {
+    await activeTelemetrySession?.finish(exitCode);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`WARNING Could not finish telemetry export: ${redactDbtSecretValues(message)}\n`);
+  }
+}
+
+export function recordCliAnonymousUsageResource(result: AnonymousUsageResourceResult): void {
+  recordAnonymousUsageResource(result);
+}
+
+export function startCliTelemetrySpan(
+  name: string,
+  attributes: Record<string, unknown> = {},
+  options: { eventType?: string; parentSpanId?: string; startTime?: Date | string } = {}
+): DbtTelemetrySpanHandle | undefined {
+  if (!activeTelemetrySession) return undefined;
+  return activeTelemetrySession.startSpan(name, attributes, {
+    ...options,
+    parentSpanId: options.parentSpanId ?? activeTelemetrySession.invocationSpan.spanId
+  });
+}
+
+export function endCliTelemetrySpan(
+  handle: DbtTelemetrySpanHandle | undefined,
+  options: { endTime?: Date | string; attributes?: Record<string, unknown>; outcome?: string } = {}
+): void {
+  if (handle) activeTelemetrySession?.endSpan(handle, options);
+}

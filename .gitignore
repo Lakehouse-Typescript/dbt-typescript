@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+target/
+dbt_packages/
+.env
+.env.*
+!.env.example
+*.duckdb
+*.duckdb.wal
+
