@@ -4,6 +4,8 @@
 
 The project follows dbt v2's project and artifact conventions, with project-level keys, flags, and resource config paths validated during parsing. Project-owned YAML inputs receive source-aware structural checks, including recursive alias detection. Existing `macros`, `data-paths`, and `target-path` project settings remain supported with dbt deprecation warnings where applicable. Use `seed-paths` for seed files, and set `--target-path` or `DBT_ENGINE_TARGET_PATH` to choose a custom artifact directory. DuckDB and PostgreSQL adapters are bundled, and an Apache Arrow ADBC adapter connects projects to additional warehouse platforms, including Athena, Lake Compute, Trino, and Starburst.
 
+The package also includes a namespaced Snowflake Account Usage analytics companion, available through `dbt-typescript snowflake analytics` and the `dbt-typescript/snowflake/analytics` API export.
+
 ## Contents
 
 - [Documentation index](docs/README.md)
@@ -16,6 +18,7 @@ The project follows dbt v2's project and artifact conventions, with project-leve
 - [SQL analysis and selection](docs/sql-analysis-and-selection.md)
 - [Warehouse support](docs/warehouse-support.md)
 - [Resources and execution](docs/resources-and-execution.md)
+  - [Snowflake analytics companion](docs/resources-and-execution.md#snowflake-analytics-companion)
 - [Packages and project layout](docs/packages-and-layout.md)
 - [SQL formatting and linting](docs/sql-quality.md)
 - [License](#license)
