@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import os from "node:os";
 import path from "node:path";
@@ -53,10 +53,24 @@ test("runs a temporary DuckDB project with incremental models, snapshots, and nu
     );
 
     const runner = new DbtRunner();
+    const projectOptions = { projectDirectory, profilesDirectory };
+    const parsed = await runner.invoke(["parse"], projectOptions);
+    assert.equal(parsed.exitCode, 0, parsed.exception?.message);
+
     const built = await runner.invoke(["build"], { projectDirectory, profilesDirectory });
     assert.equal(built.exitCode, 0, built.exception?.message);
     assert.ok(built.result?.some((entry) => entry.unique_id === "model.duckdb_e2e.summary" && entry.status === "success"));
     assert.ok(built.result?.some((entry) => entry.unique_id.startsWith("test.duckdb_e2e.accepted_values") && entry.status === "pass"));
+
+    const compiled = await runner.invoke(["compile", "--select", "summary"], projectOptions);
+    assert.equal(compiled.exitCode, 0, compiled.exception?.message);
+    assert.ok(compiled.result?.some((entry) => entry.unique_id === "model.duckdb_e2e.summary" && entry.status === "success"));
+
+    const documentation = await runner.invoke(["docs", "generate"], projectOptions);
+    assert.equal(documentation.exitCode, 0, documentation.exception?.message);
+    assert.ok(documentation.catalog?.nodes["model.duckdb_e2e.orders"]);
+    const catalogFile = JSON.parse(await readFile(path.join(projectDirectory, "target", "catalog.json"), "utf8"));
+    assert.ok(catalogFile.nodes["model.duckdb_e2e.summary"]);
 
     const initialSnapshot = await runner.invoke(["snapshot"], { projectDirectory, profilesDirectory });
     assert.equal(initialSnapshot.exitCode, 0, initialSnapshot.exception?.message);
