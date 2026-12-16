@@ -500,22 +500,30 @@ async function collectSqlFiles(
 
 function changedSqlPaths(projectRoot: string, allowJinjaExtensions: boolean, dbtIgnore: DbtIgnoreMatcher): string[] {
   let output: string;
+  let prefix: string;
   try {
-    output = execFileSync("git", ["status", "--short", "--untracked-files=all"], { cwd: projectRoot, encoding: "utf8" });
+    const options = { cwd: projectRoot, encoding: "utf8" } as const;
+    prefix = execFileSync("git", ["rev-parse", "--show-prefix"], options).replace(/\r?\n$/, "");
+    output = execFileSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], options);
   } catch (error) {
     throw new DbtError("--changed requires a Git working tree", { code: "GIT_REQUIRED", cause: error });
   }
-  return output
-    .split(/\r?\n/)
-    .filter((line) => line && !line.slice(0, 2).includes("D"))
-    .map((line) => {
-      const value = line.slice(3).replace(/^"|"$/g, "");
-      return value.includes(" -> ") ? (value.split(" -> ").at(-1) ?? value) : value;
-    })
-    .filter((value) => {
-      const absolutePath = path.resolve(projectRoot, value);
-      return isSqlFile(value, allowJinjaExtensions) && existsSync(absolutePath) && !isDbtPathIgnored(projectRoot, absolutePath, dbtIgnore);
-    });
+  const entries = output.split("\0");
+  const paths: string[] = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    if (!entry) continue;
+    const status = entry.slice(0, 2);
+    const file = entry.slice(3);
+    if (status.includes("R") || status.includes("C")) index += 1;
+    if (status.includes("D") || !file.startsWith(prefix)) continue;
+    const relative = file.slice(prefix.length);
+    const absolute = path.resolve(projectRoot, relative);
+    if (isSqlFile(relative, allowJinjaExtensions) && existsSync(absolute) && !isDbtPathIgnored(projectRoot, absolute, dbtIgnore)) {
+      paths.push(relative);
+    }
+  }
+  return paths;
 }
 
 function protectJinja(source: string, expressionPlaceholder = false): ProtectedSql {
@@ -1585,7 +1593,7 @@ export async function runSqlQualityCommand(
   }
   const dbtIgnore = await loadDbtIgnore(project.root);
   const requested = args.changed ? [...args.positional, ...changedSqlPaths(project.root, allowsJinjaFileExtensions(project), dbtIgnore)] : args.positional;
-  const files = await collectSqlFiles(project, requested, await readIgnorePatterns(project.root), dbtIgnore);
+  const files = args.changed && requested.length === 0 ? [] : await collectSqlFiles(project, requested, await readIgnorePatterns(project.root), dbtIgnore);
   const nodesByFile = new Map((discovered?.nodes ?? []).map((node) => [path.resolve(node.rootPath, node.originalFilePath), node]));
   const sourceTracking = createTemplateSourceTracking();
   const renderer =

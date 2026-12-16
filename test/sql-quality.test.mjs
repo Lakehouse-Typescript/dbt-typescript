@@ -190,6 +190,40 @@ test("checks changed Git paths and rejects unsupported command and style options
   });
 });
 
+test("lints only changed files in a nested project with unusual Git paths", async () => {
+  await withProject(async (repository) => {
+    const root = path.join(repository.root, "project");
+    const models = path.join(root, "models");
+    await mkdir(models, { recursive: true });
+    const project = { ...repository, root };
+    const names = ["unchanged.sql", "é.sql", "line\nbreak.sql", 'quote"name.sql', "old -> name.sql", "deleted.sql"];
+    for (const name of names) await writeFile(path.join(models, name), "select * from original.table\n");
+    await writeFile(path.join(repository.root, "outside.sql"), "select * from original.table\n");
+    await execFile("git", ["init", "--quiet", "-b", "main"], { cwd: repository.root });
+    await execFile("git", ["config", "user.email", "dbt-quality@example.test"], { cwd: repository.root });
+    await execFile("git", ["config", "user.name", "SQL quality test"], { cwd: repository.root });
+    await execFile("git", ["add", "."], { cwd: repository.root });
+    await execFile("git", ["commit", "--quiet", "-m", "chore: initialize fixture"], { cwd: repository.root });
+    const lint = () => capture(() => runSqlQualityCommand(args("lint", { changed: true, rules: "DBT05", output: "json" }), project));
+    const clean = await capture(() => runSqlQualityCommand(args("lint", { changed: true, rules: "DBT05", output: "human" }), project));
+    assert.deepEqual(clean.logs, ["0 issues in 0 SQL files"]);
+
+    for (const name of names.slice(1, 4)) await writeFile(path.join(models, name), "select * from changed.table\n");
+    await execFile("git", ["mv", "--", "models/old -> name.sql", "models/new -> name.sql"], { cwd: root });
+    await rm(path.join(models, "deleted.sql"));
+    await writeFile(path.join(models, "new file.sql"), "select * from changed.table\n");
+    await writeFile(path.join(repository.root, "outside.sql"), "select * from changed.table\n");
+    const changed = await lint();
+    assert.equal(changed.value, 1);
+    assert.deepEqual(
+      JSON.parse(changed.logs[0])
+        .map((entry) => entry.file)
+        .sort(),
+      ["é.sql", "line\nbreak.sql", 'quote"name.sql', "new -> name.sql", "new file.sql"].map((name) => "models/" + name).sort(),
+    );
+  });
+});
+
 test("validates SQL style config values and supported formatting dialects", async () => {
   await withProject(async (project) => {
     await writeFile(path.join(project.root, "query.sql"), "select a,b from t\n");
