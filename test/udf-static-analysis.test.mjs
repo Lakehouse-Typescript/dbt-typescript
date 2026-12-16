@@ -215,6 +215,22 @@ test("rewrites matching calls and preserves comments, strings, and source offset
   assert.deepEqual(preserved.failures, []);
 });
 
+test("preserves PostgreSQL dollar-quoted text and comments around function declarations", () => {
+  const signatures = sqlUdfSignatures(
+    `
+    CREATE FUNCTION choose(value INT -- DEFAULT = 3
+    ) -- RETURNS TEXT
+    RETURNS INT AS $body$ SELECT value; $body$ LANGUAGE SQL;
+  `,
+    "postgres",
+  );
+  assert.deepEqual(signatures[0].arguments, [{ name: "value", dataType: "INT -- DEFAULT = 3", optional: false }]);
+  const sql = "SELECT choose(42), $tag$choose(1), -- text$tag$ AS literal, $$choose(2)$$ AS other -- choose(3)\n/* choose(4) */";
+  const result = rewrite(sql, signatures, "postgres");
+  assert.equal(result.analyzed.sql, sql.replace("choose(42)", "CAST(42 AS INT)"));
+  assert.deepEqual(result.failures, []);
+});
+
 test("matches overloads by argument type, arity, optional parameters, and named arguments", () => {
   const overloaded = [signature("f", [{ name: "value", dataType: "INT" }], "INT"), signature("f", [{ name: "value", dataType: "VARCHAR" }], "VARCHAR")];
   assert.equal(rewrite("SELECT f(1)", overloaded).analyzed.sql, "SELECT CAST(1 AS INT)");
