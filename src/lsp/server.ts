@@ -504,6 +504,12 @@ class DbtLanguageServer {
   private endHandler?: () => void;
   private errorHandler?: (error: Error) => void;
 
+  private traceProtocol(phase: string, message?: JsonRpcMessage): void {
+    if (process.env.DBT_LSP_DEBUG_PROTOCOL !== "1") return;
+    const detail = message ? ` ${message.method ?? "notification"}${message.id === undefined ? "" : ` id=${message.id}`}` : "";
+    process.stderr.write(`[lsp-debug] ${phase}${detail}\n`);
+  }
+
   constructor(private readonly options: DbtLanguageServerOptions) {
     this.rootDirectory = path.resolve(configuredProjectDirectory(options.projectDirectory) ?? process.cwd());
   }
@@ -536,6 +542,7 @@ class DbtLanguageServer {
   }
 
   private receive(chunk: Buffer): void {
+    this.traceProtocol(`receive ${chunk.length} bytes`);
     this.inputBuffer = Buffer.concat([this.inputBuffer, chunk]);
     while (true) {
       const headerEnd = this.inputBuffer.indexOf("\r\n\r\n");
@@ -552,10 +559,16 @@ class DbtLanguageServer {
       this.inputBuffer = this.inputBuffer.subarray(bodyStart + contentLength);
       try {
         const message = JSON.parse(body.toString("utf8")) as JsonRpcMessage;
+        this.traceProtocol("parsed", message);
         this.queue = this.queue
-          .then(() => this.handle(message))
+          .then(() => {
+            this.traceProtocol("handle:start", message);
+            return this.handle(message);
+          })
+          .then(() => this.traceProtocol("handle:done", message))
           .catch((error: unknown) => {
             const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+            this.traceProtocol("handle:error", message);
             process.stderr.write(`${redactDbtSecretValues(detail)}\n`);
             if (message.id !== undefined) this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Internal language server error" } });
           });
@@ -567,6 +580,7 @@ class DbtLanguageServer {
   }
 
   private send(message: JsonRpcMessage): void {
+    this.traceProtocol("send", message);
     const safeMessage: JsonRpcMessage = {
       ...message,
       ...(message.params === undefined ? {} : { params: redactLspPayload(message.params) }),

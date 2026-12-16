@@ -18,7 +18,7 @@ function frame(message) {
   return `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`;
 }
 
-function createMessageReader(stream, child) {
+function createMessageReader(stream, child, diagnostics = () => "") {
   let buffer = Buffer.alloc(0);
   const messages = [];
   const waiters = [];
@@ -64,7 +64,7 @@ function createMessageReader(stream, child) {
                 ? `response ${message.id}${message.error ? ` error ${message.error.code}` : ""}`
                 : `notification ${message.method ?? "unknown"}`,
             );
-            reject(new Error(`Timed out waiting for ${description}. Received: ${received.join(", ") || "none"}. stderr: ${stderr}`));
+            reject(new Error(`Timed out waiting for ${description}. Received: ${received.join(", ") || "none"}. stderr: ${stderr}. Debug: ${diagnostics()}`));
           }, 120000),
         };
         waiters.push(waiter);
@@ -961,6 +961,8 @@ test("publishes SQL diagnostics at the configured analysis level", async (t) => 
 
 test("recovers from fragmented frames and malformed editor messages", async (t) => {
   const stdinDescriptor = Object.getOwnPropertyDescriptor(process, "stdin");
+  const previousProtocolTrace = process.env.DBT_LSP_DEBUG_PROTOCOL;
+  process.env.DBT_LSP_DEBUG_PROTOCOL = "1";
   const input = new PassThrough();
   const output = new PassThrough();
   const errors = [];
@@ -970,7 +972,7 @@ test("recovers from fragmented frames and malformed editor messages", async (t) 
     errors.push(String(chunk));
     return true;
   });
-  const reader = createMessageReader(output, { stderr: new PassThrough() });
+  const reader = createMessageReader(output, { stderr: new PassThrough() }, () => errors.slice(-40).join(""));
   const server = runDbtLanguageServer({ staticAnalysis: "off", userSettingsFlags: {} });
   const send = (message) => input.write(frame({ jsonrpc: "2.0", ...message }));
   try {
@@ -982,7 +984,7 @@ test("recovers from fragmented frames and malformed editor messages", async (t) 
     input.write(message.subarray(12, message.length - 1));
     input.write(message.subarray(message.length - 1));
     assert.equal((await response).error.code, -32601);
-    assert.ok(errors.length > 0);
+    assert.ok(errors.some((message) => !message.startsWith("[lsp-debug]")));
 
     let recoveryId = 20;
     for (const [index, textDocument] of [{}, { uri: "untitled:orders.sql", text: "select 1" }, { uri: "file:///tmp/orders.txt", text: "select 1" }].entries()) {
@@ -1038,6 +1040,8 @@ test("recovers from fragmented frames and malformed editor messages", async (t) 
     input.end();
     await server;
     if (stdinDescriptor) Object.defineProperty(process, "stdin", stdinDescriptor);
+    if (previousProtocolTrace === undefined) delete process.env.DBT_LSP_DEBUG_PROTOCOL;
+    else process.env.DBT_LSP_DEBUG_PROTOCOL = previousProtocolTrace;
     output.destroy();
   }
 });
