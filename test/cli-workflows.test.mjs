@@ -10,6 +10,7 @@ import { DuckDbAdapter } from "../dist/adapter/duckdb/duckdb-adapter.js";
 import { PostgresAdapter } from "../dist/adapter/postgres/postgres-adapter.js";
 import { registerAdapter } from "../dist/adapter/registry.js";
 import { parseArguments } from "../dist/cli/arguments.js";
+import { runCommand } from "../dist/cli/commands.js";
 import { cloneSelectedModels, executeSelectedModels } from "../dist/cli/model-execution.js";
 import { loadProfile } from "../dist/config/profile.js";
 import { loadProject } from "../dist/config/project.js";
@@ -46,6 +47,23 @@ async function fixture(run) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test("routes programmatic help and rejects unknown commands", async (t) => {
+  const output = [];
+  t.mock.method(console, "log", (message) => output.push(message));
+  t.mock.method(console, "error", () => {});
+  await fixture(async ({ projectDirectory, profilesDirectory }) => {
+    const options = { projectDirectory, profilesDirectory, sendAnonymousUsageStats: false, noVersionCheck: true };
+    assert.equal(await runCommand({ ...parseArguments(["run", "--help"]), ...options }), 0);
+    assert.match(output.at(-1), /run/i);
+    assert.equal(await runCommand({ ...parseArguments(["help", "run"]), ...options }), 0);
+    assert.match(output.at(-1), /run/i);
+    await assert.rejects(runCommand({ ...parseArguments(["parse"]), ...options, command: "unknown" }), {
+      code: "CLI_USAGE",
+      message: /Unknown command "unknown"/,
+    });
+  });
+});
 
 test("uses the current project and its profile by default", async (t) => {
   for (const method of ["log", "warn", "error", "table"]) t.mock.method(console, method, () => {});
