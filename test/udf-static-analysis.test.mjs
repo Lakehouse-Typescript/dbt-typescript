@@ -231,6 +231,30 @@ test("preserves PostgreSQL dollar-quoted text and comments around function decla
   assert.deepEqual(result.failures, []);
 });
 
+test("parses UDF defaults and qualified names containing SQL trivia", () => {
+  const declarations = [
+    "CREATE FUNCTION f(value TEXT DEFAULT $tag$DEFAULT = 'a,b';$tag$) RETURNS TEXT AS $$ SELECT value $$ LANGUAGE SQL;",
+    "CREATE FUNCTION g(value TEXT /* DEFAULT 'x' */ DEFAULT concat('a,b', 'c')) RETURNS TEXT LANGUAGE SQL AS $$ SELECT value $$;",
+    "CREATE FUNCTION public /* schema */ . h(IN value -- comment\n INT, suffix TEXT = 'x') RETURNS TEXT LANGUAGE SQL AS $$ SELECT value $$;",
+  ];
+  const parsed = sqlUdfSignatures(declarations.join("\n"), "postgres");
+  assert.deepEqual(
+    parsed.map(({ names, arguments: args, returns }) => ({ names, args, returns })),
+    [
+      { names: [["f"]], args: [{ name: "value", dataType: "TEXT", optional: true }], returns: "TEXT" },
+      { names: [["g"]], args: [{ name: "value", dataType: "TEXT /* DEFAULT 'x' */", optional: true }], returns: "TEXT" },
+      {
+        names: [["public", "h"]],
+        args: [
+          { name: "value", dataType: "INT", optional: false },
+          { name: "suffix", dataType: "TEXT", optional: true },
+        ],
+        returns: "TEXT",
+      },
+    ],
+  );
+});
+
 test("matches overloads by argument type, arity, optional parameters, and named arguments", () => {
   const overloaded = [signature("f", [{ name: "value", dataType: "INT" }], "INT"), signature("f", [{ name: "value", dataType: "VARCHAR" }], "VARCHAR")];
   assert.equal(rewrite("SELECT f(1)", overloaded).analyzed.sql, "SELECT CAST(1 AS INT)");
