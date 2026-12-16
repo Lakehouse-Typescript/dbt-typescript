@@ -494,7 +494,10 @@ test("handles interactive login callbacks and token exchange", async (t) => {
           if (scenario === "http-error") return new Response("denied", { status: 403 });
           if (scenario === "invalid-json") return new Response("{");
           if (scenario === "missing-token") return new Response("{}");
-          return new Response(JSON.stringify({ access_token: accessToken(), refresh_token: "refresh", expires_in: 1800, scope: "account:read" }));
+          if (scenario === "minimal-token") {
+            return Response.json({ access_token: accessToken({ accountId: "9007199254740993", userId: "9007199254740995" }) });
+          }
+          return Response.json({ access_token: accessToken(), refresh_token: "refresh", id_token: "identity", expires_in: 1800, scope: "account:read" });
         },
         async () => {
           assert.equal(await runDbtLoginCommand([], { DBT_OAUTH_SCOPES: "extra:read account:read" }), 0);
@@ -503,6 +506,7 @@ test("handles interactive login callbacks and token exchange", async (t) => {
           assert.match(authorization.searchParams.get("scope"), /extra:read/);
           const cache = JSON.parse(await readFile(path.join(home, ".dbt", "oauth_sessions.json"), "utf8"));
           assert.equal(cache.sessions[0].refresh_token, "refresh");
+          assert.equal(cache.sessions[0].id_token, "identity");
           for (scenario of ["invalid-state", "denied", "missing-account", "invalid-account", "network-error", "http-error", "invalid-json", "missing-token"]) {
             await assert.rejects(runDbtLoginCommand([], {}), { code: "DBT_PLATFORM_AUTH_FAILED" });
             assert.equal(callbackStatus, scenario === "denied" ? 500 : ["invalid-state", "missing-account"].includes(scenario) ? 400 : 200);
@@ -514,6 +518,16 @@ test("handles interactive login callbacks and token exchange", async (t) => {
           assert.equal(JSON.parse(await readFile(path.join(home, ".dbt", "oauth_sessions.json"), "utf8")).sessions.length, 1);
           await assert.rejects(runDbtLoginCommand([], { DBT_CLOUD_REGISTER_URL: "not a URL" }), { code: "DBT_PLATFORM_AUTH_FAILED" });
           assert.equal(closed, 11);
+          scenario = "minimal-token";
+          const started = Math.floor(Date.now() / 1000);
+          assert.equal(await runDbtLoginCommand([], {}), 0);
+          const sessions = JSON.parse(await readFile(path.join(home, ".dbt", "oauth_sessions.json"), "utf8")).sessions;
+          const minimal = sessions.find((session) => session.account_id === "9007199254740993");
+          assert.equal(minimal.user_id, "9007199254740995");
+          assert.deepEqual(minimal.scopes, []);
+          assert.equal(minimal.refresh_token, undefined);
+          assert.equal(minimal.id_token, undefined);
+          assert.ok(minimal.expires_at >= started + 3600 && minimal.expires_at <= Math.floor(Date.now() / 1000) + 3600);
           scenario = "success";
           const platform = Object.getOwnPropertyDescriptor(process, "platform");
           try {
