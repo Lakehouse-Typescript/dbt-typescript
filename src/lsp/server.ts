@@ -6,6 +6,7 @@ import { createAdapterForProfile } from "../adapter/registry.js";
 import {
   completeAt,
   DbtTemplateProvider,
+  displayName,
   formatType,
   resolveDialect,
   Schema,
@@ -948,7 +949,8 @@ class DbtLanguageServer {
       const compiled = compilation.selected.find((candidate) => candidate.uniqueId === node.uniqueId)?.compiledCode;
       if (!compiled) throw new Error(`Model ${node.name} did not produce compiled SQL`);
       const compiledDocument = SqlDocument.create(compiled, context.dialect);
-      const cte = compiledDocument.ast.ctes.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
+      const requestedName = displayName(name, context.dialect).toLowerCase();
+      const cte = compiledDocument.ast.ctes.find((candidate) => displayName(candidate.name, context.dialect).toLowerCase() === requestedName);
       const stop = cte?.cst.stop?.stop;
       if (!cte || stop === undefined || stop < 0) throw new Error(`CTE ${JSON.stringify(name)} was not found in compiled model SQL`);
       const prefix = compiled

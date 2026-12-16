@@ -9,6 +9,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runDbtLanguageServer } from "../dist/lsp/server.js";
+import { registerAdapter } from "../dist/adapter/registry.js";
 import { parseArguments } from "../dist/cli/arguments.js";
 import { runCommand } from "../dist/cli/commands.js";
 
@@ -672,7 +673,7 @@ test("reports unavailable projects and preview prerequisites", async (t) => {
   });
   t.mock.method(process.stderr, "write", () => true);
   try {
-    for (const scenario of ["no_project", "no_profile", "analysis_off"]) {
+    for (const scenario of ["no_project", "no_profile", "analysis_off", "missing_adapter"]) {
       const directory = path.join(root, scenario);
       await mkdir(directory);
       if (scenario !== "no_project") {
@@ -686,11 +687,19 @@ test("reports unavailable projects and preview prerequisites", async (t) => {
           "preview_fixture:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: ':memory:'\n      schema: main\n",
         );
       }
+      if (scenario === "missing_adapter") {
+        await writeFile(path.join(directory, "profiles.yml"), "preview_fixture:\n  target: dev\n  outputs:\n    dev: {type: missing_adapter, schema: main}\n");
+      }
       input = new PassThrough();
       output = new PassThrough();
       Object.defineProperty(process, "stdin", { configurable: true, value: input });
       const reader = createMessageReader(output, { stderr: new PassThrough() });
-      server = runDbtLanguageServer({ projectDirectory: directory, profilesDirectory: directory, staticAnalysis: "off", noVersionCheck: true });
+      server = runDbtLanguageServer({
+        projectDirectory: directory,
+        profilesDirectory: directory,
+        staticAnalysis: scenario === "missing_adapter" ? "baseline" : "off",
+        noVersionCheck: true,
+      });
       const send = (message) => input.write(frame({ jsonrpc: "2.0", ...message }));
       const request = async (id, method, params) => {
         const response = reader.waitFor((message) => message.id === id);
@@ -707,7 +716,13 @@ test("reports unavailable projects and preview prerequisites", async (t) => {
       assert.equal(response.error.code, -32001);
       assert.match(
         response.error.message,
-        scenario === "no_project" ? /Open an enabled/ : scenario === "no_profile" ? /configured profile/ : /static analysis is enabled/,
+        scenario === "no_project"
+          ? /Open an enabled/
+          : scenario === "no_profile"
+            ? /configured profile/
+            : scenario === "missing_adapter"
+              ? /No adapter is registered for missing_adapter/
+              : /static analysis is enabled/,
       );
       await request(3, "shutdown", null);
       send({ method: "exit" });
@@ -722,6 +737,94 @@ test("reports unavailable projects and preview prerequisites", async (t) => {
     t.mock.restoreAll();
     if (stdinDescriptor) Object.defineProperty(process, "stdin", stdinDescriptor);
     output?.destroy();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("previews quoted CTEs with a registered SQL Server adapter", async (t) => {
+  const calls = [];
+  let fail = false;
+  const unused = async () => {
+    throw new Error("Unexpected adapter operation");
+  };
+  registerAdapter("tsql", () => ({
+    type: "tsql",
+    connect: async () => calls.push("connect"),
+    close: async () => calls.push("close"),
+    execute: async (sql, options) => {
+      calls.push({ sql, options });
+      if (fail) throw new Error("preview failed");
+      return { columns: ["id"], rows: [[42n]], rowCount: 1 };
+    },
+    quote: (name) => "[" + name.replaceAll("]", "]]") + "]",
+    renderRelation: ({ database, schema, identifier }) =>
+      [database, schema, identifier]
+        .filter(Boolean)
+        .map((name) => "[" + name + "]")
+        .join("."),
+    relationExists: async () => false,
+    getRelationMetadata: async () => null,
+    getColumnsInRelation: async () => [],
+    createSchema: unused,
+    dropSchema: unused,
+    dropRelation: unused,
+    renameRelation: unused,
+    expandTargetColumnTypes: unused,
+    createModel: unused,
+    createSnapshot: unused,
+    loadSeed: unused,
+  }));
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-lsp-tsql-"));
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const stdinDescriptor = Object.getOwnPropertyDescriptor(process, "stdin");
+  let server;
+  try {
+    await mkdir(path.join(root, "models"));
+    await writeFile(path.join(root, "dbt_project.yml"), "name: preview_fixture\nversion: '1.0'\nconfig-version: 2\n");
+    await writeFile(path.join(root, "profiles.yml"), "preview_fixture:\n  target: dev\n  outputs:\n    dev: {type: tsql, schema: dbo}\n");
+    const file = path.join(root, "models", "orders.sql");
+    const sql = "WITH [order summary] AS (SELECT 42 AS id) SELECT * FROM [order summary]";
+    await writeFile(file, sql);
+    Object.defineProperty(process, "stdin", { configurable: true, value: input });
+    t.mock.method(process.stdout, "write", (chunk) => output.write(chunk));
+    t.mock.method(process.stderr, "write", () => true);
+    const reader = createMessageReader(output, { stderr: new PassThrough() });
+    const send = (message) => input.write(frame({ jsonrpc: "2.0", ...message }));
+    const request = (id, method, params) => {
+      const response = reader.waitFor((message) => message.id === id);
+      send({ id, method, params });
+      return response;
+    };
+    server = runDbtLanguageServer({ projectDirectory: root, profilesDirectory: root, noVersionCheck: true, userSettingsFlags: {} });
+    await request(1, "initialize", {});
+    const uri = pathToFileURL(file).href;
+    send({ method: "textDocument/didOpen", params: { textDocument: { uri, version: 1, text: sql } } });
+    const preview = () => ({ command: "dbt-typescript.previewCte", arguments: [{ uri, name: "order summary", limit: 7 }] });
+    const response = await request(2, "workspace/executeCommand", preview());
+    assert.ok(response.result, JSON.stringify(response));
+    assert.deepEqual(response.result.rows, [["42"]]);
+    assert.match(response.result.sql, /SELECT TOP \(7\) \* FROM \[order summary\]$/);
+    assert.deepEqual(calls.splice(0), ["connect", { sql: response.result.sql, options: { fetch: true } }, "close"]);
+    const lenses = (await request(5, "textDocument/codeLens", { textDocument: { uri } })).result;
+    const lens = lenses.find((entry) => entry.command.title.includes("order summary"));
+    assert.ok(lens);
+    const lensPreview = await request(6, "workspace/executeCommand", lens.command);
+    assert.match(lensPreview.result.sql, /SELECT TOP \(100\) \* FROM \[order summary\]$/);
+    calls.length = 0;
+    fail = true;
+    const failure = await request(3, "workspace/executeCommand", preview());
+    assert.match(failure.error.message, /preview failed/);
+    assert.deepEqual(calls.splice(0), ["connect", { sql: response.result.sql, options: { fetch: true } }, "close"]);
+    await request(4, "shutdown", null);
+    send({ method: "exit" });
+    assert.equal(await server, 0);
+  } finally {
+    input.end();
+    if (server) await server;
+    t.mock.restoreAll();
+    if (stdinDescriptor) Object.defineProperty(process, "stdin", stdinDescriptor);
+    output.destroy();
     await rm(root, { recursive: true, force: true });
   }
 });
