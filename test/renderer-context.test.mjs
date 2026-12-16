@@ -4632,3 +4632,29 @@ test("keeps debug output usable when context values are inaccessible or oversize
     else process.env.DBT_ENGINE_MACRO_DEBUGGING = previous;
   }
 });
+
+test("resolves sequence attributes and orders mixed numeric values in templates", async () => {
+  await fixture(({ discovered, node }) => {
+    const renderer = new TemplateRenderer({ discovered });
+    const values = [2n, -1.5, Infinity, -2n, 0, 1.5, -Infinity, -1n];
+    const context = {
+      values,
+      words: ["éclair", "go"],
+      records: [
+        ["a", "b"],
+        ["c", "d"],
+      ],
+      nan: NaN,
+      big: 1n,
+    };
+    const render = (expression) => renderer.render(node, `X{{ ${expression} }}X`, context).sql;
+    assert.equal(render("words | map(attribute=-1) | join(',')"), "Xr,oX");
+    assert.equal(render("words | map(attribute='length') | join(',')"), "X6,2X");
+    assert.equal(render("records | map(attribute=-2) | join(',')"), "Xa,cX");
+    assert.equal(render("values | sort | pprint"), "X[-inf, -2, -1.5, -1, 0, 1.5, 2, inf]X");
+    assert.equal(render("[nan, 1] | sort | pprint"), "X[nan, 1]X");
+    for (const expression of ["[nan, big] | sort", "[big, nan] | sort"]) {
+      assert.throws(() => render(expression), { code: "TEMPLATE_RENDER_ERROR" }, expression);
+    }
+  });
+});

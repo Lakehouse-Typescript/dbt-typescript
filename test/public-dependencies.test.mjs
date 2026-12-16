@@ -77,6 +77,16 @@ test("resolves the latest version of an unversioned package reference", () => {
   assert.throws(() => resolveDependencies(discovered), { code: "REF_NOT_FOUND" });
 });
 
+test("resolves explicitly versioned references in the current package", () => {
+  const { discovered, report, orders } = fixture("{{ ref('orders', version=1) }} {{ ref('orders', v='2') }} {{ ref('orders') }}");
+  Object.assign(orders, { uniqueId: "model.root.orders.v1", version: 1, latestVersion: 2 });
+  const latest = { ...orders, uniqueId: "model.root.orders.v2", version: 2 };
+  discovered.nodes.push(latest);
+  resolveDependencies(discovered);
+  assert.deepEqual(report.refs, [["orders", undefined, 1], ["orders", undefined, "2"], ["orders"]]);
+  assert.deepEqual(report.dependsOn, [orders.uniqueId, latest.uniqueId]);
+});
+
 test("reports missing dependencies with the model path", () => {
   for (const [source, code] of [
     ["{{ ref('missing') }}", "REF_NOT_FOUND"],
