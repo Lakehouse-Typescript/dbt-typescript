@@ -984,9 +984,18 @@ test("recovers from fragmented frames and malformed editor messages", async (t) 
     assert.equal((await response).error.code, -32601);
     assert.ok(errors.length > 0);
 
-    for (const textDocument of [{}, { uri: "untitled:orders.sql", text: "select 1" }, { uri: "file:///tmp/orders.txt", text: "select 1" }]) {
+    let recoveryId = 20;
+    for (const [index, textDocument] of [{}, { uri: "untitled:orders.sql", text: "select 1" }, { uri: "file:///tmp/orders.txt", text: "select 1" }].entries()) {
       send({ method: "textDocument/didOpen", params: { textDocument } });
+      const openResponse = reader.waitFor((entry) => entry.id === recoveryId, `completion after malformed open ${index + 1}`);
+      send({ id: recoveryId, method: "textDocument/completion", params: {} });
+      assert.deepEqual((await openResponse).result, { isIncomplete: false, items: [] });
+      recoveryId += 1;
       send({ method: "textDocument/didChange", params: { textDocument, contentChanges: null } });
+      const changeResponse = reader.waitFor((entry) => entry.id === recoveryId, `completion after malformed change ${index + 1}`);
+      send({ id: recoveryId, method: "textDocument/completion", params: {} });
+      assert.deepEqual((await changeResponse).result, { isIncomplete: false, items: [] });
+      recoveryId += 1;
     }
     for (const [id, method, expected] of [
       [2, "textDocument/completion", { isIncomplete: false, items: [] }],
