@@ -9,6 +9,7 @@ The package also includes a namespaced Snowflake Account Usage analytics compani
 ## Contents
 
 - [Documentation index](docs/README.md)
+- [Changelog](CHANGELOG.md)
 - [Install and run](#install-and-run)
 - [Development](#development)
   - [Tests](#tests)
