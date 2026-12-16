@@ -150,6 +150,7 @@ class RecursiveLoopExtension implements nunjucks.Extension {
           children: unknown,
         ) => nunjucks.runtime.SafeString) &
           Record<string, unknown>;
+        Object.defineProperty(loop, "length", { value: items.length, configurable: true });
         Object.assign(loop, {
           index: index + 1,
           index0: index,
@@ -157,7 +158,6 @@ class RecursiveLoopExtension implements nunjucks.Extension {
           revindex0: items.length - index - 1,
           first: index === 0,
           last: index === items.length - 1,
-          length: items.length,
           depth: depth0 + 1,
           depth0,
           previtem: index === 0 ? undefined : items[index - 1],

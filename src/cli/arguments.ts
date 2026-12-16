@@ -1403,7 +1403,8 @@ function commandOptionTarget(args: CliArguments): string {
     state: ["explain"],
     system: ["install-drivers"],
   };
-  return subcommand !== undefined && validSubcommands[command]?.includes(subcommand) ? `${command} ${subcommand}` : command;
+  const subcommands = Object.hasOwn(validSubcommands, command) ? validSubcommands[command] : undefined;
+  return subcommand !== undefined && subcommands?.includes(subcommand) ? `${command} ${subcommand}` : command;
 }
 
 function canonicalCommandOption(option: string, command: string): string {
@@ -1451,6 +1452,7 @@ function canonicalCommandOption(option: string, command: string): string {
 function validateCommandOptions(args: CliArguments, providedOptions: ReadonlySet<string>): void {
   if (args.help || args.version) return;
   const target = commandOptionTarget(args);
+  if (!Object.hasOwn(COMMAND_HELP_OPTIONS, target)) return;
   const commandOptions = COMMAND_HELP_OPTIONS[target];
   if (!commandOptions) return;
 
@@ -1559,12 +1561,13 @@ export function commandHelpText(command: string, positional: readonly string[] =
     system: ["install-drivers"],
   };
   const subcommand = input[1];
-  if (subcommand !== undefined && validSubcommands[root] && !validSubcommands[root].includes(subcommand)) {
+  const subcommands = Object.hasOwn(validSubcommands, root) ? validSubcommands[root] : undefined;
+  if (subcommand !== undefined && subcommands && !subcommands.includes(subcommand)) {
     throw new DbtError(`Unknown ${root} command ${JSON.stringify(subcommand)}`, { code: "CLI_USAGE" });
   }
-  const target = subcommand !== undefined && validSubcommands[root]?.includes(subcommand) ? `${root} ${subcommand}` : root;
-  const optionKeys = COMMAND_HELP_OPTIONS[target];
-  const usage = COMMAND_HELP_USAGE[target];
+  const target = subcommand !== undefined && subcommands?.includes(subcommand) ? `${root} ${subcommand}` : root;
+  const optionKeys = Object.hasOwn(COMMAND_HELP_OPTIONS, target) ? COMMAND_HELP_OPTIONS[target] : undefined;
+  const usage = Object.hasOwn(COMMAND_HELP_USAGE, target) ? COMMAND_HELP_USAGE[target] : undefined;
   if (!optionKeys || !usage) throw new DbtError(`Unknown command ${JSON.stringify(input.join(" "))}`, { code: "CLI_USAGE" });
 
   const shared = new Set<string>(SHARED_HELP_OPTIONS);

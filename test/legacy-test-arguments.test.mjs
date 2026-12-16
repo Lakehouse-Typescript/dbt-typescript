@@ -78,3 +78,16 @@ test("accepts nested generic-test arguments and config", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("merges legacy test configuration with nested config", async () => {
+  const root = await createProject("", ["values: [new, paid]", "severity: warn", "tags: [legacy]", "config:", "  severity: error"]);
+  try {
+    const discovered = await discover(root);
+    const generatedTest = discovered.nodes.find((node) => node.resourceType === "test");
+    assert.equal(generatedTest.config.severity, "error");
+    assert.deepEqual(generatedTest.tags, ["legacy"]);
+    assert.match(generatedTest.rawCode, /NOT IN \('new', 'paid'\)/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

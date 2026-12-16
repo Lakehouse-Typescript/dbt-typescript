@@ -168,7 +168,7 @@ interface SelectorRpc extends grpc.Client {
 }
 
 interface SqlRpc extends grpc.Client {
-  submitEnrichedSQL(
+  submitEnrichedSql(
     request: SubmitEnrichedSQLRequest,
     metadata: grpc.Metadata,
     options: grpc.CallOptions,
@@ -239,7 +239,7 @@ export class StateServiceClient {
   async submitEnrichedSQL(request: SubmitEnrichedSQLRequest): Promise<SubmitSQLResponse> {
     const metadata = await this.requestMetadata();
     return new Promise((resolve, reject) => {
-      this.sqlClient.submitEnrichedSQL(request, metadata, { deadline: new Date(Date.now() + this.options.timeoutMs) }, (error, response) =>
+      this.sqlClient.submitEnrichedSql(request, metadata, { deadline: new Date(Date.now() + this.options.timeoutMs) }, (error, response) =>
         error ? reject(this.rpcError("SQL submission", error)) : resolve(response),
       );
     });

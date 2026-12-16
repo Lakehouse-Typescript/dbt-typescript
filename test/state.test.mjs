@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import os from "node:os";
 import path from "node:path";
-import { buildStateSelectors, loadState } from "../dist/project/state.js";
+import { buildStateSelectors, loadDeferredRelations, loadSourceFreshnessTimestamps, loadState } from "../dist/project/state.js";
 
 function model(name, options = {}) {
   return {
@@ -69,11 +69,61 @@ test("loads state manifests, run results, freshness, and deferrable relations", 
   }
 });
 
+test("loads state without optional artifacts and ignores malformed result rows", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-optional-artifacts-"));
+  const modelId = "model.analytics.orders";
+  try {
+    await writeFile(path.join(root, "manifest.json"), JSON.stringify(manifest([model("orders")])));
+    const withoutArtifacts = await loadState(root);
+    assert.equal(withoutArtifacts.resultStatuses, undefined);
+    assert.equal(withoutArtifacts.sourceFreshness, undefined);
+
+    await writeFile(
+      path.join(root, "run_results.json"),
+      JSON.stringify({
+        results: [null, {}, { unique_id: 42, status: "success" }, { unique_id: modelId, status: false }, { unique_id: modelId, status: "custom" }],
+      }),
+    );
+    await writeFile(
+      path.join(root, "sources.json"),
+      JSON.stringify({ results: [null, {}, { unique_id: 42, max_loaded_at: "2025-01-01T00:00:00Z" }, { unique_id: "source.bad", max_loaded_at: "bad" }] }),
+    );
+    const withArtifacts = await loadState(root);
+    assert.deepEqual([...withArtifacts.resultStatuses.get("custom")], [modelId]);
+    assert.equal(withArtifacts.resultStatuses.get("success").size, 0);
+    assert.deepEqual([...withArtifacts.sourceFreshness], []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("reports malformed state manifests with their artifact path", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-invalid-"));
   try {
     await writeFile(path.join(root, "manifest.json"), "not json");
     await assert.rejects(loadState(root), (error) => error.code === "STATE_MANIFEST_INVALID" && error.filePath.endsWith("manifest.json"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reports missing manifests and unreadable state artifacts", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-unreadable-"));
+  const manifestPath = path.join(root, "manifest.json");
+  try {
+    await assert.rejects(loadState(root), { code: "STATE_MANIFEST_NOT_FOUND", filePath: manifestPath });
+    for (const content of ["[]", '{"nodes": []}']) {
+      await writeFile(manifestPath, content);
+      await assert.rejects(loadState(root), { code: "STATE_MANIFEST_INVALID", filePath: manifestPath });
+    }
+    await writeFile(manifestPath, JSON.stringify(manifest([])));
+    const resultsPath = path.join(root, "run_results.json");
+    await mkdir(resultsPath);
+    await assert.rejects(loadState(root), { code: "STATE_RUN_RESULTS_INVALID", filePath: resultsPath });
+    await rm(resultsPath, { recursive: true });
+    const sourcesPath = path.join(root, "sources.json");
+    await mkdir(sourcesPath);
+    await assert.rejects(loadSourceFreshnessTimestamps(root), { code: "STATE_SOURCE_RESULTS_INVALID", filePath: sourcesPath });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -103,4 +153,172 @@ test("classifies new, modified, unmodified, result, and fresher state selectors"
   assert.deepEqual([...selectors.get("unmodified")], ["model.analytics.stable"]);
   assert.deepEqual([...selectors.get("result:fail")], ["model.analytics.body"]);
   assert.deepEqual([...selectors.get("source_status:fresher")], ["source.analytics.raw.orders", "source.analytics.raw.new"]);
+});
+
+test("tracks contracts, persisted descriptions, and transitive macro changes", () => {
+  const old = model("orders");
+  old.config.persist_docs = { relation: true, columns: true };
+  old.config.contract = { enforced: true };
+  old.description = "Original";
+  old.columns.id.description = "Identifier";
+  old.depends_on.macros = ["macro.analytics.wrapper"];
+  const current = structuredClone(old);
+  current.description = "Updated";
+  current.columns.id.data_type = "bigint";
+  current.columns.id.description = "Order identifier";
+  const previousManifest = manifest([old]);
+  previousManifest.macros = {
+    "macro.analytics.wrapper": { unique_id: "macro.analytics.wrapper", macro_sql: "wrapper", depends_on: { macros: ["macro.analytics.helper"] } },
+    "macro.analytics.helper": { unique_id: "macro.analytics.helper", macro_sql: "old helper" },
+  };
+  const currentManifest = manifest([current]);
+  currentManifest.macros = structuredClone(previousManifest.macros);
+  currentManifest.macros["macro.analytics.helper"].macro_sql = "new helper";
+  const selectors = buildStateSelectors(currentManifest, previousManifest);
+  for (const key of ["modified", "modified.contract", "modified.persisted_descriptions", "modified.macros"]) {
+    assert.deepEqual([...selectors.get(key)], [old.unique_id], key);
+  }
+  assert.equal(selectors.get("modified.body").size, 0);
+});
+
+test("tracks persisted column descriptions independently of relation descriptions", () => {
+  const previous = model("orders");
+  previous.config.persist_docs = { relation: true, columns: true };
+  previous.description = "Orders";
+  previous.columns = { id: { data_type: "integer", description: "Identifier" }, status: { data_type: "text", description: "Status" } };
+  const current = structuredClone(previous);
+  current.columns = { status: current.columns.status, id: { ...current.columns.id, description: "Order identifier" } };
+  const selectors = buildStateSelectors(manifest([current]), manifest([previous]));
+  assert.deepEqual([...selectors.get("modified.persisted_descriptions")], [previous.unique_id]);
+  assert.equal(selectors.get("modified.contract").size, 0);
+
+  current.columns.id.description = "Identifier";
+  assert.deepEqual([...buildStateSelectors(manifest([current]), manifest([previous])).get("unmodified")], [previous.unique_id]);
+  current.config.persist_docs = { relation: false, columns: false };
+  previous.config.persist_docs = { relation: false, columns: false };
+  current.columns.id.description = "Unpublished";
+  assert.equal(buildStateSelectors(manifest([current]), manifest([previous])).get("modified.persisted_descriptions").size, 0);
+});
+
+test("marks resources modified when a transitive macro is removed", () => {
+  const resource = model("orders");
+  resource.depends_on.macros = ["macro.analytics.wrapper"];
+  const previous = manifest([resource]);
+  previous.macros = {
+    "macro.analytics.wrapper": { macro_sql: "wrapper", depends_on: { macros: ["macro.analytics.helper"] } },
+    "macro.analytics.helper": { macro_sql: "helper" },
+  };
+  const current = structuredClone(previous);
+  delete current.macros["macro.analytics.helper"];
+  assert.deepEqual([...buildStateSelectors(current, previous).get("modified.macros")], [resource.unique_id]);
+});
+
+test("validates state result artifacts and ignores invalid freshness timestamps", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-results-"));
+  try {
+    await writeFile(path.join(root, "manifest.json"), JSON.stringify(manifest([model("orders")])));
+    await writeFile(path.join(root, "run_results.json"), JSON.stringify({ results: "invalid" }));
+    await assert.rejects(loadState(root), { code: "STATE_RUN_RESULTS_INVALID" });
+    await writeFile(path.join(root, "sources.json"), JSON.stringify({ results: "invalid" }));
+    await assert.rejects(loadSourceFreshnessTimestamps(root), { code: "STATE_SOURCE_RESULTS_INVALID" });
+    await writeFile(
+      path.join(root, "sources.json"),
+      JSON.stringify({
+        results: [
+          { unique_id: "source.good", max_loaded_at: "2025-01-01T00:00:00Z" },
+          { unique_id: "source.bad", max_loaded_at: "invalid" },
+        ],
+      }),
+    );
+    assert.deepEqual([...(await loadSourceFreshnessTimestamps(root))], [["source.good", Date.parse("2025-01-01T00:00:00Z")]]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("loads deferred relation types and functions while omitting ephemeral and incomplete nodes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-relations-"));
+  try {
+    const nodes = {};
+    for (const materialized of [
+      "metric_view",
+      "view",
+      "external",
+      "table_function",
+      "materialized_view",
+      "dictionary",
+      "streaming_table",
+      "table",
+      "ephemeral",
+    ]) {
+      const node = model(materialized, { materialized });
+      nodes[node.unique_id] = { ...node, compiled_code: null, tags: ["finance", 123], meta: { owner: "analytics" } };
+    }
+    nodes["model.analytics.invalid"] = { resource_type: "model" };
+    nodes["test.analytics.check"] = { resource_type: "test", name: "check" };
+    const functions = {
+      "function.analytics.f": { name: "f", alias: "renamed", database: null, schema: "public", relation_name: "public.renamed", package_name: "analytics" },
+      "function.analytics.g": { name: "g" },
+      "function.analytics.invalid": null,
+    };
+    const file = path.join(root, "manifest.json");
+    await writeFile(file, JSON.stringify({ nodes, functions, metrics: { "metric.analytics.m": { name: "m" } } }));
+    const relations = await loadDeferredRelations(file);
+    for (const [materialized, expected] of [
+      ["metric_view", "metric_view"],
+      ["view", "view"],
+      ["external", "view"],
+      ["table_function", "view"],
+      ["materialized_view", "materialized_view"],
+      ["dictionary", "dictionary"],
+      ["streaming_table", "streaming_table"],
+      ["table", "table"],
+    ]) {
+      const relation = relations.get(`model.analytics.${materialized}`);
+      assert.equal(relation.type, expected);
+      assert.deepEqual(relation.tags, ["finance"]);
+      assert.equal(relation.compiledCode, null);
+    }
+    assert.equal(relations.has("model.analytics.ephemeral"), false);
+    assert.equal(relations.has("model.analytics.invalid"), false);
+    assert.equal(relations.has("test.analytics.check"), false);
+    assert.deepEqual(relations.get("function.analytics.f"), {
+      relation: { identifier: "renamed", database: null, schema: "public" },
+      relationName: "public.renamed",
+      type: "function",
+      name: "f",
+      packageName: "analytics",
+    });
+    assert.deepEqual(relations.get("function.analytics.g"), { relation: { identifier: "g" }, type: "function", name: "g" });
+    assert.equal((await loadState(file)).resources.has("metric.analytics.m"), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("compares large seeds by path and small seeds by content", () => {
+  const seed = { ...model("seed"), unique_id: "seed.analytics.seed", resource_type: "seed", raw_code: "é".repeat(512 * 1024) };
+  const previous = manifest([seed]);
+  const samePath = { ...seed, raw_code: "ø".repeat(512 * 1024), checksum: { checksum: "changed" } };
+  assert.equal(buildStateSelectors(manifest([samePath]), previous).get("modified.body").size, 0);
+  const moved = { ...samePath, original_file_path: "seeds/moved.csv" };
+  assert.deepEqual([...buildStateSelectors(manifest([moved]), previous).get("modified.body")], [seed.unique_id]);
+  const small = { ...seed, raw_code: "id\n1" };
+  assert.deepEqual([...buildStateSelectors(manifest([{ ...small, raw_code: "id\n2" }]), manifest([small])).get("modified.body")], [seed.unique_id]);
+});
+
+test("compares unrendered relation settings and normalizes configuration keys", () => {
+  const previous = model("orders");
+  previous.unrendered_database = "{{ env_var('DB') }}";
+  previous.unrendered_config = { preHook: ["select 1"], postHook: ["select 2"], uniqueKey: "id" };
+  const current = structuredClone(previous);
+  current.database = "different_rendered_database";
+  current.unrendered_config = { "pre-hook": ["select 1"], "post-hook": ["select 2"], unique_key: "id" };
+  let selectors = buildStateSelectors(manifest([current]), manifest([previous]));
+  assert.equal(selectors.get("unmodified").has(previous.unique_id), true);
+  current.unrendered_database = "{{ env_var('OTHER_DB') }}";
+  current.unrendered_config["pre-hook"] = ["select 3"];
+  selectors = buildStateSelectors(manifest([current]), manifest([previous]));
+  assert.equal(selectors.get("modified.relation").has(previous.unique_id), true);
+  assert.equal(selectors.get("modified.configs").has(previous.unique_id), true);
 });

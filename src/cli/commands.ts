@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { DbtError } from "../core/errors.js";
+import { relationTypeForMaterialization } from "../core/relation.js";
 import { dbtJinjaModules } from "../compiler/jinja-modules.js";
 import {
   beginCliLogging,
@@ -670,18 +671,11 @@ async function resolveRemoteDeferredRelations(options: {
       if (typeof node.database === "string" || node.database === null) relation.database = node.database;
       if (node.schema) relation.schema = node.schema;
       const materialized = node.config.materialized;
-      const type =
-        materialized === "view" || materialized === "external" || materialized === "table_function"
-          ? "view"
-          : materialized === "materialized_view"
-            ? "materialized_view"
-            : materialized === "streaming_table"
-              ? "streaming_table"
-              : "table";
+      const type = relationTypeForMaterialization(materialized);
       deferred.set(uniqueId, {
         relation,
         relationName,
-        type,
+        ...(materialized === undefined ? {} : { type }),
         description: node.description,
         compiledCode: node.compiledCode ?? null,
         meta:
@@ -1571,9 +1565,10 @@ function operationArgument(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(operationArgument).join(", ")}]`;
   if (typeof value === "object" && value !== null) {
     const entries = Object.entries(value as Record<string, unknown>);
-    return `dbt_dict(${entries.flatMap(([key, entry]) => [`'${key.replaceAll("'", "\\'")}'`, operationArgument(entry)]).join(", ")})`;
+    return `dbt_dict(${entries.flatMap(([key, entry]) => [operationArgument(key), operationArgument(entry)]).join(", ")})`;
   }
-  throw new DbtError(`Unsupported run-operation argument ${JSON.stringify(value)}`, { code: "CLI_USAGE" });
+  const display = typeof value === "number" ? String(value) : (JSON.stringify(value) ?? String(value));
+  throw new DbtError(`Unsupported run-operation argument ${display}`, { code: "CLI_USAGE" });
 }
 
 async function runOperation(options: {
@@ -2906,7 +2901,9 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
 
   const context = await loadProjectContext(args);
   const { project, profile, adapter, discovered } = context;
-  if (args.sample !== undefined) args.sampleWindow = buildSampleWindow(args.sample, getCliInvocationStartedAt() ?? new Date());
+  if (args.sample !== undefined && args.sampleWindow === undefined) {
+    args.sampleWindow = buildSampleWindow(args.sample, getCliInvocationStartedAt() ?? new Date());
+  }
   attachCommandAdapter(adapter);
   const stateService = await prepareStateServiceForCommand(args, project);
   if (stateService) stateServiceClients.add(stateService.client);
@@ -3381,6 +3378,10 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
             const compileStartedAt = new Date();
             if (args.inline) {
               if (args.select) throw new DbtError("Use either --inline or --select with compile", { code: "CLI_USAGE" });
+              if (profile && adapter) {
+                closeAdapters = () => adapter.close();
+                await adapter.connect(profile, discovered.catalogs);
+              }
               const sql = await renderInlineSql({
                 args,
                 project,

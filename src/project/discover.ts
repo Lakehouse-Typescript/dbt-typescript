@@ -1478,8 +1478,30 @@ function isYamlFile(filePath: string): boolean {
   return filePath.endsWith(".yml") || filePath.endsWith(".yaml");
 }
 
+function isInheritedConfigValue(key: string, value: unknown, child?: string, grandchild?: string): boolean {
+  if (key === child && typeof value === "object" && value !== null && !Array.isArray(value) && key.startsWith("+")) return false;
+  if (key.startsWith("+") || typeof value !== "object" || value === null || Array.isArray(value)) return true;
+  if (!RESOURCE_CONFIG_OBJECT_VALUE_KEYS.has(key)) return false;
+  const keys = Object.keys(value);
+  if (keys.some((nested) => nested.startsWith("+"))) return false;
+  return key !== child || !keys.some((nested) => nested === grandchild || (key !== "meta" && RESOURCE_CONFIG_VALUE_KEYS.has(nested)));
+}
+
+function inheritedConfigLayers(configRoot: Record<string, unknown>, projectName: string, fqn: string[]): Record<string, unknown>[] {
+  let cursor = asMapping(configRoot[projectName] ?? configRoot);
+  const layers: Record<string, unknown>[] = [];
+  const segments = fqn.slice(1);
+  for (let index = 0; index <= segments.length; index += 1) {
+    const child = segments[index];
+    const grandchild = segments[index + 1];
+    layers.push(Object.fromEntries(Object.entries(cursor).filter(([key, value]) => isInheritedConfigValue(key, value, child, grandchild))));
+    if (child === undefined || isInheritedConfigValue(child, cursor[child], child, grandchild)) break;
+    cursor = asMapping(cursor[child]);
+  }
+  return layers;
+}
+
 function findInheritedConfig(configRoot: Record<string, unknown>, projectName: string, fqn: string[]): ModelConfig {
-  const projectConfig = asMapping(configRoot[projectName] ?? configRoot);
   const merged: ModelConfig = {};
   const mergeLayer = (value: unknown): void => {
     const layer = normalizeConfig(value);
@@ -1494,24 +1516,12 @@ function findInheritedConfig(configRoot: Record<string, unknown>, projectName: s
     if (layer.latestVersionPointer !== undefined) merged.latestVersionPointer = latestVersionPointer as NonNullable<ModelConfig["latestVersionPointer"]>;
     if (grants !== undefined) merged.grants = grants;
   };
-  mergeLayer(projectConfig);
-  let cursor = projectConfig;
-  for (const segment of fqn.slice(1)) {
-    cursor = asMapping(cursor[segment]);
-    mergeLayer(cursor);
-  }
+  for (const layer of inheritedConfigLayers(configRoot, projectName, fqn)) mergeLayer(layer);
   return merged;
 }
 
 function findInheritedUnrenderedConfig(configRoot: Record<string, unknown>, projectName: string, fqn: string[]): ModelConfig {
-  const projectConfig = asMapping(configRoot[projectName] ?? configRoot);
-  const layers: ModelConfig[] = [normalizeUnrenderedConfig(projectConfig)];
-  let cursor = projectConfig;
-  for (const segment of fqn.slice(1)) {
-    cursor = asMapping(cursor[segment]);
-    layers.push(normalizeUnrenderedConfig(cursor));
-  }
-  return mergeUnrenderedConfigs(...layers);
+  return mergeUnrenderedConfigs(...inheritedConfigLayers(configRoot, projectName, fqn).map(normalizeUnrenderedConfig));
 }
 
 function projectDataTestsKey(raw: Record<string, unknown>): "tests" | "data_tests" {
@@ -1736,17 +1746,30 @@ const RESOURCE_CONFIG_OBJECT_VALUE_KEYS = new Set([
   "grants",
   "indexes",
   "labels",
+  "latestVersionPointer",
+  "latest_version_pointer",
   "meta",
   "metrics",
   "options",
   "partition_by",
+  "post-hook",
+  "post_hook",
+  "postHook",
+  "pre-hook",
+  "pre_hook",
+  "preHook",
   "persist_docs",
+  "persistDocs",
   "projections",
   "query_params",
   "query_settings",
   "quoting",
   "returns",
   "settings",
+  "state",
+  "staticAnalysisConfig",
+  "static_analysis_config",
+  "sync",
   "table_properties",
   "vars",
   "connection_overrides",

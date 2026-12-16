@@ -3478,12 +3478,16 @@ export async function runDataTests(options: {
   try {
     const batchGroups = options.batchTests ? batchTestGroups(singularTests, options.storeFailuresFlag ?? false) : new Map<string, DbtNode[]>();
     const completedBatchTests = new Set<string>();
-    const renderDataTest = async (node: DbtNode): Promise<string> => {
+    const requireTestDiscovery = (node: DbtNode): Awaited<ReturnType<typeof discoverProject>> => {
       if (!options.discovered)
         throw new DbtError("Project discovery is required to execute singular tests", { code: "TEST_CONTEXT_MISSING", filePath: node.originalFilePath });
-      const context = adapterContextForResource(node, options.profile, adapters, options.discovered);
+      return options.discovered;
+    };
+    const renderDataTest = async (node: DbtNode): Promise<string> => {
+      const discovered = requireTestDiscovery(node);
+      const context = adapterContextForResource(node, options.profile, adapters, discovered);
       const renderer = new TemplateRenderer({
-        discovered: options.discovered,
+        discovered,
         profile: context.profile,
         adapter: context.adapter,
         adapters,
@@ -3500,7 +3504,7 @@ export async function runDataTests(options: {
       node.compiledCode = rendered.sql;
       node.compiledCode = injectEphemeralCtes(
         node,
-        options.discovered,
+        discovered,
         new Map(),
         context.adapter,
         options.stateOptions?.runtimeFlags?.SQLPARSE as SqlParseSettings | undefined,
@@ -3587,7 +3591,7 @@ export async function runDataTests(options: {
           if (options.isCancellationRequested?.() === true) break;
           const startedAt = new Date();
           try {
-            const context = adapterContextForResource(batchNode, options.profile, adapters, options.discovered!);
+            const context = adapterContextForResource(batchNode, options.profile, adapters, requireTestDiscovery(batchNode));
             const compiledCode = await withQueryCommentContext(context.adapter, batchNode, "Thread-1", () => renderDataTest(batchNode));
             prepared.push({ node: batchNode, startedAt, compiledCode, compileCompletedAt: new Date() });
           } catch (error) {
@@ -3603,7 +3607,7 @@ export async function runDataTests(options: {
           let batchExecuteStartedAt: Date | undefined;
           try {
             batchExecuteStartedAt = new Date();
-            const context = adapterContextForResource(batchMembers[0]!.node, options.profile, adapters, options.discovered!);
+            const context = adapterContextForResource(batchMembers[0]!.node, options.profile, adapters, requireTestDiscovery(batchMembers[0]!.node));
             results = await withQueryCommentContext(context.adapter, batchMembers[0]?.node ?? null, "Thread-1", () =>
               executeBatchedDataTests({ tests: batchMembers, adapter: context.adapter }),
             );
@@ -3632,7 +3636,7 @@ export async function runDataTests(options: {
           let executeStartedAt: Date | undefined;
           try {
             executeStartedAt = new Date();
-            const context = adapterContextForResource(entry.node, options.profile, adapters, options.discovered!);
+            const context = adapterContextForResource(entry.node, options.profile, adapters, requireTestDiscovery(entry.node));
             const result = await withQueryCommentContext(context.adapter, entry.node, "Thread-1", () =>
               executeDataTest({
                 node: entry.node,
@@ -3660,7 +3664,7 @@ export async function runDataTests(options: {
       let compileCompletedAt: Date | undefined;
       let executeStartedAt: Date | undefined;
       try {
-        const context = adapterContextForResource(node, options.profile, adapters, options.discovered!);
+        const context = adapterContextForResource(node, options.profile, adapters, requireTestDiscovery(node));
         const compiledSql = await withQueryCommentContext(context.adapter, node, "Thread-1", () => renderDataTest(node));
         compiledCode = compiledSql;
         compileCompletedAt = new Date();

@@ -17,6 +17,7 @@ test("recognizes the unique MetricFlow executable name", () => {
   assert.equal(isMetricFlowExecutablePath("/usr/local/bin/mf-typescript"), true);
   assert.equal(isMetricFlowExecutablePath("C:\\tools\\mf-typescript.cmd"), true);
   assert.equal(isMetricFlowExecutablePath("/usr/local/bin/dbt-typescript"), false);
+  assert.equal(isMetricFlowExecutablePath(undefined), false);
 });
 
 test("uses unique package command names in shell completions", () => {

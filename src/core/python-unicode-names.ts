@@ -3206,7 +3206,7 @@ function getUnicodeNames(): Record<string, string> {
 }
 
 const HANGUL_PREFIX = DERIVED_NAME_PREFIXES[0];
-const HANGUL_LEADING = ["G", "GG", "N", "D", "DD", "R", "M", "B", "BB", "S", "SS", "NG", "J", "JJ", "C", "K", "T", "P", "H"];
+const HANGUL_LEADING = ["G", "GG", "N", "D", "DD", "R", "M", "B", "BB", "S", "SS", "", "J", "JJ", "C", "K", "T", "P", "H"];
 const HANGUL_VOWELS = ["A", "AE", "YA", "YAE", "EO", "E", "YEO", "YE", "O", "WA", "WAE", "OE", "YO", "U", "WEO", "WE", "WI", "YU", "EU", "YI", "I"];
 const HANGUL_TRAILING = [
   "",

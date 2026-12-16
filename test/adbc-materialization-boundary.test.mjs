@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AdbcAdapter } from "../dist/adapter/adbc/adbc-adapter.js";
+import { AdbcModelMaterialization } from "../dist/adapter/adbc/adbc-model-materialization.js";
 
 class RecordingAdapter extends AdbcAdapter {
   calls = [];
@@ -41,4 +42,48 @@ test("materialization validates requests before using the adapter", async () => 
   });
   await adapter.createModel({ relation, sql: "SELECT 1", materialized: "ephemeral" });
   assert.deepEqual(adapter.calls, []);
+});
+
+test("covers Athena CTAS bucket settings and Snowflake interactive table scope", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const athena = new AdbcModelMaterialization({
+    type: "athena",
+    profile: { schema: "sales", target: { s3_staging_dir: "s3://warehouse/staging" } },
+    quote: (value) => `"${value}"`,
+    renderRelation: ({ identifier }) => `"${identifier}"`,
+  });
+  const relation = { schema: "sales", identifier: "orders" };
+
+  await assert.rejects(athena.athenaCtasOptions(relation, { table_type: "iceberg", external_location: "s3://warehouse/orders" }), {
+    code: "INVALID_MODEL_CONFIG",
+  });
+  const options = await athena.athenaCtasOptions(relation, { table_type: "iceberg", bucketed_by: ["customer_id"], bucket_count: 8 });
+  assert.match(options, /table_type = 'ICEBERG'/);
+  assert.doesNotMatch(options, /bucketed_by|bucket_count/);
+
+  const bigquery = new RecordingAdapter("bigquery");
+  await assert.rejects(
+    bigquery.createModel({
+      relation,
+      sql: "SELECT 1 AS created_at",
+      materialized: "table",
+      modelConfig: { partition_by: { field: "created_at", data_type: "date", time_ingestion_partitioning: true } },
+    }),
+    { code: "INVALID_INCREMENTAL_CONFIG" },
+  );
+
+  const statements = [];
+  const snowflake = new AdbcModelMaterialization({
+    type: "snowflake",
+    defaultDatabase: () => null,
+    defaultSchema: () => null,
+    quoteRelationPart: (value) => `"${value}"`,
+    execute: async (sql) => {
+      statements.push(sql);
+      return { columns: [], columnTypes: [], rows: [], rowCount: 0 };
+    },
+  });
+  await assert.rejects(snowflake.snowflakeInteractiveTableRows({}), { code: "INVALID_MODEL_CONFIG" });
+  await snowflake.snowflakeInteractiveTableRows({ database: "warehouse", schema: "sales" });
+  assert.match(statements[0], /SHOW INTERACTIVE TABLES IN SCHEMA \"warehouse\"\.\"sales\"/);
 });

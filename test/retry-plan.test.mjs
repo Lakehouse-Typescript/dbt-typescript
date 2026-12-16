@@ -174,3 +174,68 @@ test("rejects an invalid sample window in saved run arguments", async () => {
     await rm(temporary.root, { recursive: true, force: true });
   }
 });
+
+test("restores older run arguments and ignores malformed result entries", async () => {
+  const temporary = await createRetryProject();
+  try {
+    const artifactPath = path.join(temporary.targetDirectory, "run_results.json");
+    await writeFile(
+      artifactPath,
+      JSON.stringify({
+        args: {
+          which: "run",
+          state_mode: "read-write",
+          resource_type: "model",
+          exclude_resource_types: "snapshot",
+          indirect_selection: "buildable",
+          sample: "daily",
+        },
+        results: [
+          null,
+          [],
+          "invalid",
+          { status: "error" },
+          { unique_id: "model.demo.failed", status: "partial_success", adapter_response: [] },
+          { unique_id: "model.demo.failed", status: "fail" },
+          { unique_id: "model.demo.warned", status: "warn" },
+          { unique_id: "model.demo.warned", status: "warn" },
+          { unique_id: "operation.demo.warned", status: "warn" },
+          {
+            unique_id: "function.demo.calculate",
+            status: "error",
+            adapter_response: {
+              function_overload_statuses: [null, [], { defined_in: "calculate.sql", status: "error" }, { status: "success" }],
+              microbatch_failed_batches: [null, [], { id: "bad", index: 0, total: 1 }],
+            },
+          },
+        ],
+      }),
+    );
+    assert.deepEqual(await readRetryPlan(temporary.project), {
+      command: "run",
+      selectedIds: ["model.demo.failed", "function.demo.calculate"],
+      warnedIds: ["model.demo.warned"],
+      defer: false,
+      favorState: false,
+      fullRefresh: false,
+      empty: false,
+      storeFailures: false,
+      stateMode: "read-write",
+      resourceType: "model",
+      excludeResourceType: "snapshot",
+      indirectSelection: "buildable",
+      sample: "daily",
+      functionRetryStatuses: { "function.demo.calculate": [{ definedIn: "calculate.sql", status: "error" }] },
+    });
+    await writeFile(artifactPath, JSON.stringify({ args: [], results: [] }));
+    const empty = await readRetryPlan(temporary.project);
+    assert.equal(empty.command, "");
+    assert.deepEqual(empty.selectedIds, []);
+    for (const sample_window of [null, [], {}, { start: 1, end: "2025-01-02" }]) {
+      await writeFile(artifactPath, JSON.stringify({ args: { sample_window }, results: [] }));
+      await assert.rejects(readRetryPlan(temporary.project), { code: "RETRY_RESULTS_INVALID" });
+    }
+  } finally {
+    await rm(temporary.root, { recursive: true, force: true });
+  }
+});

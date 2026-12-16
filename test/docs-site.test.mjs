@@ -1,10 +1,340 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import test from "node:test";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { Server } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { DbtRunner } from "../dist/cli/runner.js";
-import { copyDocumentationArtifacts, docsAppHtml, documentationHtml, syncDocumentationIndex } from "../dist/cli/docs.js";
+import test from "node:test";
+import {
+  copyDocumentationArtifacts,
+  copyProjectAssets,
+  documentationHtml,
+  docsAppHtml,
+  refreshDocumentationAssets,
+  serveDocumentation,
+  syncDocumentationIndex,
+} from "../dist/cli/docs.js";
+import { loadProject } from "../dist/config/project.js";
+import { TemplateRenderer } from "../dist/compiler/renderer.js";
+import { discoverProject } from "../dist/project/discover.js";
+
+async function fixture(run) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-doc-site-"));
+  const write = async (name, content) => {
+    const file = path.join(root, name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, content);
+  };
+  try {
+    await write("dbt_project.yml", "name: analytics\nversion: '1.0'\nconfig-version: 2\nasset-paths: [assets]\n");
+    await write("models/orders.sql", "select 1 as id");
+    await write(
+      "models/schema.yml",
+      "version: 2\nmodels:\n  - name: orders\n    description: 'Orders <safe>'\n    columns:\n      - name: id\n        data_type: integer\n        description: 'Order ID'\n",
+    );
+    await write("models/overview.md", "{% docs __overview__ %}# Overview\n\n- One\n- Two{% enddocs %}");
+    const project = await loadProject(root);
+    const discovered = await discoverProject(project, { partialParse: false });
+    await run({ root, write, project, discovered });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("renders escaped project documentation and the interactive shell", async () =>
+  fixture(async ({ project, discovered }) => {
+    const html = documentationHtml(project, discovered);
+    assert.match(html, /Orders &lt;safe&gt;/);
+    assert.match(html, /<h1>Overview<\/h1>/);
+    assert.match(html, /<li>One<\/li><li>Two<\/li>/);
+    assert.match(html, /<code>id<\/code> <span>integer<\/span>/);
+    assert.match(docsAppHtml(project), /assets\/app.js/);
+    assert.match(docsAppHtml(project), /analytics documentation/);
+  }));
+
+test("links model dependencies in static documentation", () =>
+  fixture(async ({ write, project }) => {
+    await write("models/report.sql", "select * from {{ ref('orders') }}");
+    const discovered = await discoverProject(project, { partialParse: false });
+    const report = discovered.nodes.find((node) => node.name === "report");
+    new TemplateRenderer({ discovered }).render(report, report.rawCode);
+    const html = documentationHtml(project, discovered);
+    assert.match(html, /<h3>Dependencies<\/h3><ul><li><a href="#model\.analytics\.orders">model\.analytics\.orders<\/a><\/li><\/ul>/);
+  }));
+
+test("renders semantic resources, saved queries and exposure ownership in documentation", async () =>
+  fixture(async ({ write, project }) => {
+    await write(
+      "models/schema.yml",
+      JSON.stringify({
+        version: 2,
+        models: [{ name: "orders" }],
+        semantic_models: [
+          {
+            name: "orders",
+            model: "ref('orders')",
+            defaults: { agg_time_dimension: "ordered_at" },
+            entities: [{ name: "order", type: "primary", expr: "id" }],
+            dimensions: [{ name: "ordered_at", type: "time", type_params: { time_granularity: "day" } }],
+            measures: [{ name: "order_count", agg: "count", expr: "id" }],
+          },
+        ],
+        metrics: [{ name: "order_count", label: "Orders <count>", type: "simple", type_params: { measure: "order_count" } }],
+        saved_queries: [
+          {
+            name: "orders_by_day",
+            label: "Orders by day",
+            query_params: { metrics: ["order_count"], group_by: ["order__ordered_at"] },
+            exports: [{ name: "daily", config: { export_as: "table" } }],
+          },
+        ],
+        exposures: [
+          {
+            name: "dashboard",
+            type: "dashboard",
+            label: "Sales",
+            maturity: "high",
+            url: "https://example.test/?a=1&b=2",
+            owner: { name: "Finance", email: "finance@example.test" },
+            depends_on: ["ref('orders')", "metric('order_count')"],
+          },
+        ],
+      }),
+    );
+    const discovered = await discoverProject(project, { partialParse: false });
+    const html = documentationHtml(project, discovered);
+    for (const pattern of [
+      /semantic model · analytics/,
+      /<strong>Entity<\/strong>/,
+      /<strong>Dimension<\/strong>/,
+      /<strong>Measure<\/strong>/,
+      /Orders &lt;count&gt;/,
+      /orders_by_day/,
+      /finance@example.test/,
+      /Maturity: high/,
+      /a=1&amp;b=2/,
+      /href="#model.analytics.orders"/,
+      /<code>daily<\/code> · table/,
+    ])
+      assert.match(html, pattern);
+  }));
+
+test("renders optional documentation metadata and multiple exposure contacts", async () =>
+  fixture(async ({ project, discovered }) => {
+    discovered.exposures.push({
+      uniqueId: "exposure.analytics.sales",
+      name: "sales",
+      packageName: "analytics",
+      type: "dashboard",
+      owner: { name: "Sales & Finance", email: ["sales@example.test", "finance@example.test"] },
+      description: "First line\nSecond line",
+      dependsOn: [],
+    });
+    discovered.semanticModels.push({
+      uniqueId: "semantic_model.analytics.orders",
+      name: "orders",
+      packageName: "analytics",
+      modelName: "orders",
+      description: "# Orders\n\n- Current\n- Archived",
+      entities: [{ name: "id", type: "primary", description: "Order ID" }],
+      dimensions: [],
+      measures: [],
+      dependsOn: ["model.analytics.orders"],
+    });
+    discovered.metrics.push({
+      uniqueId: "metric.analytics.orders",
+      name: "orders",
+      packageName: "analytics",
+      type: "simple",
+      definition: { agg: "count" },
+      description: "Order count",
+      label: "Orders",
+      dependsOn: [],
+    });
+    discovered.savedQueries.push({
+      uniqueId: "saved_query.analytics.daily",
+      name: "daily",
+      packageName: "analytics",
+      label: "Daily orders",
+      description: "Daily summary",
+      metricNames: ["orders"],
+      exports: [{ name: "table", config: {} }],
+      dependsOn: [],
+    });
+    const html = documentationHtml(project, discovered);
+    for (const expected of [
+      "Sales &amp; Finance",
+      "sales@example.test · finance@example.test",
+      "First line<br>Second line",
+      "<h1>Orders</h1>",
+      "Order ID",
+      "Aggregation: count",
+      "Order count",
+      "Daily orders",
+      "Daily summary",
+      "<code>table</code>",
+    ]) {
+      assert.ok(html.includes(expected), expected);
+    }
+  }));
+
+test("copies project assets and synchronizes documentation artifacts", async () =>
+  fixture(async ({ root, write, project }) => {
+    await write(".dbtignore", "assets/ignored.txt\n");
+    await write("assets/keep.txt", "keep");
+    await write("assets/ignored.txt", "ignored");
+    await write("assets/nested/file.txt", "nested");
+    await symlink(path.join(root, "assets/keep.txt"), path.join(root, "assets/link.txt"));
+    const target = path.join(root, "target");
+    await copyProjectAssets(project, target);
+    assert.equal(await readFile(path.join(target, "assets/keep.txt"), "utf8"), "keep");
+    assert.equal(await readFile(path.join(target, "assets/link.txt"), "utf8"), "keep");
+    await assert.rejects(stat(path.join(target, "assets/ignored.txt")), { code: "ENOENT" });
+    await write("generated/index.html", "index");
+    await write("generated/manifest.json", "{}");
+    await write("generated/index/part.txt", "part");
+    await copyDocumentationArtifacts(path.join(root, "generated"), path.join(root, "output"));
+    assert.equal(await readFile(path.join(root, "output/manifest.json"), "utf8"), "{}");
+    await syncDocumentationIndex(path.join(root, "output/index"), path.join(root, "output"));
+    await syncDocumentationIndex(path.join(root, "output/index"), path.join(root, "other"));
+    await syncDocumentationIndex(path.join(root, "output/index"), path.join(root, "output"));
+    await syncDocumentationIndex(path.join(root, "output/index/part.txt"), path.join(root, "output"));
+    assert.equal(await readFile(path.join(root, "output/index"), "utf8"), "part");
+    await refreshDocumentationAssets(path.join(root, "generated"));
+    assert.ok((await stat(path.join(root, "generated/assets/app.js"))).isFile());
+  }));
+
+test("rejects assets outside the project and recursive targets", async () =>
+  fixture(async ({ root, write, project }) => {
+    await write("file.txt", "file");
+    for (const assetPaths of [[".."], ["."], ["file.txt"], ["assets"]]) {
+      if (assetPaths[0] === "assets") await write("assets/file", "x");
+      const target = assetPaths[0] === "assets" ? path.join(root, "assets/out") : path.join(root, "target");
+      await assert.rejects(
+        copyProjectAssets({ ...project, config: { ...project.config, assetPaths } }, target),
+        (error) => error.code === "INVALID_ASSET_PATH",
+      );
+    }
+  }));
+
+test("serves files, ranges and errors from generated documentation", async (t) =>
+  fixture(async ({ root, write, project, discovered }) => {
+    let server;
+    const listen = Server.prototype.listen;
+    t.mock.method(Server.prototype, "listen", function (_port, host, callback) {
+      server = this;
+      return listen.call(this, 0, host, callback);
+    });
+    t.mock.method(console, "log", () => {});
+    let regenerated = 0;
+    const dependencies = {
+      async regenerate(_options, directory) {
+        regenerated++;
+        for (const [name, content] of [
+          ["index.html", "<h1>Docs</h1>"],
+          ["assets/app.js", "abcdef"],
+          ["assets/duckdb-browser-mvp.worker.js", "worker"],
+          ["assets/duckdb-mvp.wasm", "wasm"],
+          ["index/dbt.models.parquet", "parquet"],
+        ])
+          await write(path.relative(root, path.join(directory, name)), content);
+      },
+      writeJsonEnabled() {
+        return false;
+      },
+    };
+    const options = { project, discovered, args: { port: "12345", host: "127.0.0.1", noOpen: true } };
+    await assert.rejects(serveDocumentation({ ...options, args: { port: "0" } }, dependencies), (error) => error.code === "CLI_USAGE");
+    try {
+      await serveDocumentation(options, dependencies);
+      assert.equal(regenerated, 1);
+      const url = "http://127.0.0.1:" + server.address().port;
+      assert.equal(await (await fetch(url)).text(), "<h1>Docs</h1>");
+      const range = await fetch(url + "/assets/app.js", { headers: { range: "bytes=1-3" } });
+      assert.equal(range.status, 206);
+      assert.equal(await range.text(), "bcd");
+      assert.equal((await fetch(url + "/assets/app.js", { method: "HEAD" })).status, 200);
+      const suffix = await fetch(url + "/assets/app.js", { headers: { range: "bytes=-2" } });
+      assert.equal(suffix.status, 206);
+      assert.equal(suffix.headers.get("content-range"), "bytes 4-5/6");
+      assert.equal(await suffix.text(), "ef");
+      const openRange = await fetch(url + "/assets/app.js", { method: "HEAD", headers: { range: "bytes=2-" } });
+      assert.equal(openRange.status, 206);
+      assert.equal(openRange.headers.get("content-length"), "4");
+      assert.equal(await openRange.text(), "");
+      const wasm = await fetch(url + "/assets/duckdb-mvp.wasm");
+      assert.equal(wasm.headers.get("content-type"), "application/wasm");
+      assert.equal(await wasm.text(), "wasm");
+      assert.equal((await fetch(url + "/assets/app.js", { headers: { range: "bytes=99-" } })).status, 416);
+      assert.equal((await fetch(url + "/assets/app.js", { headers: { range: "invalid" } })).status, 416);
+      assert.equal((await fetch(url + "/assets/app.js", { headers: { range: "bytes=4-2" } })).status, 416);
+      assert.equal((await fetch(url + "/%")).status, 400);
+      await write(path.join(project.config.targetPath, "assets", "site.css"), "body {}");
+      await write(path.join(project.config.targetPath, "data.json"), "{}");
+      assert.equal((await fetch(url + "/assets/site.css")).headers.get("content-type"), "text/css; charset=utf-8");
+      assert.equal((await fetch(url + "/data.json")).headers.get("content-type"), "application/json; charset=utf-8");
+      assert.equal((await fetch(url + "/", { method: "POST" })).status, 405);
+      assert.equal((await fetch(url + "/missing")).status, 404);
+      assert.equal((await fetch(url + "/..%2Fprivate")).status, 403);
+    } finally {
+      if (server) await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
+  }));
+
+test("opens documentation with the platform browser command and reports launch failures", async (t) =>
+  fixture(async ({ write, project, discovered }) => {
+    let server;
+    const listen = Server.prototype.listen;
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const launches = [];
+    const warnings = [];
+    t.mock.method(Server.prototype, "listen", function (_port, host, callback) {
+      server = this;
+      return listen.call(this, 0, host, callback);
+    });
+    t.mock.method(console, "log", () => {});
+    t.mock.method(console, "warn", (message) => warnings.push(message));
+    t.mock.method(childProcess, "spawn", (command, args, options) => {
+      launches.push({ command, args, options });
+      const child = new EventEmitter();
+      child.unref = () => {};
+      queueMicrotask(() => child.emit("error", new Error("Browser unavailable")));
+      return child;
+    });
+    syncBuiltinESMExports();
+    try {
+      const dependencies = {
+        async regenerate() {
+          for (const name of ["index.html", "assets/app.js", "assets/duckdb-browser-mvp.worker.js", "assets/duckdb-mvp.wasm", "index/dbt.models.parquet"])
+            await write("target/" + name, "generated");
+        },
+        writeJsonEnabled: () => false,
+      };
+      for (const [osPlatform, command, prefix] of [
+        ["linux", "xdg-open", []],
+        ["darwin", "open", []],
+        ["win32", "rundll32.exe", ["url.dll,FileProtocolHandler"]],
+      ]) {
+        Object.defineProperty(process, "platform", { ...platform, value: osPlatform });
+        await serveDocumentation({ project, discovered, args: { port: "12345", host: "0.0.0.0" } }, dependencies);
+        await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+        server = undefined;
+        const launch = launches.at(-1);
+        assert.equal(launch.command, command);
+        assert.deepEqual(launch.args, [...prefix, "http://127.0.0.1:12345"]);
+        assert.equal(launch.options.detached, true);
+      }
+      assert.equal(warnings.filter((message) => message.includes("Open this URL")).length, 3);
+    } finally {
+      if (server?.listening) await new Promise((resolve) => server.close(resolve));
+      Object.defineProperty(process, "platform", platform);
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  }));
 
 test("renders the static and interactive documentation pages with escaped project content", () => {
   const project = { config: { name: "sales & operations" } };
@@ -70,7 +400,7 @@ test("copies documentation artifacts and synchronizes an index from inside its t
   }
 });
 
-test("generates a documentation site from a temporary DuckDB project", async () => {
+test("generates and serves a documentation site from a temporary DuckDB project", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-docs-generate-e2e-"));
   const projectDirectory = path.join(root, "project");
   const profilesDirectory = path.join(root, "profiles");
@@ -94,7 +424,72 @@ test("generates a documentation site from a temporary DuckDB project", async () 
     assert.match(index, /id="graph-tab"/);
     assert.ok((await readFile(path.join(projectDirectory, "target", "assets", "app.js"), "utf8")).includes("graph"));
     assert.ok((await readFile(path.join(projectDirectory, "target", "index", "dbt.models.parquet"))).length > 0);
+
+    await rm(path.join(projectDirectory, "target"), { recursive: true, force: true });
+    let server;
+    const listen = Server.prototype.listen;
+    t.mock.method(Server.prototype, "listen", function (_port, host, callback) {
+      server = this;
+      return listen.call(this, 0, host, callback);
+    });
+    try {
+      const served = await new DbtRunner().invoke(["docs", "serve", "--no-open", "--port", "12345"], { projectDirectory, profilesDirectory });
+      assert.equal(served.exitCode, 0, served.exception?.message);
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/index/dbt.models.parquet`);
+      assert.equal(response.status, 200);
+      assert.ok((await response.arrayBuffer()).byteLength > 0);
+    } finally {
+      if (server) await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("reuses current documentation and regenerates when the manifest is newer", async (t) =>
+  fixture(async ({ root, write, project, discovered }) => {
+    const directory = path.join(root, project.config.targetPath);
+    for (const [name, content] of [
+      ["index.html", "current"],
+      ["manifest.json", "{}"],
+      ["assets/app.js", "app"],
+      ["assets/duckdb-browser-mvp.worker.js", "worker"],
+      ["assets/duckdb-mvp.wasm", "wasm"],
+      ["index/dbt.models.parquet", "index"],
+    ])
+      await write(path.relative(root, path.join(directory, name)), content);
+    const { utimes } = await import("node:fs/promises");
+    const old = new Date("2025-01-01T00:00:00Z");
+    const newer = new Date("2025-01-02T00:00:00Z");
+    await utimes(path.join(directory, "index.html"), newer, newer);
+    await utimes(path.join(directory, "manifest.json"), old, old);
+    let server;
+    const listen = Server.prototype.listen;
+    t.mock.method(Server.prototype, "listen", function (_port, host, callback) {
+      server = this;
+      return listen.call(this, 0, host, callback);
+    });
+    t.mock.method(console, "log", () => {});
+    let generated = 0;
+    const dependencies = {
+      regenerate: async () => {
+        generated++;
+      },
+      writeJsonEnabled: () => true,
+    };
+    const options = { project, discovered, args: { port: "12345", host: "127.0.0.1", noOpen: true } };
+    const close = () => new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    try {
+      await serveDocumentation(options, dependencies);
+      assert.equal(generated, 0);
+      await close();
+      await utimes(path.join(directory, "manifest.json"), newer, newer);
+      await utimes(path.join(directory, "index.html"), old, old);
+      await serveDocumentation({ ...options, args: { ...options.args, outputDirectory: "published" } }, dependencies);
+      assert.equal(generated, 1);
+      assert.equal(await readFile(path.join(root, "published", "index.html"), "utf8"), "current");
+      assert.equal((await fetch("http://127.0.0.1:" + server.address().port + "/assets")).status, 404);
+    } finally {
+      if (server?.listening) await close();
+    }
+  }));

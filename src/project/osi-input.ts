@@ -265,29 +265,31 @@ function semanticModelFromDataset(
   };
 }
 
+function hasCompleteOuterParentheses(value: string): boolean {
+  if (!value.startsWith("(") || !value.endsWith(")")) return false;
+  let depth = 0;
+  let quote = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    if (quote) {
+      if (character === "\\" && index + 1 < value.length) index += 1;
+      else if (character === quote) {
+        if (value[index + 1] === quote) index += 1;
+        else quote = "";
+      }
+    } else if (character === "'" || character === '"') quote = character;
+    else if (character === "(") depth += 1;
+    else if (character === ")") {
+      depth -= 1;
+      if (depth === 0) return index === value.length - 1;
+    }
+  }
+  return false;
+}
+
 function unwrapExpression(expression: string): string {
   let result = expression.trim();
-  while (result.startsWith("(") && result.endsWith(")")) {
-    let depth = 0;
-    let quote = "";
-    let wrapsAll = true;
-    for (let index = 0; index < result.length; index += 1) {
-      const character = result[index] ?? "";
-      if (quote) {
-        if (character === quote && result[index - 1] !== "\\") quote = "";
-      } else if (character === "'" || character === '"') quote = character;
-      else if (character === "(") depth += 1;
-      else if (character === ")") {
-        depth -= 1;
-        if (depth === 0 && index < result.length - 1) {
-          wrapsAll = false;
-          break;
-        }
-      }
-    }
-    if (!wrapsAll) break;
-    result = result.slice(1, -1).trim();
-  }
+  while (hasCompleteOuterParentheses(result)) result = result.slice(1, -1).trim();
   return result;
 }
 
@@ -321,21 +323,23 @@ interface AggregateExpression {
 
 function aggregateExpression(value: string): AggregateExpression | undefined {
   const expression = unwrapExpression(value);
-  const percentile = /^(PERCENTILE_CONT|PERCENTILE_DISC)\s*\(\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*\)\s+WITHIN\s+GROUP\s*\(\s*ORDER\s+BY\s+([\s\S]+)\s*\)$/i.exec(
+  const percentile = /^(PERCENTILE_CONT|PERCENTILE_DISC)\s*\(\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*\)\s+WITHIN\s+GROUP\s*(\(\s*ORDER\s+BY\s+[\s\S]+\))$/i.exec(
     expression,
   );
-  if (percentile) {
+  if (percentile && hasCompleteOuterParentheses(percentile[3]!)) {
+    const order = /^\(\s*ORDER\s+BY\s+([\s\S]+)\s*\)$/i.exec(percentile[3]!);
+    if (!order) return undefined;
     return {
       aggregation: "percentile",
-      expression: percentile[3]!.trim(),
+      expression: order[1]!.trim(),
       percentile: Number(percentile[2]) * 100,
       percentileType: percentile[1]!.toUpperCase() === "PERCENTILE_DISC" ? "discrete" : "continuous",
     };
   }
-  const call = /^([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/.exec(expression);
-  if (!call) return undefined;
+  const call = /^([A-Za-z_][A-Za-z0-9_]*)\s*(\([\s\S]*\))$/.exec(expression);
+  if (!call || !hasCompleteOuterParentheses(call[2]!)) return undefined;
   const name = call[1]!.toLowerCase();
-  let argument = call[2]!.trim();
+  let argument = call[2]!.slice(1, -1).trim();
   const distinct = /^distinct\s+([\s\S]+)$/i.exec(argument);
   if (distinct && name === "count") return { aggregation: "count_distinct", expression: distinct[1]!.trim() };
   const aggregation: Record<string, string> = {
@@ -347,7 +351,7 @@ function aggregateExpression(value: string): AggregateExpression | undefined {
     average: "average",
     median: "median",
   };
-  const mapped = aggregation[name];
+  const mapped = Object.hasOwn(aggregation, name) ? aggregation[name] : undefined;
   if (!mapped) return undefined;
   if (name === "count" && argument === "*") argument = "*";
   return { aggregation: mapped, expression: argument };

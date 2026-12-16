@@ -170,7 +170,7 @@ function metricTimeWindow(value: unknown, metric: MetricDefinition, field: strin
     years: "year",
   };
   const count = typeof rawCount === "number" ? rawCount : Number(rawCount);
-  const unit = unitValue ? unitAliases[unitValue] : undefined;
+  const unit = unitValue && Object.hasOwn(unitAliases, unitValue) ? unitAliases[unitValue] : undefined;
   if (!Number.isSafeInteger(count) || count <= 0 || !unit) {
     throw new DbtError(`Metric ${metric.name} ${field} ${JSON.stringify(value)} must be a positive integer and time unit`, {
       code: "INVALID_METRIC_WINDOW",
@@ -844,7 +844,7 @@ function metricGroupByReferencesInFilters(filters: string[]): MetricGroupByRefer
       if (!name) continue;
       const rawGroupBy = match[3];
       const groupBy =
-        rawGroupBy === undefined
+        rawGroupBy === undefined || rawGroupBy.slice(1, -1).trim() === ""
           ? []
           : rawGroupBy
               .slice(1, -1)
@@ -1836,11 +1836,6 @@ function planOffsetSimpleMetricQuery(
   discovered: DiscoveredProject,
   adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
-  if (offsets.length === 0)
-    throw new DbtError(`Offset planning for metric ${expression.metric.name} requires at least one time offset`, {
-      code: "INVALID_METRIC_PLAN",
-      filePath: expression.metric.originalFilePath,
-    });
   const simpleMetrics = [expression.resolved];
   const timeDimensionNames = new Set(simpleMetrics.map((entry) => entry.aggTimeDimension).filter((name): name is string => name !== undefined));
   if (timeDimensionNames.size !== 1 || simpleMetrics.some((entry) => !entry.aggTimeDimension)) {
@@ -2047,12 +2042,6 @@ function planOffsetSimpleMetricQuery(
   if (filters.length > 0) sql += `\nWHERE ${filters.map((filter) => `(${filter})`).join(" AND ")}`;
   if (dimensions.length > 0) sql += `\nGROUP BY ${dimensions.map((_dimension, index) => String(index + 1)).join(", ")}`;
 
-  const orderBy = resolveOrderBy(request.orderBy, selectedDimensions, [selectedMetricName], adapter);
-  if (orderBy.length > 0) sql += `\nORDER BY ${orderBy.join(", ")}`;
-  if (request.limit !== undefined) {
-    if (!Number.isSafeInteger(request.limit) || request.limit < 0) throw new DbtError("--limit must be a non-negative integer", { code: "CLI_USAGE" });
-    sql += `\nLIMIT ${request.limit}`;
-  }
   return {
     sql,
     metrics: [selectedMetricName],
@@ -2081,11 +2070,6 @@ function planOffsetCumulativeMetricQuery(
   discovered: DiscoveredProject,
   adapter: DbtAdapter,
 ): MetricFlowQueryPlan {
-  if (offsets.length === 0)
-    throw new DbtError(`Cumulative metric ${expression.metric.name} reached offset planning without a time offset`, {
-      code: "INVALID_METRIC_PLAN",
-      filePath: expression.metric.originalFilePath,
-    });
   const metricTimeDimensions = selectedDimensions.filter((value) => splitDimensionReference(value).name.toLowerCase() === "metric_time");
   if (metricTimeDimensions.length === 0) {
     throw new DbtError(`Derived metric ${expression.metric.name} with a time offset requires metric_time in the group-by`, {
@@ -2237,12 +2221,6 @@ function planOffsetCumulativeMetricQuery(
   let sql = `WITH\n${ctes.join(",\n")}\nSELECT${timeAggregationRequired && !["sum", "average"].includes(expression.periodAggregation) ? " DISTINCT" : ""}\n  ${select.join(",\n  ")}\nFROM ${adapter.quote("mf_offset_cumulative_time_spine")} AS ${timeSpineAlias}\nINNER JOIN ${adapter.quote("mf_offset_cumulative_source")} AS ${sourceAlias} ON ${sourceTime} = ${offsetInputTime}`;
   if (timeAggregationRequired && ["sum", "average"].includes(expression.periodAggregation)) {
     sql += `\nGROUP BY ${dimensions.map((_dimension, index) => String(index + 1)).join(", ")}`;
-  }
-  const orderBy = resolveOrderBy(request.orderBy, selectedDimensions, [selectedMetricName], adapter);
-  if (orderBy.length > 0) sql += `\nORDER BY ${orderBy.join(", ")}`;
-  if (request.limit !== undefined) {
-    if (!Number.isSafeInteger(request.limit) || request.limit < 0) throw new DbtError("--limit must be a non-negative integer", { code: "CLI_USAGE" });
-    sql += `\nLIMIT ${request.limit}`;
   }
   return {
     sql,
@@ -2530,7 +2508,7 @@ function planConversionMetricFlowQuery(
 
   const baseMetricAggregateRaw = aggregationExpression(
     baseInput.resolved.aggregation,
-    `${adapter.quote("mf_base_events")}.${adapter.quote("__mf_base_value")}`,
+    `${adapter.quote(baseOpportunityRowsName)}.${adapter.quote("__mf_base_value")}`,
     undefined,
     baseInput.resolved.metric,
     adapter.type,
@@ -3285,9 +3263,9 @@ function planMetricExpressionWithTimeSpine(
   const childRequest = requestWithoutMetricFlowOrdering(request);
   if (expression.kind === "simple") {
     if (!expression.resolved.joinToTimeSpine) {
-      return planMetricFlowExpressions(childRequest, [expression], [selectedMetricName], discovered, adapter);
+      return planMetricFlowExpressions(request, [expression], [selectedMetricName], discovered, adapter);
     }
-    return planSimpleMetricWithTimeSpine(childRequest, expression, selectedMetricName, selectedDimensions, discovered, adapter);
+    return planSimpleMetricWithTimeSpine(request, expression, selectedMetricName, selectedDimensions, discovered, adapter);
   }
   if (expression.kind === "ratio") {
     const inputs = [expression.numerator, expression.denominator];
@@ -3518,12 +3496,13 @@ function planSimpleMetricWithTimeSpine(
       throw new DbtError(`MetricFlow filter contains an unsupported expression: ${filter}`, { code: "INVALID_METRICFLOW_FILTER" });
     return resolved.trim();
   });
-  if (request.startTime !== undefined) {
-    outputTimeFilters.push(`${timeSpineTime} >= ${timeExpression(quoteString(request.startTime), timeSpine.grain, adapter.type, timeSpineColumnType)}`);
-  }
-  if (request.endTime !== undefined) {
-    outputTimeFilters.push(`${timeSpineTime} <= ${timeExpression(quoteString(request.endTime), timeSpine.grain, adapter.type, timeSpineColumnType)}`);
-  }
+  const timeBoundary = (value: string): string => {
+    const literal = quoteString(value);
+    const expression = adapter.type === "duckdb" ? `CAST(${literal} AS TIMESTAMP)` : literal;
+    return timeExpression(expression, timeSpine.grain, adapter.type, timeSpineColumnType);
+  };
+  if (request.startTime !== undefined) outputTimeFilters.push(`${timeSpineTime} >= ${timeBoundary(request.startTime)}`);
+  if (request.endTime !== undefined) outputTimeFilters.push(`${timeSpineTime} <= ${timeBoundary(request.endTime)}`);
 
   const rawExpression: MetricExpression = { ...expression, resolved: { ...metric, joinToTimeSpine: false } };
   const inputRequest = { ...requestWithoutMetricFlowOrdering(request), where: filterParts.input };
@@ -3841,7 +3820,9 @@ function planNonAdditiveSimpleMetricQuery(
     ...windowGroupExpressions.map((groupExpression, index) => `${groupExpression} AS ${adapter.quote(latestKeyNames[index]!)}`),
     `${nonAdditive.windowChoice.toUpperCase()}(${nonAdditiveTime.expression}) AS ${adapter.quote(latestTimeName)}`,
   ];
-  const inputFilters = [...request.where, ...expression.filters].map((filter) => resolveFilterExpression(filter, source, adapter)).filter(Boolean);
+  const inputFilters = [...request.where, ...collectMetricFilters(expression)]
+    .map((filter) => resolveFilterExpression(filter, source, adapter))
+    .filter(Boolean);
   const aggTimeExpression = dimensionFor(aggTimeDimension, source, adapter).expression;
   if (request.startTime !== undefined) inputFilters.push(`${aggTimeExpression} >= ${quoteString(request.startTime)}`);
   if (request.endTime !== undefined) inputFilters.push(`${aggTimeExpression} <= ${quoteString(request.endTime)}`);

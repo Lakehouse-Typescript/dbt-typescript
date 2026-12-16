@@ -49,12 +49,13 @@ function escapeJsonStringNonAscii(value: string): string {
 
 function htmlSafeJson(value: string): string {
   return value.replace(
-    /[<>&\u2028\u2029]/g,
+    /[<>&'\u2028\u2029]/g,
     (character) =>
       ({
         "<": "\\u003c",
         ">": "\\u003e",
         "&": "\\u0026",
+        "'": "\\u0027",
         "\u2028": "\\u2028",
         "\u2029": "\\u2029",
       })[character] ?? character,
@@ -92,7 +93,8 @@ export function jinjaTojsonFilter(value: unknown, arguments_: unknown[], context
 
   let serialized: string | undefined;
   try {
-    serialized = indent === undefined ? JSON.stringify(value) : JSON.stringify(value, undefined, "x");
+    const unwrapString = (_key: string, entry: unknown): unknown => (entry instanceof String ? String(entry) : entry);
+    serialized = indent === undefined ? JSON.stringify(value, unwrapString) : JSON.stringify(value, unwrapString, "x");
   } catch (error) {
     fail("tojson filter could not serialize value as JSON", error);
   }

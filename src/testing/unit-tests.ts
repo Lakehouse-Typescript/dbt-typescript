@@ -159,7 +159,7 @@ function parseCsv(source: string, filePath: string): ParsedCsv {
   };
 }
 
-function rowsQuery(rowsValue: unknown, adapter: DbtAdapter, fallbackColumns: string[]): string {
+function rowsQuery(rowsValue: unknown, adapter: DbtAdapter, fallbackColumns: string[], fallbackTypes: Record<string, string> = {}): string {
   const normalizedRows = rowsValue === undefined || rowsValue === null ? [] : rowsValue;
   if (!Array.isArray(normalizedRows) || normalizedRows.some((entry) => typeof entry !== "object" || entry === null || Array.isArray(entry))) {
     throw new DbtError("Dict unit test fixtures require rows to be a list of mappings", { code: "INVALID_UNIT_TEST_FIXTURE" });
@@ -167,13 +167,38 @@ function rowsQuery(rowsValue: unknown, adapter: DbtAdapter, fallbackColumns: str
   const rows = normalizedRows as Record<string, unknown>[];
   const columns = [...new Set(rows.length > 0 ? rows.flatMap((row) => Object.keys(row)) : fallbackColumns)];
   if (columns.length === 0) return 'SELECT CAST(NULL AS VARCHAR) AS "__dbt_unit_test_empty" WHERE FALSE';
-  if (rows.length === 0) return `SELECT ${columns.map((column) => `CAST(NULL AS VARCHAR) AS ${adapter.quote(column)}`).join(", ")} WHERE FALSE`;
-  const values = rows.map((row) => `(${columns.map((column) => sqlLiteral(row[column])).join(", ")})`).join(",\n");
+  if (rows.length === 0) {
+    return `SELECT ${columns.map((column) => `CAST(NULL AS ${fallbackTypes[column] || "VARCHAR"}) AS ${adapter.quote(column)}`).join(", ")} WHERE FALSE`;
+  }
+  const values = rows.map((row) => `(${columns.map((column) => sqlLiteral(Object.hasOwn(row, column) ? row[column] : undefined)).join(", ")})`).join(",\n");
   return `SELECT * FROM (VALUES ${values}) AS __dbt_unit_test_rows (${columns.map(adapter.quote.bind(adapter)).join(", ")})`;
 }
 
-function csvQuery(csv: ParsedCsv, adapter: DbtAdapter, fallbackColumns: string[]): string {
-  return rowsQuery(csv.rows, adapter, csv.rows.length > 0 ? [] : [...csv.columns, ...fallbackColumns]);
+function fixtureColumnType(type: string | undefined, dialect?: LocalSqlDialect): string {
+  const value = type?.trim();
+  if (!value || /^(?:unknown|null)$/i.test(value)) return "VARCHAR";
+  if (!dialect) return value;
+
+  const normalized = value.toUpperCase();
+  const aliases: Record<string, string> = {
+    FLOAT64: "DOUBLE",
+    BYTES: "BLOB",
+    BIGNUMERIC: "DECIMAL(38, 9)",
+    TIMESTAMP_NTZ: "TIMESTAMP",
+    TIMESTAMP_TZ: "TIMESTAMPTZ",
+    TIMESTAMP_LTZ: "TIMESTAMPTZ",
+    VARIANT: "JSON",
+  };
+  if (Object.hasOwn(aliases, normalized)) return aliases[normalized]!;
+  const number = /^NUMBER(?:\s*\(\s*(\d+)(?:\s*,\s*(\d+))?\s*\))?$/.exec(normalized);
+  if (number) return `DECIMAL(${number[1] ?? "38"}, ${number[2] ?? "0"})`;
+  const supported =
+    /^(?:BOOL|BOOLEAN|TINYINT|SMALLINT|INTEGER|INT|INT64|BIGINT|HUGEINT|FLOAT|REAL|DOUBLE|DECIMAL|NUMERIC|STRING|VARCHAR|CHAR|TEXT|BINARY|BLOB|DATE|DATETIME|TIME|TIMESTAMP|TIMESTAMPTZ|JSON|UUID)(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?(?:\[\])*$/;
+  return supported.test(normalized) ? value : "VARCHAR";
+}
+
+function csvQuery(csv: ParsedCsv, adapter: DbtAdapter, fallbackColumns: string[], fallbackTypes?: Record<string, string>): string {
+  return rowsQuery(csv.rows, adapter, csv.rows.length > 0 ? [] : [...csv.columns, ...fallbackColumns], fallbackTypes);
 }
 
 async function readFixtureFile(
@@ -404,8 +429,8 @@ function fixtureSchema(
       columns.map((column) => [
         column,
         literalType(
-          rows.map((row) => row[column]),
-          fallbackTypes[column],
+          rows.map((row) => (Object.hasOwn(row, column) ? row[column] : undefined)),
+          Object.hasOwn(fallbackTypes, column) ? fallbackTypes[column] : undefined,
         ),
       ]),
     ),
@@ -499,8 +524,16 @@ async function expectedResult(
   return { columns: result.columns, rows: result.rows };
 }
 
-async function createInputTable(fixture: UnitTestFixture, data: FixtureData, tableName: string, columns: string[], options: UnitTestOptions): Promise<void> {
+async function createInputTable(
+  fixture: UnitTestFixture,
+  data: FixtureData,
+  tableName: string,
+  columns: string[],
+  types: Record<string, string>,
+  options: UnitTestOptions,
+): Promise<void> {
   const executionAdapter = options.executionAdapter ?? options.adapter;
+  const columnTypes = Object.fromEntries(columns.map((column) => [column, fixtureColumnType(types[column], options.localSqlDialect)]));
   let query: string;
   if (data.format === "sql") {
     query = String(data.content ?? "")
@@ -510,8 +543,8 @@ async function createInputTable(fixture: UnitTestFixture, data: FixtureData, tab
       throw new DbtError(`SQL fixture for ${fixture.input} is empty`, { code: "INVALID_UNIT_TEST_FIXTURE", filePath: options.unitTest.originalFilePath });
   } else if (data.format === "csv") {
     const csv = parseCsv(String(data.content ?? ""), options.unitTest.originalFilePath);
-    query = csvQuery(csv, executionAdapter, columns);
-  } else query = rowsQuery(data.content, executionAdapter, columns);
+    query = csvQuery(csv, executionAdapter, columns, columnTypes);
+  } else query = rowsQuery(data.content, executionAdapter, columns, columnTypes);
   const fixtureSql = data.format === "sql" ? sqlForExecution(query, options) : query;
   await executionAdapter.execute(`CREATE TEMP TABLE ${executionAdapter.quote(tableName)} AS\n${fixtureSql}`);
 }
@@ -554,7 +587,8 @@ async function executeUnitTestInSession(
   const preparedInputs: Array<{
     fixture: UnitTestFixture;
     data: FixtureData;
-    resource: ReturnType<typeof inputResource>;
+    columns: string[];
+    types: Record<string, string>;
     tableName: string;
   }> = [];
   const schema: SchemaMapping =
@@ -607,8 +641,9 @@ async function executeUnitTestInSession(
         }
       }
       insertFixtureSchema(schema, tableName, Object.fromEntries(fixtureColumns.map((column) => [column, fixtureTypes[column] ?? "unknown"])));
-      relationOverrides.set(resource.id, executionAdapter.renderRelation({ identifier: tableName }));
-      preparedInputs.push({ fixture, data, resource, tableName });
+      const relationAdapter = options.localSqlDialect ? options.adapter : executionAdapter;
+      relationOverrides.set(resource.id, relationAdapter.renderRelation({ identifier: tableName }));
+      preparedInputs.push({ fixture, data, columns: fixtureColumns, types: fixtureTypes, tableName });
     }
     expectedData = await fixtureData(options.unitTest.expect, options);
     if (expectedData.format === "sql") {
@@ -664,7 +699,7 @@ async function executeUnitTestInSession(
     const executeStartedAt = new Date();
     for (const prepared of preparedInputs) {
       tableNames.push(prepared.tableName);
-      await createInputTable(prepared.fixture, prepared.data, prepared.tableName, prepared.resource.columns, options);
+      await createInputTable(prepared.fixture, prepared.data, prepared.tableName, prepared.columns, prepared.types, options);
     }
     const configuredSqlHeader = options.unitTest.config.sql_header ?? options.unitTest.config.sqlHeader;
     let renderedSqlHeader: string | undefined;

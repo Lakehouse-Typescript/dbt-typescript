@@ -65,11 +65,11 @@ class LiteralCallParser {
 
   private readString(quote: string): boolean {
     this.index += 1;
-    while (!this.atEnd()) {
+    while (this.index < this.source.length) {
       const character = this.source[this.index]!;
       if (character === "\\") {
         this.index += 1;
-        if (this.atEnd() || this.source[this.index] === "\n" || this.source[this.index] === "\r") return false;
+        if (this.index >= this.source.length || this.source[this.index] === "\n" || this.source[this.index] === "\r") return false;
         this.index += 1;
         continue;
       }

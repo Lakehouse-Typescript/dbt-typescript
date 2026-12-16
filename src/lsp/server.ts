@@ -136,6 +136,12 @@ function positionOffset(document: SqlDocument, position: LspPosition): number {
   return document.lines.offsetAt(Math.max(0, position.line), Math.max(0, position.character));
 }
 
+function cteForDeclaration(document: SqlDocument, provider: DbtTemplateProvider | undefined, declaration: { start: number; end: number }) {
+  return document
+    .unionCtes(provider)
+    .find((candidate) => candidate.declarationSpan.start === declaration.start && candidate.declarationSpan.end <= declaration.end);
+}
+
 function templateCallFromTag(document: SqlDocument, tag: TemplateCallTag): TemplateCall {
   const args: Array<string | null> = [];
   const kwargs: NonNullable<TemplateCall["kwargs"]> = [];
@@ -742,7 +748,10 @@ class DbtLanguageServer {
             lineStart = index + 1;
           }
         }
-        return Math.min(text.length, lineStart + character);
+        if (currentLine < line) return text.length;
+        const newline = text.indexOf("\n", lineStart);
+        const lineEnd = newline < 0 ? text.length : newline > lineStart && text[newline - 1] === "\r" ? newline - 1 : newline;
+        return Math.min(lineEnd, lineStart + character);
       };
       const startOffset = offset(start);
       const endOffset = offset(end);
@@ -855,9 +864,7 @@ class DbtLanguageServer {
   private cteHover(document: SqlDocument, offset: number, provider: DbtTemplateProvider): Record<string, unknown> | undefined {
     const occurrence = document.referencesAt(offset, provider);
     if (occurrence?.kind !== "cte" || !occurrence.declaration) return undefined;
-    const cte = document
-      .unionCtes(provider)
-      .find((candidate) => candidate.declarationSpan.start === occurrence.declaration?.start && candidate.declarationSpan.end === occurrence.declaration?.end);
+    const cte = cteForDeclaration(document, provider, occurrence.declaration);
     if (!cte) return undefined;
     const name = document.text.slice(cte.declarationSpan.start, cte.declarationSpan.end);
     const columns = cte.columns.length > 0 ? cte.columns.map((column) => `\`${column.name}\``).join(", ") : "Output columns are available after SQL analysis.";
@@ -977,7 +984,9 @@ class DbtLanguageServer {
     const template = this.templateDefinition(open, request.offset);
     if (template) return template;
     const occurrences = document.referencesAt(request.offset, open.provider);
-    const declaration = occurrences?.declaration ?? occurrences?.occurrences.find((occurrence) => occurrence.role === "declaration")?.span;
+    const cteDeclaration =
+      occurrences?.kind === "cte" && occurrences.declaration ? cteForDeclaration(document, open.provider, occurrences.declaration)?.declarationSpan : undefined;
+    const declaration = cteDeclaration ?? occurrences?.declaration ?? occurrences?.occurrences.find((occurrence) => occurrence.role === "declaration")?.span;
     if (!declaration) return null;
     return {
       uri: open.uri,

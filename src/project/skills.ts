@@ -359,6 +359,7 @@ async function writeSkillCopy(plan: SkillInstallPlan): Promise<void> {
   await copySkillTree(plan.skill.directory, staging, plan.skill.project.root, plan.skill.ignoreMatcher);
   await writeFile(path.join(staging, "SKILL.md"), plan.installedText, "utf8");
   let hadDestination = false;
+  let preserveBackup = false;
   try {
     await lstat(plan.destination);
     hadDestination = true;
@@ -370,13 +371,23 @@ async function writeSkillCopy(plan: SkillInstallPlan): Promise<void> {
     try {
       await rename(staging, plan.destination);
     } catch (error) {
-      if (hadDestination) await rename(backup, plan.destination);
+      if (hadDestination) {
+        try {
+          await rename(backup, plan.destination);
+        } catch (restoreError) {
+          preserveBackup = true;
+          throw new DbtError(`Could not restore the skill installation. The previous copy is at ${backup}`, {
+            code: "SKILL_INSTALL_RESTORE_FAILED",
+            cause: new AggregateError([error, restoreError]),
+          });
+        }
+      }
       throw error;
     }
     if (hadDestination) await rm(backup, { recursive: true, force: true });
   } finally {
     await rm(staging, { recursive: true, force: true });
-    await rm(backup, { recursive: true, force: true });
+    if (!preserveBackup) await rm(backup, { recursive: true, force: true });
   }
 }
 

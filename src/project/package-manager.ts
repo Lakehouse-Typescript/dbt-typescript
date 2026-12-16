@@ -1157,6 +1157,7 @@ async function installPackageTree(project: DbtProject, packages: ResolvedPackage
   const stagingPath = path.join(parentPath, `.${path.basename(installPath)}-stage-${randomUUID()}`);
   const backupPath = path.join(parentPath, `.${path.basename(installPath)}-backup-${randomUUID()}`);
   await mkdir(stagingPath, { recursive: true });
+  let preserveBackup = false;
   try {
     const priorEntries = await readdir(installPath, { withFileTypes: true }).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -1190,13 +1191,23 @@ async function installPackageTree(project: DbtProject, packages: ResolvedPackage
     try {
       await rename(stagingPath, installPath);
     } catch (error) {
-      if (hadInstallPath) await rename(backupPath, installPath);
+      if (hadInstallPath) {
+        try {
+          await rename(backupPath, installPath);
+        } catch (restoreError) {
+          preserveBackup = true;
+          throw new DbtError(`Could not restore the package installation. The previous installation is at ${backupPath}`, {
+            code: "PACKAGE_INSTALL_RESTORE_FAILED",
+            cause: new AggregateError([error, restoreError]),
+          });
+        }
+      }
       throw error;
     }
     if (hadInstallPath) await rm(backupPath, { recursive: true, force: true });
   } finally {
     await rm(stagingPath, { recursive: true, force: true });
-    await rm(backupPath, { recursive: true, force: true });
+    if (!preserveBackup) await rm(backupPath, { recursive: true, force: true });
   }
 }
 

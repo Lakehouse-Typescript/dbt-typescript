@@ -790,7 +790,6 @@ export function databricksRefreshSchedule(value: unknown): DatabricksRefreshSche
     const unit = match[2]!.toUpperCase();
     return { mode: "every", every: match[1] + " " + (unit.endsWith("S") ? unit : unit + "S") };
   }
-  if (onUpdateValue !== true) throw new DbtError("Databricks schedule.on_update must be true", { code: "INVALID_MODEL_CONFIG" });
   if (atMostEveryValue != null && typeof atMostEveryValue !== "string")
     throw new DbtError("Databricks schedule.at_most_every must be a string", { code: "INVALID_MODEL_CONFIG" });
   if (typeof atMostEveryValue === "string") {

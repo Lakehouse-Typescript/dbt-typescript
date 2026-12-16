@@ -8,7 +8,8 @@ export function freshnessPeriodSeconds(value: unknown): number | undefined {
   const period = threshold.period;
   if (typeof count !== "number" || !Number.isSafeInteger(count) || count <= 0) return undefined;
   const secondsPerPeriod: Record<string, number> = { minute: 60, hour: 3600, day: 86400 };
-  const multiplier = typeof period === "string" ? secondsPerPeriod[period.toLowerCase()] : undefined;
+  const normalizedPeriod = typeof period === "string" ? period.toLowerCase() : undefined;
+  const multiplier = normalizedPeriod && Object.hasOwn(secondsPerPeriod, normalizedPeriod) ? secondsPerPeriod[normalizedPeriod] : undefined;
   return multiplier === undefined ? undefined : count * multiplier;
 }
 

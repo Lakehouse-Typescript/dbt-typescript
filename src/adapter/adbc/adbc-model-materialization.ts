@@ -1766,7 +1766,6 @@ export class AdbcModelMaterialization {
     const field = qualifier ? `${qualifier}.${this.context.quote(fieldName)}` : this.context.quote(fieldName);
     const dataType = (stringValue(partition.data_type ?? partition.dataType) ?? (ingestionTime ? "timestamp" : "date")).toLowerCase();
     if (dataType === "int64") {
-      if (ingestionTime) throw new DbtError("BigQuery ingestion-time partitioning does not support int64 ranges", { code: "INVALID_INCREMENTAL_CONFIG" });
       const range = mapping(partition.range);
       const start = Number(range.start);
       const end = Number(range.end);
@@ -3333,6 +3332,8 @@ export class AdbcModelMaterialization {
         .then((result) => {
           const version = stringValue(result.rows[0]?.[0])?.trim();
           if (!version) throw new DbtError("ClickHouse did not return a server version", { code: "CLICKHOUSE_VERSION_UNAVAILABLE" });
+          if (!/\d+(?:\.\d+){1,3}/.test(version))
+            throw new DbtError(`Could not parse ClickHouse server version ${JSON.stringify(version)}`, { code: "CLICKHOUSE_VERSION_UNAVAILABLE" });
           return version;
         })
         .catch((error: unknown) => {
@@ -4314,10 +4315,15 @@ export class AdbcModelMaterialization {
     }
     let targetBackedUp = false;
     let stagedPromoted = false;
+    const droppedViews: RelationParts[] = [];
     try {
       if (catchup) await this.createClickhouseTableFromQuery(staged, firstView.sql, config, contract);
       else await this.createClickhouseEmptyTableFromQuery(staged, firstView.sql, config, contract);
-      for (const view of views) await this.dropClickhouseMaterializedView({ ...relation, identifier: `${relation.identifier}_${view.name}` });
+      for (const view of views) {
+        const viewRelation = { ...relation, identifier: `${relation.identifier}_${view.name}` };
+        await this.dropClickhouseMaterializedView(viewRelation);
+        droppedViews.push(viewRelation);
+      }
       await this.context.renameRelation(relation, backup);
       targetBackedUp = true;
       await this.context.renameRelation(staged, relation);
@@ -4334,11 +4340,13 @@ export class AdbcModelMaterialization {
       }
       await this.context.dropRelation(backup);
     } catch (error) {
-      for (const view of views)
-        await this.dropClickhouseMaterializedView({ ...relation, identifier: `${relation.identifier}_${view.name}` }).catch(() => undefined);
+      for (const view of droppedViews) await this.dropClickhouseMaterializedView(view).catch(() => undefined);
       if (stagedPromoted) await this.context.dropRelation(relation).catch(() => undefined);
       if (targetBackedUp) await this.context.renameRelation(backup, relation).catch(() => undefined);
-      for (const definition of oldDefinitions.values()) await this.context.execute(definition).catch(() => undefined);
+      for (const view of droppedViews) {
+        const definition = oldDefinitions.get(view.identifier);
+        if (definition) await this.context.execute(definition).catch(() => undefined);
+      }
       throw error;
     } finally {
       await this.context.dropRelation(staged).catch(() => undefined);
@@ -4624,8 +4632,12 @@ export class AdbcModelMaterialization {
       }
     } catch (error) {
       if (targetMovedToBackup) {
-        await this.context.renameRelation(backup, options.relation).catch(() => undefined);
-        targetMovedToBackup = false;
+        try {
+          await this.context.renameRelation(backup, options.relation);
+          targetMovedToBackup = false;
+        } catch {
+          // Keep the backup available for recovery.
+        }
       }
       throw error;
     } finally {

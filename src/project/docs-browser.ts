@@ -117,13 +117,12 @@ async function query(sql: string): Promise<DataRow[]> {
   return rowsFrom(await connection.query(sql));
 }
 
-async function registerIndexFile(fileName: string): Promise<boolean> {
-  if (loadedFiles.has(fileName)) return true;
+async function registerIndexFile(fileName: string): Promise<void> {
+  if (loadedFiles.has(fileName)) return;
   if (!database) throw new Error("The project index is not ready.");
   const url = new URL(`index/${fileName}`, siteUrl);
   await database.registerFileURL(fileName, url.toString(), duckdb.DuckDBDataProtocol.HTTP, false);
   loadedFiles.add(fileName);
-  return true;
 }
 
 async function tableColumns(fileName: string): Promise<string[]> {
@@ -133,7 +132,7 @@ async function tableColumns(fileName: string): Promise<string[]> {
 
 async function loadResourceTable(table: ResourceTable): Promise<void> {
   const fileName = `dbt.${table.view}.parquet`;
-  if (!(await registerIndexFile(fileName))) return;
+  await registerIndexFile(fileName);
   const available = new Set(await tableColumns(fileName));
   if (!available.has("unique_id")) return;
   const columns = searchableColumns.filter((column) => available.has(column));
@@ -604,51 +603,48 @@ async function renderDetails(resource: Resource): Promise<void> {
     appendField(metadata, "Tags", row.tags);
     details.append(metadata);
 
-    if (await registerIndexFile("dbt.node_columns.parquet")) {
-      const columns = await query(
-        `SELECT * FROM read_parquet('dbt.node_columns.parquet') WHERE node_unique_id = ${sqlString(resource.id)} ORDER BY column_index`,
+    await registerIndexFile("dbt.node_columns.parquet");
+    const columns = await query(
+      `SELECT * FROM read_parquet('dbt.node_columns.parquet') WHERE node_unique_id = ${sqlString(resource.id)} ORDER BY column_index`,
+    );
+    if (columns.length > 0) {
+      const section = appendSection(details, "Columns");
+      appendTable(
+        section,
+        ["column_name", "data_type", "description"],
+        columns.map((column) => ({
+          column_name: column.column_name,
+          data_type: column.data_type ?? column.data_type_actual ?? column.data_type_inferred ?? column.data_type_declared,
+          description: column.description ?? column.comment,
+        })),
       );
-      if (columns.length > 0) {
-        const section = appendSection(details, "Columns");
-        appendTable(
-          section,
-          ["column_name", "data_type", "description"],
-          columns.map((column) => ({
-            column_name: column.column_name,
-            data_type: column.data_type ?? column.data_type_actual ?? column.data_type_inferred ?? column.data_type_declared,
-            description: column.description ?? column.comment,
-          })),
-        );
+    }
+
+    await registerIndexFile("dbt.edges.parquet");
+    const edgeRows = await query(
+      `SELECT parent_unique_id, child_unique_id FROM read_parquet('dbt.edges.parquet') WHERE parent_unique_id = ${sqlString(resource.id)} OR child_unique_id = ${sqlString(resource.id)}`,
+    );
+    const parents = edgeRows.filter((edge) => text(edge.child_unique_id) === resource.id).map((edge) => text(edge.parent_unique_id));
+    const children = edgeRows.filter((edge) => text(edge.parent_unique_id) === resource.id).map((edge) => text(edge.child_unique_id));
+    if (parents.length > 0 || children.length > 0) {
+      const section = appendSection(details, "Lineage");
+      if (parents.length > 0) {
+        section.append(make("h4", "Upstream"));
+        for (const id of parents) addResourceLink(section, id);
+      }
+      if (children.length > 0) {
+        section.append(make("h4", "Downstream"));
+        for (const id of children) addResourceLink(section, id);
       }
     }
 
-    if (await registerIndexFile("dbt.edges.parquet")) {
-      const edgeRows = await query(
-        `SELECT parent_unique_id, child_unique_id FROM read_parquet('dbt.edges.parquet') WHERE parent_unique_id = ${sqlString(resource.id)} OR child_unique_id = ${sqlString(resource.id)}`,
-      );
-      const parents = edgeRows.filter((edge) => text(edge.child_unique_id) === resource.id).map((edge) => text(edge.parent_unique_id));
-      const children = edgeRows.filter((edge) => text(edge.parent_unique_id) === resource.id).map((edge) => text(edge.child_unique_id));
-      if (parents.length > 0 || children.length > 0) {
-        const section = appendSection(details, "Lineage");
-        if (parents.length > 0) {
-          section.append(make("h4", "Upstream"));
-          for (const id of parents) addResourceLink(section, id);
-        }
-        if (children.length > 0) {
-          section.append(make("h4", "Downstream"));
-          for (const id of children) addResourceLink(section, id);
-        }
-      }
-    }
-
-    if (await registerIndexFile("dbt.column_lineage.parquet")) {
-      const lineage = await query(
-        `SELECT parent_node_unique_id, parent_column_name, child_node_unique_id, child_column_name FROM read_parquet('dbt.column_lineage.parquet') WHERE child_node_unique_id = ${sqlString(resource.id)} OR parent_node_unique_id = ${sqlString(resource.id)} LIMIT 200`,
-      );
-      if (lineage.length > 0) {
-        const section = appendSection(details, "Column lineage");
-        appendTable(section, ["parent_node_unique_id", "parent_column_name", "child_node_unique_id", "child_column_name"], lineage);
-      }
+    await registerIndexFile("dbt.column_lineage.parquet");
+    const lineage = await query(
+      `SELECT parent_node_unique_id, parent_column_name, child_node_unique_id, child_column_name FROM read_parquet('dbt.column_lineage.parquet') WHERE child_node_unique_id = ${sqlString(resource.id)} OR parent_node_unique_id = ${sqlString(resource.id)} LIMIT 200`,
+    );
+    if (lineage.length > 0) {
+      const section = appendSection(details, "Column lineage");
+      appendTable(section, ["parent_node_unique_id", "parent_column_name", "child_node_unique_id", "child_column_name"], lineage);
     }
 
     const sourceCode = text(row.raw_code ?? row.macro_sql);
@@ -681,7 +677,7 @@ async function renderOverview(): Promise<void> {
 }
 
 async function loadOverview(): Promise<void> {
-  if (!(await registerIndexFile("dbt.docs_blocks.parquet"))) return;
+  await registerIndexFile("dbt.docs_blocks.parquet");
   const columns = new Set(await tableColumns("dbt.docs_blocks.parquet"));
   if (!columns.has("content") || !columns.has("name")) return;
   const rows = await query(`SELECT content FROM read_parquet('dbt.docs_blocks.parquet') WHERE name = '__overview__' LIMIT 1`);
@@ -695,12 +691,11 @@ async function start(): Promise<void> {
   database = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(), worker);
   await database.instantiate(new URL("duckdb-mvp.wasm", assetsUrl).toString());
   connection = await database.connect();
-  if (await registerIndexFile("dbt.project.parquet")) {
-    const rows = await query("SELECT project_name FROM read_parquet('dbt.project.parquet') LIMIT 1");
-    const name = text(rows[0]?.project_name);
-    if (name && projectName) projectName.textContent = name;
-    if (name) document.title = `${name} documentation`;
-  }
+  await registerIndexFile("dbt.project.parquet");
+  const rows = await query("SELECT project_name FROM read_parquet('dbt.project.parquet') LIMIT 1");
+  const name = text(rows[0]?.project_name);
+  if (name && projectName) projectName.textContent = name;
+  if (name) document.title = `${name} documentation`;
   for (const table of resourceTables) {
     await loadResourceTable(table);
     setStatus(`Loading metadata… ${resources.length.toLocaleString()} resources found`);

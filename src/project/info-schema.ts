@@ -185,7 +185,8 @@ async function buildViews(discovered: DiscoveredProject, adapterType?: string, g
   const macros = Object.values(manifest.macros).map(mapping);
   const docs: Row[] = Object.entries(manifest.docs).map(([uniqueId, value]) => ({ unique_id: uniqueId, ...mapping(value) }));
   const hooks = projectHookRows(discovered.resourceProjects);
-  const getNodes = (type: string): Row[] => nodes.filter((node) => node.resource_type === type);
+  const getNodes = (type: string): Row[] =>
+    type === "function" ? Object.values(manifest.functions ?? {}).map(mapping) : nodes.filter((node) => node.resource_type === type);
   const nodeColumns = [
     ...nodes.flatMap((node) =>
       Object.values(mapping(node.columns)).map((column, index) => ({
@@ -1279,7 +1280,10 @@ export async function writeInformationSchemaArtifact(options: {
     columns: ["parent_node_unique_id", "parent_column_name", "child_node_unique_id", "child_column_name", "evolution", "ingested_at"],
     rows: options.discovered.nodes.flatMap((node) =>
       (node.columnLineage ?? []).map((lineage) => ({
-        ...lineage,
+        parent_node_unique_id: lineage.parentNodeUniqueId,
+        parent_column_name: lineage.parentColumnName,
+        child_node_unique_id: lineage.childNodeUniqueId,
+        child_column_name: lineage.childColumnName,
         evolution: null,
         ingested_at: new Date().toISOString(),
       })),

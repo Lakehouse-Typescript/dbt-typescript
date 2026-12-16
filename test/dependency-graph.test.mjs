@@ -53,6 +53,14 @@ test("resolves named selectors containing unions", () => {
   );
 });
 
+test("selects the remaining resources from an exclude-only definition", () => {
+  const { graph, base, seed } = graphFixture();
+  const selectors = new Map([["without_nightly", { definition: { exclude: ["tag:nightly"] } }]]);
+  const selection = graph.selectDetailed("selector:without_nightly", undefined, undefined, undefined, selectors);
+  assert.deepEqual(selection.ids, new Set([base.uniqueId, seed.uniqueId]));
+  assert.deepEqual(selection.criteria[0].ids, selection.ids);
+});
+
 test("reports invalid selectors, duplicate resource ids, and dependency cycles", () => {
   const { graph, base } = graphFixture();
   assert.throws(() => graph.select("unknown:value"), { code: "INVALID_SELECTOR" });

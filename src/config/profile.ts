@@ -32,9 +32,9 @@ function asMapping(value: unknown, description: string, filePath: string): Mappi
 
 function resolveDuckDbProfilePath(value: string, profilesPath: string): string {
   if (value === ":memory:") return value;
-  const windowsAbsolutePath = /^[A-Za-z]:[\\/]/.test(value);
+  const windowsAbsolutePath = /^[A-Za-z]:[\\\\/]/.test(value);
   const hasUriScheme = /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) && !windowsAbsolutePath;
-  if (hasUriScheme) return value;
+  if (windowsAbsolutePath || hasUriScheme) return value;
   if (value.startsWith("~/") || value.startsWith("~\\")) return path.resolve(os.homedir(), value.slice(2));
   return path.resolve(path.dirname(profilesPath), value);
 }
@@ -43,7 +43,7 @@ function duckDbProfileDatabaseName(databasePath: string | undefined): string {
   if (databasePath === undefined || databasePath === ":memory:") return "memory";
   let nameSource = databasePath;
   const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/.exec(databasePath);
-  if (schemeMatch && !/^[A-Za-z]:[\\/]/.test(databasePath)) {
+  if (schemeMatch && !/^[A-Za-z]:[\\\\/]/.test(databasePath)) {
     const scheme = schemeMatch[1]!.toLowerCase();
     nameSource = schemeMatch[2]!.split("?", 1)[0]!;
     if ((scheme === "md" || scheme === "motherduck") && nameSource.length === 0) return "my_db";
@@ -55,7 +55,7 @@ function duckDbProfileDatabaseName(databasePath: string | undefined): string {
       }
     }
   }
-  const baseName = /^[A-Za-z]:[\\/]/.test(nameSource) ? path.win32.basename(nameSource) : path.basename(nameSource);
+  const baseName = /^[A-Za-z]:[\\\\/]/.test(nameSource) ? path.win32.basename(nameSource) : path.basename(nameSource);
   return path.parse(baseName).name || "memory";
 }
 

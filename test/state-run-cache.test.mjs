@@ -4,6 +4,7 @@ import {
   buildStateSqlRequest,
   buildStateValuesRequest,
   stateExecutionType,
+  stateSqlDialect,
   stateSqlExecutionRecord,
   stateSqlTableReferences,
   stateValuesExecutionRecord,
@@ -153,4 +154,85 @@ test("builds seed value requests and serializes state execution records", () => 
   const valuesRecord = stateValuesExecutionRecord(valuesRequest, { executionRuntimeMs: "4" });
   assert.equal(valuesRecord.values.target_table, "warehouse.main.orders");
   assert.equal(valuesRecord.outcome.execution_runtime_ms, "4");
+});
+
+test("canonicalizes state extras and traverses ephemeral dependencies once", () => {
+  const upstream = { uniqueId: "model.analytics.upstream", resourceType: "model", config: { materialized: "ephemeral" }, dependsOn: ["seed.analytics.raw"] };
+  const node = model({ config: { incrementalPredicates: ["id > 0"], contract: { z: null, a: true, omitted: undefined }, grants: null } });
+  node.dependsOn = [upstream.uniqueId, upstream.uniqueId];
+  const request = buildStateSqlRequest({
+    node,
+    profile: { ...profile(), allowClones: false },
+    project: project(),
+    targetTable: "warehouse.main.orders",
+    materialized: "incremental",
+    fullRefresh: false,
+    incrementalStrategy: "delete+insert",
+    sql: "select 1",
+    tables: [],
+    queryDependencies: [],
+    nodeHash: { ...nodeHash(), node_persisted_descriptions_hash: "docs", node_database_representation: "db" },
+    resolveNode: (id) => (id === upstream.uniqueId ? upstream : undefined),
+    defaultCompareUnrenderedCode: false,
+    deferTo: "dev",
+    deferEnabled: false,
+    cloneTimeTravelLimitSeconds: 30,
+  });
+  assert.equal(request.execution_type, "DELETE_INSERT");
+  assert.equal(request.semantic_extras.contract, '{"a":true,"z":null}');
+  assert.equal(request.semantic_extras.grants, "");
+  assert.equal(request.semantic_extras.__persisted_docs_hash, "docs");
+  assert.deepEqual(JSON.parse(request.semantic_extras.__depends_on), ["model.analytics.upstream", "seed.analytics.raw"]);
+  assert.equal(request.dbt_node_state.node_database_representation, "db");
+  assert.equal(request.clone_time_travel_limit, "30");
+  assert.equal(request.is_defer_to_profile, true);
+});
+
+test("validates state flags and resolves configured SQL dialects", () => {
+  assert.equal(stateSqlDialect({ ...profile(), adapterType: "starburst" }), "trino");
+  assert.equal(stateSqlDialect({ ...profile(), adapterType: "lakecompute" }), "duckdb");
+  assert.equal(stateSqlDialect(profile({ target: { dialect: "postgres" } })), "postgres");
+  assert.equal(stateSqlTableReferences("select 1", { ...profile(), adapterType: "unknown" }), undefined);
+  const options = {
+    profile: profile(),
+    project: project(),
+    targetTable: "orders",
+    materialized: "table",
+    fullRefresh: false,
+    sql: "select 1",
+    tables: [],
+    queryDependencies: [],
+    nodeHash: nodeHash(),
+    resolveNode: () => undefined,
+    defaultCompareUnrenderedCode: false,
+    deferTo: "prod",
+    deferEnabled: false,
+  };
+  for (const state of [{ compareUnrenderedCode: "true" }, { ignoreExternalModifications: 1 }]) {
+    assert.throws(() => buildStateSqlRequest({ ...options, node: model({ config: { state } }) }), { code: "INVALID_STATE_CONFIG" });
+  }
+});
+
+test("serializes sparse and namespaced State execution outcomes", () => {
+  const minimal = { dialect: "duckdb", default_catalog: "warehouse", execution_type: "VIEW", sql: "select 1", tables: [] };
+  const sql = stateSqlExecutionRecord(minimal, { executionRuntimeMs: "0" });
+  assert.deepEqual(sql.outcome, { execution_runtime_ms: "0" });
+  assert.deepEqual(sql.enriched_sql.query_dependencies, []);
+  assert.deepEqual(sql.enriched_sql.semantic_extras, {});
+  assert.deepEqual(sql.enriched_sql.labels, {});
+  assert.equal(Object.hasOwn(sql.enriched_sql, "target_table"), false);
+  const namespaced = stateSqlExecutionRecord(
+    { ...minimal, target_table: "main.orders", default_schema: "main", table_namespace: "prod", dbt_node_state: { node_unique_id: "model.shop.orders" } },
+    { lastModifiedEpoch: "123", tableType: "view", executionRuntimeMs: "9" },
+  );
+  assert.equal(namespaced.enriched_sql.table_namespace, "prod");
+  assert.equal(namespaced.enriched_sql.default_schema, "main");
+  assert.deepEqual(namespaced.outcome, { last_modified_epoch: "123", table_type: "view", execution_runtime_ms: "9" });
+  const values = stateValuesExecutionRecord(
+    { target_table: "main.seed", dialect: "duckdb", default_catalog: "warehouse", values_hash: "abc", table_namespace: "prod" },
+    { tableType: "table", executionRuntimeMs: "8" },
+  );
+  assert.equal(values.values.table_namespace, "prod");
+  assert.deepEqual(values.values.labels, {});
+  assert.deepEqual(values.values.semantic_extras, {});
 });

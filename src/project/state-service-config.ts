@@ -89,6 +89,7 @@ function durationSecondsSetting(name: string, value: string | undefined): number
     ["day", 86400],
     ["d", 86400],
   ];
+  suffixes.sort((left, right) => right[0].length - left[0].length);
   const suffix = suffixes.find(([unit]) => normalized.endsWith(unit));
   const number = suffix ? normalized.slice(0, -suffix[0].length).trim() : normalized;
   if (!/^[+-]?\d+$/.test(number)) {

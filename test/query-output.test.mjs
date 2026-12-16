@@ -18,3 +18,7 @@ test("keeps JSON values serializable and preserves large integer precision", () 
 test("keeps unsafe integer strings intact for table output", () => {
   assert.deepEqual(queryRowsForTable(["id"], [["9007199254740993"]], ["BIGINT"]), [{ id: "9007199254740993" }]);
 });
+
+test("keeps values unchanged when column types are unavailable", () => {
+  assert.deepEqual(queryRowsForTable(["id"], [["3"]]), [{ id: "3" }]);
+});

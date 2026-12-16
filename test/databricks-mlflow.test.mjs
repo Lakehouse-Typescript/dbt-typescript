@@ -192,6 +192,19 @@ test("records stable dbt model identity as MLflow tags", () => {
 
 test("rejects invalid settings with a model-scoped configuration error", () => {
   const invalidConfigs = [
+    ["enabled", "config must be a mapping or boolean"],
+    [[], "config must be a mapping or boolean"],
+    [{ enabled: "yes" }, "enabled must be a boolean"],
+    [{ experiment_name: "/Shared/churn", tags: [] }, "tags must be a mapping"],
+    [{ experiment_name: "/Shared/churn", tags: "team" }, "tags must be a mapping"],
+    [{ experiment_name: "/Shared/churn", tracing: true }, "tracing must be a mapping or false"],
+    [{ experiment_name: "/Shared/churn", tracing: { unexpected: true } }, "tracing does not support"],
+    [{ experiment_name: "/Shared/churn", tracing: { integrations: [42] } }, "integrations must be a list"],
+    [{ experiment_name: "/Shared/churn", tracing: { unity_catalog: [] } }, "unity_catalog must be a mapping"],
+    [
+      { experiment_name: "/Shared/churn", tracing: { unity_catalog: { catalog_name: "main", schema_name: "traces", unknown: true } } },
+      "unity_catalog does not support",
+    ],
     [{}, "requires experiment_name"],
     [{ experiment_name: " " }, "must be a non-empty string"],
     [{ experiment_name: "Shared/churn" }, "absolute workspace path starting with /"],
@@ -503,6 +516,26 @@ test("generates normal Databricks model source when MLflow is disabled", () => {
   assert.equal(code.includes("import mlflow"), false);
   assert.equal(code.includes("mlflow.start_run"), false);
   assert.match(code, /df\.write\.mode\('overwrite'\)\.saveAsTable\("main\.analytics\.churn_model"\)/);
+});
+
+test("uses empty Python model maps and relation defaults when metadata is absent", () => {
+  const model = {
+    relation: { identifier: "orders" },
+    modelPath: "workspace/models/orders.py",
+    code: "def model(dbt, session):\n    return session.table('orders')",
+    isIncremental: false,
+  };
+  const mlflowConfig = parseDatabricksMlflowConfig({ experiment_name: "/Shared/analytics/orders" }, filePath);
+  assert.ok(mlflowConfig);
+  const code = buildDatabricksPythonModelCode(model, "orders", "orders_output", mlflowConfig);
+  assert.match(code, /config_dict = json\.loads\("\{\}"\)/);
+  assert.match(code, /refs = json\.loads\("\{\}"\)/);
+  assert.match(code, /sources = json\.loads\("\{\}"\)/);
+  assert.match(code, /database = None/);
+  assert.match(code, /schema = "default"/);
+  assert.match(code, /identifier = "orders"/);
+  assert.match(code, /saveAsTable\("orders_output"\)/);
+  assert.ok(code.includes("orders.py"));
 });
 
 test("passes inherited project MLflow config through discovery into model source", async () => {

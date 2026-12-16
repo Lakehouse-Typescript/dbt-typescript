@@ -71,7 +71,17 @@ function partsInZone(value: Date, timeZone: string): DateParts {
 }
 
 function dateFromParts(parts: DateParts): Date {
-  return new Date(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond);
+  const value = new Date(0);
+  value.setFullYear(parts.year, parts.month - 1, parts.day);
+  value.setHours(parts.hour, parts.minute, parts.second, parts.millisecond);
+  return value;
+}
+
+function utcTimestamp(year: number, month: number, day: number, hour = 0, minute = 0, second = 0, millisecond = 0): number {
+  const value = new Date(0);
+  value.setUTCFullYear(year, month, day);
+  value.setUTCHours(hour, minute, second, millisecond);
+  return value.getTime();
 }
 
 function validateDateParts(parts: DateParts): void {
@@ -112,11 +122,11 @@ function validateDateParts(parts: DateParts): void {
 }
 
 function dateFromPartsInZone(parts: DateParts, timeZone: string): Date {
-  const wallClock = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond);
+  const wallClock = utcTimestamp(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond);
   let instant = wallClock;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const observed = partsInZone(new Date(instant), timeZone);
-    const represented = Date.UTC(observed.year, observed.month - 1, observed.day, observed.hour, observed.minute, observed.second, observed.millisecond);
+    const represented = utcTimestamp(observed.year, observed.month - 1, observed.day, observed.hour, observed.minute, observed.second, observed.millisecond);
     const correction = wallClock - represented;
     instant += correction;
     if (correction === 0) break;
@@ -126,7 +136,9 @@ function dateFromPartsInZone(parts: DateParts, timeZone: string): Date {
 
 function offsetMinutes(value: Date, timeZone: string): number {
   const parts = partsInZone(value, timeZone);
-  return Math.round((Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - value.getTime()) / 60_000);
+  return Math.round(
+    (utcTimestamp(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - value.getTime()) / 60_000,
+  );
 }
 
 function pad(value: number, width = 2): string {
@@ -156,7 +168,7 @@ function parseDateTime(value: string): DbtDateTime {
   validateDateParts(parts);
   if (zone === undefined) return new DbtDateTime(dateFromParts(parts));
   if (zone === "Z")
-    return new DbtDateTime(new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond)), "UTC", 0);
+    return new DbtDateTime(new Date(utcTimestamp(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond)), "UTC", 0);
   const normalized = value.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
   const zoneMatch = /([+-])(\d{2}):?(\d{2})$/.exec(zone);
   if (!zoneMatch) throw new TypeError(`Invalid ISO datetime timezone ${JSON.stringify(zone)}`);
@@ -206,9 +218,10 @@ function parseDateTimeWithFormat(value: string, format: string): DbtDateTime {
   let day = Number(parsed.get("d") ?? 1);
   if (parsed.has("j")) {
     const ordinal = Number(parsed.get("j"));
-    const ordinalDate = new Date(year, 0, ordinal);
-    month = ordinalDate.getMonth() + 1;
-    day = ordinalDate.getDate();
+    const ordinalParts = ordinalDate(year, ordinal);
+    year = ordinalParts.year;
+    month = ordinalParts.month;
+    day = ordinalParts.day;
   }
   let hour = Number(parsed.get("H") ?? parsed.get("I") ?? 0);
   if (parsed.has("I")) hour %= 12;
@@ -278,7 +291,7 @@ export class DbtDate {
     return formatDateParts(
       format,
       { year: this.year, month: this.month, day: this.day, hour: 0, minute: 0, second: 0, millisecond: 0 },
-      new Date(this.year, this.month - 1, this.day),
+      dateFromParts({ year: this.year, month: this.month, day: this.day, hour: 0, minute: 0, second: 0, millisecond: 0 }),
     );
   }
 
@@ -287,7 +300,7 @@ export class DbtDate {
   }
 
   valueOf(): number {
-    return Date.UTC(this.year, this.month - 1, this.day);
+    return utcTimestamp(this.year, this.month - 1, this.day);
   }
 }
 
@@ -350,7 +363,7 @@ export class DbtDateTime {
     const formattingValue =
       this.fixedOffsetMinutes === undefined
         ? this.value
-        : new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond));
+        : new Date(utcTimestamp(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond));
     return formatDateParts(format, parts, formattingValue, this.fixedOffsetMinutes === undefined ? this.timeZone : undefined, this.fixedOffsetMinutes);
   }
 
@@ -370,7 +383,7 @@ export class DbtDateTime {
 
   weekday(): number {
     const parts = this.parts();
-    return (new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay() + 6) % 7;
+    return (new Date(utcTimestamp(parts.year, parts.month - 1, parts.day)).getUTCDay() + 6) % 7;
   }
 
   isoweekday(): number {
@@ -404,7 +417,9 @@ export class DbtDateTime {
     validateDateParts(parts);
     const date =
       fixedOffsetMinutes !== undefined
-        ? new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - fixedOffsetMinutes * 60_000)
+        ? new Date(
+            utcTimestamp(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - fixedOffsetMinutes * 60_000,
+          )
         : timeZone
           ? dateFromPartsInZone(parts, timeZone)
           : dateFromParts(parts);
@@ -453,7 +468,7 @@ export class DbtTimeZone {
     const date =
       this.fixedOffsetMinutes !== undefined
         ? new Date(
-            Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - this.fixedOffsetMinutes * 60_000,
+            utcTimestamp(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - this.fixedOffsetMinutes * 60_000,
           )
         : dateFromPartsInZone(parts, this.name);
     return new DbtDateTime(date, this.name, this.fixedOffsetMinutes);
@@ -475,8 +490,8 @@ export class DbtTimeZone {
 }
 
 function formatDateParts(format: string, parts: DateParts, value: Date, timeZone?: string, fixedOffsetMinutes?: number): string {
-  const weekday = new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay();
-  const dayOfYear = Math.floor((Date.UTC(parts.year, parts.month - 1, parts.day) - Date.UTC(parts.year, 0, 1)) / 86_400_000) + 1;
+  const weekday = new Date(utcTimestamp(parts.year, parts.month - 1, parts.day)).getUTCDay();
+  const dayOfYear = Math.floor((utcTimestamp(parts.year, parts.month - 1, parts.day) - utcTimestamp(parts.year, 0, 1)) / 86_400_000) + 1;
   const formatter = (options: Intl.DateTimeFormatOptions): string =>
     new Intl.DateTimeFormat("en-US", { ...options, ...(timeZone ? { timeZone } : {}) }).format(value);
   const replacements: Record<string, string> = {
@@ -595,10 +610,10 @@ function dateFilterInput(value: unknown, timeZone: string): { datetime: DbtDateT
 }
 
 function isoWeekNumber(parts: DateParts): number {
-  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+  const date = new Date(utcTimestamp(parts.year, parts.month - 1, parts.day));
   const weekday = (date.getUTCDay() + 6) % 7;
   date.setUTCDate(date.getUTCDate() - weekday + 3);
-  const firstThursday = new Date(Date.UTC(date.getUTCFullYear(), 0, 4));
+  const firstThursday = new Date(utcTimestamp(date.getUTCFullYear(), 0, 4));
   const firstWeekday = (firstThursday.getUTCDay() + 6) % 7;
   firstThursday.setUTCDate(firstThursday.getUTCDate() - firstWeekday + 3);
   return 1 + Math.round((date.getTime() - firstThursday.getTime()) / (7 * 86_400_000));
@@ -606,8 +621,8 @@ function isoWeekNumber(parts: DateParts): number {
 
 function formatTimeDescription(format: string, datetime: DbtDateTime): string {
   const parts = datetime.parts();
-  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
-  const dayOfYear = Math.floor((date.getTime() - Date.UTC(parts.year, 0, 1)) / 86_400_000) + 1;
+  const date = new Date(utcTimestamp(parts.year, parts.month - 1, parts.day));
+  const dayOfYear = Math.floor((date.getTime() - utcTimestamp(parts.year, 0, 1)) / 86_400_000) + 1;
   const offsetMinutes = Math.round(datetime.utcoffset().total_seconds() / 60);
   const attributeMap = (source: string): Record<string, string> =>
     Object.fromEntries(
@@ -756,7 +771,7 @@ function constructDateTime(...args: unknown[]): DbtDateTime {
   const fixedOffsetMinutes = zone instanceof DbtTimeZone ? zone.fixedOffsetMinutes : undefined;
   const date =
     fixedOffsetMinutes !== undefined
-      ? new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - fixedOffsetMinutes * 60_000)
+      ? new Date(utcTimestamp(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond) - fixedOffsetMinutes * 60_000)
       : timeZone
         ? dateFromPartsInZone(parts, timeZone)
         : dateFromParts(parts);
@@ -793,7 +808,7 @@ function dateTimeArithmetic(value: unknown, operator: unknown, delta: unknown): 
   const amount = operator === "+" ? delta.milliseconds : -delta.milliseconds;
   if (value instanceof DbtDate) {
     const offsetDays = operator === "+" ? delta.days : -delta.days;
-    const date = new Date(Date.UTC(value.year, value.month - 1, value.day + offsetDays));
+    const date = new Date(utcTimestamp(value.year, value.month - 1, value.day + offsetDays));
     return new DbtDate(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate());
   }
   return new DbtDateTime(new Date(value.value.getTime() + amount), value.timeZone, value.fixedOffsetMinutes);
@@ -823,7 +838,6 @@ function normalizePythonRegex(pattern: string, verbose: boolean): string {
     if (comment) {
       if (character === "\n") {
         comment = false;
-        output += character;
       }
       continue;
     }

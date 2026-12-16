@@ -665,7 +665,7 @@ function metricTimeWindow(value: unknown, metric: MetricDefinition): unknown {
     year: "year",
     years: "year",
   };
-  const granularity = granularityByUnit[unit];
+  const granularity = Object.hasOwn(granularityByUnit, unit) ? granularityByUnit[unit] : undefined;
   if (!granularity)
     throw new DbtError(`Metric ${metric.name} uses an unsupported time window unit ${JSON.stringify(unit)}`, {
       code: "INVALID_METRIC_WINDOW",
@@ -1178,22 +1178,13 @@ export function buildManifest(
     parentMap[exposure.uniqueId] = exposure.dependsOn;
     for (const parentId of exposure.dependsOn) childMap[parentId]?.push(exposure.uniqueId);
   }
-  const groupMap: Record<string, string[]> = {};
-  for (const node of discovered.nodes) {
-    if (typeof node.config.group !== "string") continue;
-    groupMap[node.config.group] = [...(groupMap[node.config.group] ?? []), node.uniqueId];
-  }
-  for (const semanticModel of discovered.semanticModels) {
-    if (typeof semanticModel.config.group !== "string") continue;
-    groupMap[semanticModel.config.group] = [...(groupMap[semanticModel.config.group] ?? []), semanticModel.uniqueId];
-  }
-  for (const metric of discovered.metrics) {
-    if (typeof metric.config.group !== "string") continue;
-    groupMap[metric.config.group] = [...(groupMap[metric.config.group] ?? []), metric.uniqueId];
-  }
-  for (const savedQuery of discovered.savedQueries) {
-    if (typeof savedQuery.config.group !== "string") continue;
-    groupMap[savedQuery.config.group] = [...(groupMap[savedQuery.config.group] ?? []), savedQuery.uniqueId];
+  const groupMap = new Map<string, string[]>();
+  for (const resource of [...discovered.nodes, ...discovered.semanticModels, ...discovered.metrics, ...discovered.savedQueries]) {
+    const group = resource.config.group;
+    if (typeof group !== "string") continue;
+    const members = groupMap.get(group) ?? [];
+    members.push(resource.uniqueId);
+    groupMap.set(group, members);
   }
 
   return {
@@ -1252,7 +1243,7 @@ export function buildManifest(
     disabled,
     parent_map: parentMap,
     child_map: childMap,
-    group_map: groupMap,
+    group_map: Object.fromEntries(groupMap),
     saved_queries: savedQueries,
     semantic_models: semanticModels,
     unit_tests: Object.fromEntries(

@@ -253,6 +253,7 @@ function isGenericTypeOpen(sql: string, index: number): boolean {
 
 function typeStartWord(word: string): boolean {
   return new Set([
+    "ANY",
     "ARRAY",
     "BIGINT",
     "BINARY",
@@ -261,6 +262,7 @@ function typeStartWord(word: string): boolean {
     "BOOLEAN",
     "BYTEA",
     "CHAR",
+    "CHARACTER",
     "DATE",
     "DATETIME",
     "DEC",
@@ -299,8 +301,13 @@ function typeStartWord(word: string): boolean {
 
 function argumentType(sql: string, range: ArgumentRange): StaticUdfArgument | undefined {
   let text = sql.slice(range.start, range.end).trim();
+  text = text.slice(skipTrivia(text, 0));
   if (!text) return undefined;
-  text = text.replace(/^(?:INOUT|IN|OUT|VARIADIC)\s+/i, "");
+  const mode = readWord(text, 0);
+  if (mode && ["IN", "INOUT", "OUT", "VARIADIC"].includes(mode.value.toUpperCase())) {
+    const next = skipTrivia(text, mode.end);
+    if (next > mode.end) text = text.slice(next);
+  }
   let optional = false;
   const defaultIndex = findTopLevelDefault(text);
   if (defaultIndex >= 0) {
@@ -309,10 +316,11 @@ function argumentType(sql: string, range: ArgumentRange): StaticUdfArgument | un
   }
   const first = readIdentifier(text, 0);
   if (!first) return undefined;
-  const afterFirst = text.slice(first.end);
-  const second = /^\s+([A-Za-z_][A-Za-z0-9_$]*)/.exec(afterFirst)?.[1];
-  const name = second && !typeStartWord(first.value) ? first.value : undefined;
-  if (name) text = afterFirst.trim();
+  const typeStart = skipTrivia(text, first.end);
+  const second = typeStart > first.end ? readIdentifier(text, typeStart) : undefined;
+  const quotedName = ['"', "`", "["].includes(text[0] ?? "");
+  const name = second && (quotedName || !typeStartWord(first.value)) ? first.value : undefined;
+  if (name) text = text.slice(typeStart).trim();
   return text ? { ...(name ? { name } : {}), dataType: text, optional } : undefined;
 }
 
@@ -321,15 +329,36 @@ function findTopLevelDefault(value: string): number {
   let angleDepth = 0;
   for (let index = 0; index < value.length; ) {
     const character = value[index] ?? "";
+    const next = value[index + 1];
+    if (character === "-" && next === "-") {
+      index = skipLineComment(value, index);
+      continue;
+    }
+    if (character === "/" && next === "*") {
+      index = skipBlockComment(value, index);
+      continue;
+    }
     if (character === "'" || character === '"' || character === "`" || character === "[") {
       index = skipQuoted(value, index, character);
+      continue;
+    }
+    const delimiter = dollarDelimiterAt(value, index);
+    if (delimiter) {
+      const closing = value.indexOf(delimiter, index + delimiter.length);
+      index = closing < 0 ? value.length : closing + delimiter.length;
       continue;
     }
     if (character === "(") parenDepth += 1;
     else if (character === ")") parenDepth = Math.max(0, parenDepth - 1);
     else if (character === "<") angleDepth += 1;
     else if (character === ">") angleDepth = Math.max(0, angleDepth - 1);
-    if (parenDepth === 0 && angleDepth === 0 && (character === "=" || value.slice(index, index + 7).toUpperCase() === "DEFAULT")) return index;
+    if (parenDepth === 0 && angleDepth === 0 && character === "=") return index;
+    const word = readWord(value, index);
+    if (word) {
+      if (parenDepth === 0 && angleDepth === 0 && word.value.toUpperCase() === "DEFAULT") return index;
+      index = word.end;
+      continue;
+    }
     index += 1;
   }
   return -1;
@@ -478,10 +507,13 @@ function bigQueryTypeSql(type: Type): string | undefined {
     bool: "BOOL",
     boolean: "BOOL",
     byte: "BYTES",
+    bytes: "BYTES",
     decimal: "NUMERIC",
     double: "FLOAT64",
     float: "FLOAT64",
+    float64: "FLOAT64",
     int: "INT64",
+    int64: "INT64",
     integer: "INT64",
     numeric: "NUMERIC",
     real: "FLOAT64",
@@ -661,8 +693,30 @@ function argumentCountMatches(signature: StaticUdfSignature, count: number): boo
   return count >= required && count <= signature.arguments.length;
 }
 
+function withoutSqlComments(sql: string): string {
+  let result = "";
+  for (let index = 0; index < sql.length; ) {
+    const character = sql[index];
+    if (character === "-" && sql[index + 1] === "-") {
+      index = skipLineComment(sql, index);
+      result += " ";
+    } else if (character === "/" && sql[index + 1] === "*") {
+      index = skipBlockComment(sql, index);
+      result += " ";
+    } else if (character === "'" || character === '"' || character === "`" || character === "[") {
+      const end = skipQuoted(sql, index, character);
+      result += sql.slice(index, end);
+      index = end;
+    } else {
+      result += character;
+      index += 1;
+    }
+  }
+  return result;
+}
+
 function udfScalarTypeKey(value: string, adapterType: string): string | undefined {
-  const base = value
+  const base = withoutSqlComments(value)
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ")
@@ -772,6 +826,7 @@ function parameterIndices(
     used.add(parameterIndex);
     result.push(parameterIndex);
   }
+  if (signature.arguments.some((argument, index) => !argument.optional && !used.has(index))) return undefined;
   return result;
 }
 
@@ -836,6 +891,11 @@ function signatureOutputAtCall(
     if (!callTypes) return undefined;
     const argumentsWithTypes = callArgumentsWithTypes(signature, callTypes, dialect);
     if (!argumentsWithTypes) return undefined;
+    const reference = signature.returnBody.trim();
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(reference) && !/^(?:true|false|null)$/i.test(reference)) {
+      const argument = argumentsWithTypes.find((item) => item.name && foldIdentifier(item.name, dialect) === foldIdentifier(reference, dialect));
+      if (argument) return { type: argument.dataType, aggregate: signature.aggregate };
+    }
     const inferred = inferBigQuerySqlFunctionReturn(signature.returnBody, argumentsWithTypes, schema);
     if (!inferred) return undefined;
     type = inferred;
@@ -899,7 +959,9 @@ function returnTypeOfCall(
   adapterType: string,
   schema: Schema,
 ): { type: string; aggregate: boolean } | undefined {
-  const arityMatches = signatures.filter((signature) => argumentCountMatches(signature, count));
+  const arityMatches = signatures.filter(
+    (signature) => argumentCountMatches(signature, count) && (!callTypes?.names || !!parameterIndices(signature, count, callTypes.names, dialect)),
+  );
   if (arityMatches.length === 0) return undefined;
   const outputs = arityMatches.map((signature) => signatureOutputAtCall(signature, callTypes, dialect, schema));
   const outputKey = (output: { type: string; aggregate: boolean }): string => `${output.type.trim().toLowerCase()}\u0000${output.aggregate}`;
@@ -1009,19 +1071,33 @@ export function rewriteSqlForUdfTypes(options: {
         continue;
       }
       const ranges = splitArguments(source, open, close);
-      const callTypeInfo = callTypes.get(index);
+      const parsedCallTypes = callTypes.get(index);
+      const argumentNames = ranges.map((range) => {
+        const start = skipTrivia(source, range.start);
+        const identifier = readIdentifier(source, start);
+        if (!identifier) return undefined;
+        const arrow = skipTrivia(source, identifier.end);
+        return source.slice(arrow, arrow + 2) === "=>" ? identifier.value : undefined;
+      });
+      const hasNamedArguments = argumentNames.some((name) => name !== undefined);
+      const callTypeInfo = parsedCallTypes && hasNamedArguments ? { ...parsedCallTypes, names: argumentNames } : parsedCallTypes;
       const arityMatches = candidates.filter((signature) => argumentCountMatches(signature, ranges.length));
+      const invalidArgumentNames =
+        hasNamedArguments && !arityMatches.some((signature) => parameterIndices(signature, ranges.length, argumentNames, options.dialect));
       const invalidArgumentTypes = hasKnownArgumentTypeMismatch(arityMatches, callTypeInfo, ranges.length, options.dialect, options.adapterType);
-      const selected = invalidArgumentTypes
-        ? undefined
-        : returnTypeOfCall(candidates, ranges.length, callTypeInfo, options.dialect, options.adapterType, options.schema);
+      const selected =
+        invalidArgumentNames || invalidArgumentTypes
+          ? undefined
+          : returnTypeOfCall(candidates, ranges.length, callTypeInfo, options.dialect, options.adapterType, options.schema);
       appendRange(cursor, index);
       if (!selected) {
-        const reason = invalidArgumentTypes
-          ? `does not accept argument types (${callTypeInfo!.arguments.map(formatType).join(", ")})`
-          : candidates.some((signature) => argumentCountMatches(signature, ranges.length))
-            ? "matches overloads with different return types"
-            : `has no overload accepting ${ranges.length} argument${ranges.length === 1 ? "" : "s"}`;
+        const reason = invalidArgumentNames
+          ? "does not accept the supplied named arguments"
+          : invalidArgumentTypes
+            ? `does not accept argument types (${callTypeInfo!.arguments.map(formatType).join(", ")})`
+            : candidates.some((signature) => argumentCountMatches(signature, ranges.length))
+              ? "matches overloads with different return types"
+              : `has no overload accepting ${ranges.length} argument${ranges.length === 1 ? "" : "s"}`;
         const message = `User-defined function ${name.parts.join(".")} ${reason}`;
         const keyForFailure = `${index}:${message}`;
         if (!failuresSeen.has(keyForFailure)) {

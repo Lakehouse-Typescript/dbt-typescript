@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { DbtError } from "../core/errors.js";
+import { relationTypeForMaterialization } from "../core/relation.js";
 import type { DbtManifest, DeferredRelation } from "../core/types.js";
 import type { StateSelectorMap } from "../graph/dependency-graph.js";
 import { adapterTypeForStateRecord, macroDependenciesFor, type MacroDispatchContext } from "./macro-dependencies.js";
@@ -57,18 +58,7 @@ function deferredRelationsFromManifest(manifest: Record<string, unknown>): Map<s
     if (typeof node.schema === "string") relation.schema = node.schema;
     const relationName = typeof node.relation_name === "string" ? node.relation_name : undefined;
     const materialized = config?.materialized;
-    const type =
-      materialized === "metric_view"
-        ? "metric_view"
-        : materialized === "view" || materialized === "external" || materialized === "table_function"
-          ? "view"
-          : materialized === "materialized_view"
-            ? "materialized_view"
-            : materialized === "dictionary"
-              ? "dictionary"
-              : materialized === "streaming_table"
-                ? "streaming_table"
-                : "table";
+    const type = relationTypeForMaterialization(materialized);
     const tags = Array.isArray(node.tags) ? node.tags.filter((tag): tag is string => typeof tag === "string") : undefined;
     const meta = mapping(node.meta);
     relations.set(uniqueId, {

@@ -163,13 +163,7 @@ async function loadAdapterFactory(profile: DbtProfile, baseDirectory: string): P
     if (missingAdapterPackage(error, packageName)) return undefined;
     throw error;
   }
-  let module: Record<string, unknown>;
-  try {
-    module = (await import(pathToFileURL(packagePath).href)) as Record<string, unknown>;
-  } catch (error) {
-    if (missingAdapterPackage(error, packageName)) return undefined;
-    throw error;
-  }
+  const module = (await import(pathToFileURL(packagePath).href)) as Record<string, unknown>;
 
   const registered = factories.get(adapterType);
   if (registered && registered !== existing) return registered;

@@ -1,5 +1,21 @@
 import type { DbtAdapter, RelationParts } from "./types.js";
 
+export function relationTypeForMaterialization(materialized: unknown): string {
+  switch (materialized) {
+    case "metric_view":
+    case "materialized_view":
+    case "dictionary":
+    case "streaming_table":
+      return materialized;
+    case "view":
+    case "external":
+    case "table_function":
+      return "view";
+    default:
+      return "table";
+  }
+}
+
 export interface RelationQuotePolicy {
   database: boolean;
   schema: boolean;

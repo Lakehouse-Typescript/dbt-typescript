@@ -997,7 +997,7 @@ export class AdbcAdapter implements DbtAdapter {
           database: schema.database ?? null,
           schema: tableSchema,
           identifier,
-          type: metadataType(row[2], this.type === "snowflake" ? row[3] : undefined, interactiveTableNames.has(identifier) ? "Y" : undefined) ?? "table",
+          type: metadataType(row[2], this.type === "snowflake" ? row[3] : undefined, interactiveTableNames.has(identifier)) ?? "table",
           ...(this.type === "snowflake" && row[4] !== undefined ? { isIceberg: enabled(row[4]) } : {}),
           ...(this.type === "snowflake" && row[5] !== undefined ? { isTransient: enabled(row[5]) } : {}),
         },

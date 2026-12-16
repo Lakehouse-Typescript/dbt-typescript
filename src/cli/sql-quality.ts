@@ -759,7 +759,7 @@ function locationAt(source: string, offset: number): { line: number; column: num
   return { line, column: offset - lastLine };
 }
 
-function maskNonCode(source: string, preserveStrings = false): string {
+function maskNonCode(source: string, preserveStrings = false, preserveExpressions = false, preserveIdentifiers = false): string {
   const characters = source.split("");
   const maskRange = (start: number, end: number): void => {
     for (let index = start; index < end; index += 1) {
@@ -772,7 +772,7 @@ function maskNonCode(source: string, preserveStrings = false): string {
       const close = source.startsWith("{{", index) ? "}}" : source.startsWith("{%", index) ? "%}" : "#}";
       const end = source.indexOf(close, index + 2);
       const endIndex = end < 0 ? source.length : end + 2;
-      maskRange(index, endIndex);
+      if (!(preserveExpressions && source.startsWith("{{", index))) maskRange(index, endIndex);
       index = endIndex;
       continue;
     }
@@ -791,11 +791,12 @@ function maskNonCode(source: string, preserveStrings = false): string {
       continue;
     }
     const quote = source[index];
-    if (quote === "'" || quote === '"' || source.charCodeAt(index) === 96) {
+    if (quote === "'" || quote === '"' || source.charCodeAt(index) === 96 || (preserveIdentifiers && quote === "[")) {
+      const closing = quote === "[" ? "]" : quote;
       let endIndex = index + 1;
       while (endIndex < source.length) {
-        if (source[endIndex] === quote) {
-          if (source[endIndex + 1] === quote) {
+        if (source[endIndex] === closing) {
+          if (source[endIndex + 1] === closing) {
             endIndex += 2;
             continue;
           }
@@ -805,7 +806,7 @@ function maskNonCode(source: string, preserveStrings = false): string {
         if (source[endIndex] === "\\" && endIndex + 1 < source.length) endIndex += 2;
         else endIndex += 1;
       }
-      if (!preserveStrings || quote !== "'") maskRange(index, endIndex);
+      if (!(preserveStrings && quote === "'") && !(preserveIdentifiers && quote !== "'")) maskRange(index, endIndex);
       index = endIndex;
       continue;
     }
@@ -948,14 +949,10 @@ function identifierAliasKinds(ast: unknown): Map<string, IdentifierAliasKind> {
 }
 
 function isQuotedIdentifier(source: string, start: number, end: number, text: string): boolean {
-  if (
-    text.length >= 2 &&
-    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("`") && text.endsWith("`")) || (text.startsWith("[") && text.endsWith("]")))
-  )
-    return true;
+  if (text.length >= 2 && ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("`") && text.endsWith("`")))) return true;
   const before = source[start - 1];
   const after = source[end + 1];
-  return (before === "`" && after === "`") || (before === "[" && after === "]");
+  return before === "`" && after === "`";
 }
 
 function identifierTokenText(token: SqlToken): { word: string; index: number } | undefined {
@@ -1393,28 +1390,59 @@ function lintSource(source: string, formatted: string, config: SqlStyleConfig, r
   return diagnostics.sort((left, right) => left.line - right.line || left.column - right.column || left.code.localeCompare(right.code));
 }
 
+function topLevelCteSpans(source: string): Array<[number, number]> {
+  const code = maskNonCode(source, false, false, true);
+  const tokens = [...code.matchAll(/"(?:""|\\.|[^"\\])*"|\x60(?:\x60\x60|\\.|[^\x60\\])*\x60|\[(?:\]\]|[^\]])*\]|[\p{L}_][\p{L}\p{N}_$]*|[^\s]/gu)].map(
+    (match) => ({ text: match[0], start: match.index }),
+  );
+  const spans: Array<[number, number]> = [];
+  const afterGroup = (start: number): number | undefined => {
+    let depth = 0;
+    for (let index = start; index < tokens.length; index += 1) {
+      if (tokens[index]?.text === "(") depth += 1;
+      else if (tokens[index]?.text === ")" && --depth === 0) return index + 1;
+    }
+    return undefined;
+  };
+  const keyword = (index: number): string | undefined => tokens[index]?.text.toLowerCase();
+  let depth = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]?.text;
+    if (token === "(") depth += 1;
+    else if (token === ")") depth = Math.max(0, depth - 1);
+    if (depth !== 0 || keyword(index) !== "with") continue;
+    let cursor = index + 1;
+    if (keyword(cursor) === "recursive") cursor += 1;
+    while (cursor < tokens.length) {
+      const name = tokens[cursor]?.text;
+      if (!name || !/^[\p{L}_"\x60\[]/u.test(name)) break;
+      cursor += 1;
+      if (keyword(cursor) === "(") {
+        const afterColumns = afterGroup(cursor);
+        if (afterColumns === undefined) break;
+        cursor = afterColumns;
+      }
+      if (keyword(cursor) !== "as") break;
+      cursor += 1;
+      if (keyword(cursor) === "not") cursor += 1;
+      if (keyword(cursor) === "materialized") cursor += 1;
+      if (keyword(cursor) !== "(") break;
+      const afterQuery = afterGroup(cursor);
+      if (afterQuery === undefined) break;
+      spans.push([tokens[cursor]!.start, tokens[afterQuery - 1]!.start]);
+      cursor = afterQuery;
+      if (keyword(cursor) !== ",") break;
+      cursor += 1;
+    }
+  }
+  return spans;
+}
+
 function lintDbtRules(source: string, diagnostics: Diagnostic[], rules: Set<string>): void {
   const code = maskNonCode(source);
   if (rules.has("DBT01")) {
-    const cteSpans: Array<[number, number]> = [];
-    const ctePattern = /\b(?:with|,)\s*(?:recursive\s+)?[A-Za-z_][A-Za-z0-9_$]*\s+as\s*\(/gi;
-    for (const match of code.matchAll(ctePattern)) {
-      const opening = (match.index ?? 0) + match[0].lastIndexOf("(");
-      let depth = 0;
-      let closing = -1;
-      for (let index = opening; index < code.length; index += 1) {
-        if (code[index] === "(") depth += 1;
-        else if (code[index] === ")") {
-          depth -= 1;
-          if (depth === 0) {
-            closing = index;
-            break;
-          }
-        }
-      }
-      if (closing >= 0) cteSpans.push([opening, closing]);
-    }
-    for (const match of source.matchAll(/\{\{\s*(?:ref|source)\s*\(/gi)) {
+    const cteSpans = topLevelCteSpans(source);
+    for (const match of maskNonCode(source, false, true).matchAll(/\{\{\s*(?:ref|source)\s*\(/gi)) {
       const offset = match.index ?? 0;
       if (!cteSpans.some(([start, end]) => offset > start && offset < end)) {
         addDiagnostic(source, diagnostics, "DBT01", "Use ref() and source() inside a top-level CTE.", offset);
@@ -1558,7 +1586,7 @@ export async function runSqlQualityCommand(
   const dbtIgnore = await loadDbtIgnore(project.root);
   const requested = args.changed ? [...args.positional, ...changedSqlPaths(project.root, allowsJinjaFileExtensions(project), dbtIgnore)] : args.positional;
   const files = await collectSqlFiles(project, requested, await readIgnorePatterns(project.root), dbtIgnore);
-  const nodesByFile = new Map((discovered?.nodes ?? []).map((node) => [path.resolve(node.originalFilePath), node]));
+  const nodesByFile = new Map((discovered?.nodes ?? []).map((node) => [path.resolve(node.rootPath, node.originalFilePath), node]));
   const sourceTracking = createTemplateSourceTracking();
   const renderer =
     isLint && discovered

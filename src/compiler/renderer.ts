@@ -10,7 +10,7 @@ import { writeCliOutput } from "../core/logging.js";
 import { jinjaTojsonFilter } from "../core/jinja-serialization.js";
 import { DbtDateTime, dbtDateTimeArithmetic, dbtFormatDateFilter, dbtJinjaModules, type DbtDateFormatKind } from "./jinja-modules.js";
 import { dbtLoremIpsum, dbtRandomChoice, dbtRandomRange, extractDbtRandomCall } from "./jinja-random.js";
-import { DbtColumn, DbtEventTimeRelation, DbtRelation } from "../core/relation.js";
+import { DbtColumn, DbtEventTimeRelation, DbtRelation, relationTypeForMaterialization } from "../core/relation.js";
 import type { DbtRelationOptions, RelationQuotePolicy } from "../core/relation.js";
 import type {
   DbtAdapter,
@@ -289,7 +289,7 @@ function installNunjucksDebugFrameSupport(): void {
 
       this._emit?.("runtime.dbtDebugFrameArguments(context, frame, [");
       originalCompileAggregate.call(this, aggregateNode, aggregateFrame);
-      this._emit?.("], frame)");
+      this._emit?.("], frame))");
     };
     try {
       originalCompileFunCall.call(this, node, frame);
@@ -620,6 +620,11 @@ function escapeMultilineStrings(source: string): string {
       index += 2;
       continue;
     }
+    if (character === "\\" && index + 1 < source.length) {
+      output += character + source[index + 1];
+      index += 1;
+      continue;
+    }
     if ((character === "'" || character === '"') && character === quote) {
       quote = "";
       output += character;
@@ -665,18 +670,46 @@ function rewriteDateTimeArithmetic(source: string): string {
   return output;
 }
 
+function replaceJinjaCode(source: string, pattern: RegExp, replace: (match: RegExpExecArray) => string): string {
+  const expression = new RegExp(pattern.source, "y");
+  let output = "";
+  let quote = "";
+  let escaped = false;
+  for (let index = 0; index < source.length; ) {
+    if (!quote) {
+      expression.lastIndex = index;
+      const match = expression.exec(source);
+      if (match?.[0]) {
+        output += replace(match);
+        index += match[0].length;
+        continue;
+      }
+    }
+    const character = source[index] ?? "";
+    output += character;
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === quote) quote = "";
+    } else if (character === "'" || character === '"') quote = character;
+    index += 1;
+  }
+  return output;
+}
+
 function translateJinjaTag(tag: string, tagOffset: number): string {
-  let prepared = escapeMultilineStrings(tag).replace(
-    /(['"])([\s\S]*?)\1\.format\(([^()]*)\)/g,
-    (_match, quote: string, value: string, args: string) => `dbt_format(${quote}${value}${quote}${args.trim() ? `, ${args}` : ""})`,
-  );
+  let prepared = replaceJinjaCode(escapeMultilineStrings(tag), /(['"])([\s\S]*?)\1\.format\(([^()]*)\)/, (match) => {
+    const [, quote = "", value = "", args = ""] = match;
+    return `dbt_format(${quote}${value}${quote}${args.trim() ? `, ${args}` : ""})`;
+  });
   prepared = rewriteDateTimeArithmetic(prepared);
-  prepared = prepared.replace(
-    /([A-Za-z_][A-Za-z0-9_]*)\.update\(\s*\{([^{}]*)\}\s*\)/g,
-    (_match, target: string, body: string) => `dbt_update(${target}, ${jinjaDictionary(body)})`,
+  prepared = replaceJinjaCode(
+    prepared,
+    /\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\.update\(\s*\{([^{}]*)\}\s*\)/,
+    (match) => `dbt_update(${match[1]}, ${jinjaDictionary(match[2] ?? "")})`,
   );
-  prepared = prepared.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\.append\s*\(/g, "dbt_append($1, ");
-  prepared = prepared.replace(/\{([^{}]*)\}/g, (_match, body: string) => jinjaDictionary(body));
+  prepared = replaceJinjaCode(prepared, /\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\.append\s*\(/, (match) => `dbt_append(${match[1]}, `);
+  prepared = replaceJinjaCode(prepared, /\{([^{}]*)\}/, (match) => jinjaDictionary(match[1] ?? ""));
   prepared = prepared.replace(
     /^(\{%[-+]?\s*set\s+)([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]*?)(\s*[-+]?%\})$/,
     (_match, opening: string, namespaceName: string, attributeName: string, value: string, closing: string) =>
@@ -1150,32 +1183,14 @@ function jinjaDefault(value: unknown, arguments_: unknown[]): unknown {
 function whitespaceSplit(value: string, maxParts?: number): string[] {
   if (maxParts === undefined) return value.match(/\S+/gu) ?? [];
   if (maxParts <= 0) return [];
-
   const parts: string[] = [];
-  let splits = 1;
-  let skipWhitespace = true;
-  let splitStart: number | undefined;
-  let lastSplitEnd = 0;
-  let index = 0;
-  for (const character of value) {
-    const characterIndex = index;
-    index += character.length;
-    if (splits >= maxParts && !skipWhitespace) continue;
-    if (/^\s$/u.test(character)) {
-      if (splitStart !== undefined) {
-        parts.push(value.slice(splitStart, characterIndex));
-        splitStart = undefined;
-        lastSplitEnd = characterIndex;
-        splits += 1;
-        skipWhitespace = true;
-      }
-    } else {
-      skipWhitespace = false;
-      if (splitStart === undefined) splitStart = characterIndex;
+  for (const match of value.matchAll(/\S+/gu)) {
+    if (parts.length === maxParts - 1) {
+      parts.push(value.slice(match.index));
+      break;
     }
+    parts.push(match[0]);
   }
-  const rest = value.slice(lastSplitEnd);
-  if (rest.length > 0) parts.push(rest);
   return parts;
 }
 
@@ -1298,7 +1313,6 @@ function compareJinjaValues(left: unknown, right: unknown, caseSensitive: boolea
 
 function jinjaTruthy(value: unknown): boolean {
   if (value === undefined || value === null || value === false || value === 0 || value === 0n || value === "") return false;
-  if (typeof value === "number" && Number.isNaN(value)) return false;
   if (typeof value === "string") return value.length > 0;
   if (Array.isArray(value)) return value.length > 0;
   if (value instanceof Map || value instanceof Set) return value.size > 0;
@@ -1321,14 +1335,24 @@ function pythonStringRepresentation(value: string): string {
     else if (character === "\n") result += "\\n";
     else if (character === "\r") result += "\\r";
     else if (character === "\t") result += "\\t";
-    else if (character === "\b") result += "\\b";
-    else if (character === "\f") result += "\\f";
-    else if (character === "\v") result += "\\x0b";
-    else if (character.codePointAt(0)! < 32 || character.codePointAt(0)! === 127) {
-      result += `\\x${character.codePointAt(0)!.toString(16).padStart(2, "0")}`;
+    else if (character !== " " && /[\p{C}\p{Z}]/u.test(character)) {
+      const point = character.codePointAt(0)!;
+      const [prefix, width] = point <= 0xff ? ["x", 2] : point <= 0xffff ? ["u", 4] : ["U", 8];
+      result += `\\${prefix}${point.toString(16).padStart(width, "0")}`;
     } else result += character;
   }
   return result + quote;
+}
+
+function pythonNumberRepresentation(value: number): string {
+  if (Number.isNaN(value)) return "nan";
+  if (value === Number.POSITIVE_INFINITY) return "inf";
+  if (value === Number.NEGATIVE_INFINITY) return "-inf";
+  if (Object.is(value, -0)) return "-0.0";
+  if (value !== 0 && Math.abs(value) < 0.0001) {
+    return value.toExponential().replace(/e([+-])(\d+)$/, (_match, sign: string, exponent: string) => `e${sign}${exponent.padStart(2, "0")}`);
+  }
+  return String(value);
 }
 
 function jinjaPprint(value: unknown): string {
@@ -1341,13 +1365,7 @@ function jinjaPprint(value: unknown): string {
     if (typeof current === "string") return pythonStringRepresentation(current);
     if (current instanceof String) return pythonStringRepresentation(current.valueOf());
     if (typeof current === "bigint") return current.toString();
-    if (typeof current === "number") {
-      if (Number.isNaN(current)) return "nan";
-      if (current === Number.POSITIVE_INFINITY) return "inf";
-      if (current === Number.NEGATIVE_INFINITY) return "-inf";
-      if (Object.is(current, -0)) return "-0.0";
-      return String(current);
-    }
+    if (typeof current === "number") return pythonNumberRepresentation(current);
     if (typeof current === "symbol") return pythonStringRepresentation(String(current));
     if (typeof current === "function") return `<function ${current.name || "anonymous"}>`;
     if (typeof current !== "object") return String(current);
@@ -1404,6 +1422,8 @@ function jinjaEqual(left: unknown, right: unknown, seen = new WeakMap<object, We
   if ((typeof left === "boolean" || typeof left === "number") && (typeof right === "boolean" || typeof right === "number")) {
     return Number(left) === Number(right);
   }
+  if (typeof left === "boolean" && typeof right === "bigint") return BigInt(left) === right;
+  if (typeof right === "boolean" && typeof left === "bigint") return left === BigInt(right);
   if (typeof left === "bigint" && typeof right === "number" && Number.isInteger(right)) return BigInt(right) === left;
   if (typeof right === "bigint" && typeof left === "number" && Number.isInteger(left)) return BigInt(left) === right;
   if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime();
@@ -1534,15 +1554,19 @@ function installJinjaTests(environment: nunjucks.Environment): void {
   register("callable", (value) => typeof value === "function");
   register("integer", (value) => typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value)));
   register("float", (value) => typeof value === "number" && !Number.isInteger(value));
-  register("number", (value) => typeof value === "number" || typeof value === "bigint");
+  register("number", (value) => typeof value === "number" || typeof value === "bigint" || typeof value === "boolean");
   register("string", (value) => typeof value === "string");
   register("mapping", (value) => value instanceof Map || plainMapping(value));
   register("sequence", (value) => typeof value === "string" || Array.isArray(value) || ArrayBuffer.isView(value));
   register("iterable", isIterable);
-  register("even", (value) => (typeof value === "number" && Number.isInteger(value) && value % 2 === 0) || (typeof value === "bigint" && value % 2n === 0n));
+  register(
+    "even",
+    (value) => value === false || (typeof value === "number" && Number.isInteger(value) && value % 2 === 0) || (typeof value === "bigint" && value % 2n === 0n),
+  );
   register(
     "odd",
-    (value) => (typeof value === "number" && Number.isInteger(value) && Math.abs(value % 2) === 1) || (typeof value === "bigint" && value % 2n !== 0n),
+    (value) =>
+      value === true || (typeof value === "number" && Number.isInteger(value) && Math.abs(value % 2) === 1) || (typeof value === "bigint" && value % 2n !== 0n),
   );
   register("divisibleby", (value, divisor) => {
     if (typeof value === "bigint" && typeof divisor === "bigint") return divisor !== 0n && value % divisor === 0n;
@@ -1612,10 +1636,7 @@ function compareJinjaSortValues(left: unknown, right: unknown, caseSensitive: bo
 }
 
 function jinjaSort(value: unknown, arguments_: unknown[]): unknown[] {
-  const { positional, keywords } = filterCallArguments(arguments_);
-  if (positional.length > 3) throw new DbtError("sort filter accepts reverse, case_sensitive, and attribute", { code: "INVALID_JINJA_ARGUMENT" });
-  const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && !["reverse", "case_sensitive", "attribute"].includes(key));
-  if (unexpectedOption) throw new DbtError(`sort filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
+  const { positional, keywords } = filterOptions("sort", arguments_, ["reverse", "case_sensitive", "attribute"]);
   const reverse = Boolean(positional[0] ?? keywords.reverse ?? false);
   const caseSensitive = Boolean(positional[1] ?? keywords.case_sensitive ?? false);
   const attribute = positional.length > 2 ? positional[2] : keywords.attribute;
@@ -1631,6 +1652,7 @@ function jinjaSort(value: unknown, arguments_: unknown[]): unknown[] {
       for (const key of attributes) {
         const leftValue = jinjaAttributeValue(left.entry, key);
         const rightValue = jinjaAttributeValue(right.entry, key);
+        if (leftValue === undefined && rightValue === undefined) continue;
         const comparison = compareJinjaSortValues(leftValue, rightValue, caseSensitive, "sort");
         if (comparison !== 0) return reverse ? -comparison : comparison;
       }
@@ -1644,10 +1666,7 @@ function jinjaSort(value: unknown, arguments_: unknown[]): unknown[] {
 }
 
 function jinjaGroupby(value: unknown, arguments_: unknown[]): Array<[unknown, unknown[]] & { grouper: unknown; list: unknown[] }> {
-  const { positional, keywords } = filterCallArguments(arguments_);
-  if (positional.length > 3) throw new DbtError("groupby filter accepts attribute, default, and case_sensitive", { code: "INVALID_JINJA_ARGUMENT" });
-  const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && !["attribute", "default", "case_sensitive"].includes(key));
-  if (unexpectedOption) throw new DbtError(`groupby filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
+  const { positional, keywords } = filterOptions("groupby", arguments_, ["attribute", "default", "case_sensitive"]);
   const attribute = positional.length > 0 ? positional[0] : keywords.attribute;
   if (typeof attribute !== "string" && !(typeof attribute === "number" && Number.isInteger(attribute))) {
     throw new DbtError("groupby filter requires a string or integer attribute", { code: "INVALID_JINJA_ARGUMENT" });
@@ -1681,10 +1700,7 @@ function jinjaGroupby(value: unknown, arguments_: unknown[]): Array<[unknown, un
 }
 
 function jinjaDictsort(value: unknown, arguments_: unknown[]): Array<[unknown, unknown]> {
-  const { positional, keywords } = filterCallArguments(arguments_);
-  if (positional.length > 3) throw new DbtError("dictsort filter accepts case_sensitive, by, and reverse", { code: "INVALID_JINJA_ARGUMENT" });
-  const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && !["case_sensitive", "by", "reverse"].includes(key));
-  if (unexpectedOption) throw new DbtError(`dictsort filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
+  const { positional, keywords } = filterOptions("dictsort", arguments_, ["case_sensitive", "by", "reverse"]);
   const caseSensitive = Boolean(positional[0] ?? keywords.case_sensitive ?? false);
   const by = positional.length > 1 ? positional[1] : (keywords.by ?? "key");
   const reverse = Boolean(positional[2] ?? keywords.reverse ?? false);
@@ -1699,10 +1715,7 @@ function jinjaDictsort(value: unknown, arguments_: unknown[]): Array<[unknown, u
 }
 
 function jinjaSum(value: unknown, arguments_: unknown[]): number | bigint {
-  const { positional, keywords } = filterCallArguments(arguments_);
-  if (positional.length > 2) throw new DbtError("sum filter accepts attribute and start", { code: "INVALID_JINJA_ARGUMENT" });
-  const unexpectedOption = Object.keys(keywords).find((key) => key !== "__keywords" && key !== "attribute" && key !== "start");
-  if (unexpectedOption) throw new DbtError(`sum filter does not accept ${JSON.stringify(unexpectedOption)}`, { code: "INVALID_JINJA_ARGUMENT" });
+  const { positional, keywords } = filterOptions("sum", arguments_, ["attribute", "start"]);
   const attribute = positional.length > 0 ? positional[0] : keywords.attribute;
   const start = positional.length > 1 ? positional[1] : (keywords.start ?? 0);
   if (attribute !== undefined && attribute !== null && typeof attribute !== "string" && !(typeof attribute === "number" && Number.isInteger(attribute))) {
@@ -1806,7 +1819,7 @@ function jinjaCenter(value: unknown, arguments_: unknown[]): string | nunjucks.r
   const text = value === undefined ? "" : jinjaTextValue(value);
   const characters = [...text];
   const padding = Math.max(0, width - characters.length);
-  const left = Math.floor(padding / 2);
+  const left = Math.floor(padding / 2) + (padding % 2 === 1 && width % 2 === 1 ? 1 : 0);
   const centered = `${" ".repeat(left)}${text}${" ".repeat(padding - left)}`;
   return value instanceof nunjucks.runtime.SafeString ? new nunjucks.runtime.SafeString(centered) : centered;
 }
@@ -1881,17 +1894,18 @@ function jinjaUrlize(value: unknown, arguments_: unknown[]): string {
     if (!schemePattern.test(scheme)) throw new DbtError(`urlize filter scheme ${JSON.stringify(scheme)} is invalid`, { code: "INVALID_JINJA_ARGUMENT" });
   }
 
+  const escapeHtml = (text: string): string =>
+    text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#34;").replaceAll("'", "&#39;");
   const safeInput = value instanceof nunjucks.runtime.SafeString;
-  const input = safeInput
-    ? jinjaTextValue(value)
-    : jinjaTextValue(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#34;").replaceAll("'", "&#39;");
+  const input = safeInput ? jinjaTextValue(value) : escapeHtml(jinjaTextValue(value));
   const relParts = new Set(rel.split(/\s+/u).filter(Boolean));
   if (nofollow) relParts.add("nofollow");
-  const relAttribute = relParts.size > 0 ? ` rel="${[...relParts].sort().join(" ").replaceAll("&", "&amp;").replaceAll('"', "&#34;")}"` : "";
-  const targetAttribute = target ? ` target="${target.replaceAll("&", "&amp;").replaceAll('"', "&#34;")}"` : "";
-  const emailPattern = /^\S+@\w[\w.-]*\.\w+$/u;
+  relParts.add("noopener");
+  const relAttribute = ` rel="${escapeHtml([...relParts].sort().join(" "))}"`;
+  const targetAttribute = target ? ` target="${escapeHtml(target)}"` : "";
+  const emailPattern = /^\S+@[\p{L}\p{N}_][\p{L}\p{N}_.-]*\.[\p{L}\p{N}_]+$/u;
   const urlPattern =
-    /^(?:(?:https?:\/\/|www\.)(?:[\w%-]+\.)*(?:[a-z]{2,63}|xn--[\w%]{2,59})|(?:[\w%-]{2,63}\.)+(?:com|net|int|edu|gov|org|info|mil)|https?:\/\/(?:\d{1,3}(?:\.\d{1,3}){3}|\[(?:[\da-f]{0,4}:){2}(?:[\da-f]{0,4}:?){1,6}\]))(?::\d{1,5})?(?:[/?#]\S*)?$/iu;
+    /^(?:(?:https?:\/\/|www\.)(?:[\p{L}\p{N}_%-]+\.)*(?:[a-z]{2,63}|xn--[\p{L}\p{N}_%]{2,59})|(?:[\p{L}\p{N}_%-]{2,63}\.)+(?:com|net|int|edu|gov|org|info|mil)|https?:\/\/(?:\d{1,3}(?:\.\d{1,3}){3}|\[(?:[\da-f]{0,4}:){2}(?:[\da-f]{0,4}:?){1,6}\]))(?::\d{1,5})?(?:[/?#]\S*)?$/iu;
   const trimUrl = (text: string): string => {
     const characters = [...text];
     if (trimLimit === undefined || characters.length <= trimLimit) return text;
@@ -1899,7 +1913,7 @@ function jinjaUrlize(value: unknown, arguments_: unknown[]): string {
     return `${characters.slice(0, end).join("")}...`;
   };
   const link = (href: string, text: string, includeAttributes: boolean): string =>
-    `<a href="${href}"${includeAttributes ? `${relAttribute}${targetAttribute}` : ""}>${trimUrl(text)}</a>`;
+    `<a href="${href}"${includeAttributes ? `${relAttribute}${targetAttribute}` : ""}>${includeAttributes ? trimUrl(text) : text}</a>`;
 
   return input
     .split(/(\s+)/u)
@@ -1927,7 +1941,8 @@ function jinjaUrlize(value: unknown, arguments_: unknown[]): string {
       ] as const) {
         const starts = middle.split(opening).length - 1;
         if (starts <= middle.split(closing).length - 1) continue;
-        for (let count = 0; count < Math.min(starts, tail.split(closing).length - 1); count += 1) {
+        const closings = Math.min(starts, tail.split(closing).length - 1);
+        for (let count = 0; count < closings; count += 1) {
           const closingEnd = tail.indexOf(closing) + closing.length;
           middle += tail.slice(0, closingEnd);
           tail = tail.slice(closingEnd);
@@ -2061,40 +2076,52 @@ function jinjaWordwrap(value: unknown, arguments_: unknown[]): string {
   const breakLongWords = Boolean(positional[1] ?? keywords.break_long_words ?? true);
   const wrapString = String(positional[2] ?? keywords.wrapstring ?? "\n");
   const breakOnHyphens = Boolean(positional[3] ?? keywords.break_on_hyphens ?? true);
-  const splitWord = (word: string): string[] => {
-    if (!breakLongWords || word.length <= width) return [word];
-    const chunks: string[] = [];
-    for (let start = 0; start < word.length; ) {
-      let end = Math.min(start + width, word.length);
-      if (breakOnHyphens && end < word.length) {
-        const hyphen = word.lastIndexOf("-", end - 1);
-        if (hyphen >= start) end = hyphen + 1;
-      }
-      chunks.push(word.slice(start, end));
-      start = end;
-    }
-    return chunks;
-  };
+  const wordCharacter = String.raw`[\p{L}\p{N}_]`;
+  const nonDigitWord = String.raw`[\p{L}\p{Nl}\p{No}_]`;
+  const wordEnd = String.raw`[\p{L}\p{N}_!"'&.,?]`;
+  const chunksPattern = breakOnHyphens
+    ? new RegExp(
+        String.raw`[ \t\n\v\f\r]+|(?<=${wordEnd})-{2,}(?=${wordCharacter})|[^ \t\n\v\f\r]+?(?:-(?:(?<=${nonDigitWord}{2}-)|(?<=${nonDigitWord}-${nonDigitWord}-))(?=${nonDigitWord}-?${nonDigitWord})|(?=[ \t\n\v\f\r]|$)|(?<=${wordEnd})(?=-{2,}${wordCharacter}))`,
+        "gu",
+      )
+    : /[ \t\n\v\f\r]+|[^ \t\n\v\f\r]+/gu;
   const lines = jinjaSplitlines(String(value)).flatMap((paragraph) => {
-    if (paragraph.length === 0) return [""];
+    const chunks = (paragraph.match(chunksPattern) ?? []).reverse();
     const paragraphLines: string[] = [];
-    let line = "";
-    for (const word of paragraph.trim().split(/\s+/).flatMap(splitWord)) {
-      if (line && line.length + 1 + word.length > width) {
-        paragraphLines.push(line);
-        line = word;
-      } else {
-        line = line ? `${line} ${word}` : word;
+    while (chunks.length > 0) {
+      const line: string[] = [];
+      let length = 0;
+      if (paragraphLines.length > 0 && !chunks.at(-1)?.trim()) chunks.pop();
+      while (chunks.length > 0) {
+        const chunk = chunks.at(-1)!;
+        const size = Array.from(chunk).length;
+        if (length + size > width) break;
+        line.push(chunks.pop()!);
+        length += size;
       }
+      const next = chunks.at(-1);
+      if (next !== undefined && Array.from(next).length > width) {
+        if (breakLongWords && length < width) {
+          const characters = Array.from(next);
+          let end = width - length;
+          if (breakOnHyphens) {
+            const hyphen = characters.slice(0, end).lastIndexOf("-");
+            if (hyphen > 0 && characters.slice(0, hyphen).some((character) => character !== "-")) end = hyphen + 1;
+          }
+          line.push(characters.slice(0, end).join(""));
+          chunks[chunks.length - 1] = characters.slice(end).join("");
+        } else if (line.length === 0) line.push(chunks.pop()!);
+      }
+      if (line.length > 0 && !line.at(-1)?.trim()) line.pop();
+      if (line.length > 0) paragraphLines.push(line.join(""));
     }
-    if (line || paragraphLines.length === 0) paragraphLines.push(line);
-    return paragraphLines;
+    return paragraphLines.length > 0 ? paragraphLines : [""];
   });
   return lines.join(wrapString);
 }
 
 function jinjaWordcount(value: unknown): number {
-  const text = typeof value === "string" ? value : value instanceof String ? value.toString() : "";
+  const text = String(jinjaString(value));
   let count = 0;
   let inWord = false;
   for (const character of text) {
@@ -2121,7 +2148,7 @@ function jinjaXmlattr(value: unknown, arguments_: unknown[]): string {
         throw new DbtError(`xmlattr filter key ${JSON.stringify(key)} contains a forbidden character`, { code: "INVALID_JINJA_ARGUMENT" });
       const escapeAttribute = (text: string): string =>
         text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#34;").replaceAll("'", "&#39;");
-      return [`${escapeAttribute(key)}="${escapeAttribute(String(attributeValue))}"`];
+      return [`${escapeAttribute(key)}="${jinjaEscape(jinjaString(attributeValue)).toString()}"`];
     })
     .join(" ");
   return attributes && autospace ? ` ${attributes}` : attributes;
@@ -2160,7 +2187,8 @@ function bigintFromBase(text: string, base: number): bigint | undefined {
     if (digits.startsWith("-")) sign = -1n;
     digits = digits.slice(1);
   }
-  if (digits.length === 0) return undefined;
+  if (!/^[0-9a-z](?:_?[0-9a-z])*$/i.test(digits)) return undefined;
+  digits = digits.replaceAll("_", "");
   let value = 0n;
   for (const character of digits.toLowerCase()) {
     const code = character.codePointAt(0)!;
@@ -2169,6 +2197,17 @@ function bigintFromBase(text: string, base: number): bigint | undefined {
     value = value * BigInt(base) + BigInt(digit);
   }
   return sign * value;
+}
+
+function normalizeDecimalDigits(value: string): string {
+  const decimalDigit = /\p{Decimal_Number}/u;
+  return value.replace(/\p{Decimal_Number}/gu, (digit) => {
+    const code = digit.codePointAt(0)!;
+    if (code >= 48 && code <= 57) return digit;
+    let start = code;
+    while (start > 0 && decimalDigit.test(String.fromCodePoint(start - 1))) start -= 1;
+    return String((code - start) % 10);
+  });
 }
 
 function integerValue(value: bigint): number | bigint {
@@ -2180,31 +2219,33 @@ function jinjaInt(value: unknown, arguments_: unknown[]): unknown {
   const { positional, keywords } = filterOptions("int", arguments_, ["default", "base"]);
   const fallback = optionValue(positional, keywords, 0, "default", 0);
   const baseValue = optionValue(positional, keywords, 1, "base", 10);
-  const base = Number(baseValue);
-  if (!Number.isInteger(base) || base < 2 || base > 36) {
-    throw new DbtError("int filter base must be an integer from 2 to 36", { code: "INVALID_JINJA_ARGUMENT" });
-  }
   if (value === undefined) throw new DbtError("int filter cannot convert an undefined value", { code: "INVALID_JINJA_ARGUMENT" });
   if (value === null) return fallback;
   if (typeof value === "boolean") return Number(value);
   if (typeof value === "bigint") return value;
   if (typeof value === "number") {
-    if (Number.isNaN(value)) return 0;
-    if (!Number.isFinite(value)) return value < 0 ? -(1n << 127n) : (1n << 127n) - 1n;
+    if (Number.isNaN(value)) return fallback;
+    if (!Number.isFinite(value)) throw new RangeError("Cannot convert infinity to an integer");
     return Math.trunc(value);
   }
   if (typeof value !== "string") return fallback;
 
-  const trimmed = value.trim();
-  const lower = trimmed.toLowerCase();
-  const prefixedBase = lower.startsWith("0b") ? 2 : lower.startsWith("0o") ? 8 : lower.startsWith("0x") ? 16 : undefined;
-  const normalized = prefixedBase === undefined ? trimmed : trimmed.slice(2);
-  const parsed = bigintFromBase(normalized, prefixedBase ?? base);
-  if (parsed !== undefined) return integerValue(parsed);
-  if (trimmed.length > 0) {
-    const decimal = Number(trimmed);
-    if (Number.isFinite(decimal)) return Math.trunc(decimal);
+  const trimmed = normalizeDecimalDigits(value.trim());
+  const base = typeof baseValue === "number" || typeof baseValue === "bigint" || typeof baseValue === "boolean" ? Number(baseValue) : Number.NaN;
+  if (!Number.isInteger(base) || (base !== 0 && (base < 2 || base > 36))) {
+    const decimal = jinjaFloat(trimmed, Number.NaN);
+    return typeof decimal === "number" && Number.isFinite(decimal) ? Math.trunc(decimal) : fallback;
   }
+  const sign = trimmed.startsWith("-") || trimmed.startsWith("+") ? trimmed[0]! : "";
+  const unsigned = trimmed.slice(sign.length);
+  const prefix = /^0([box])/i.exec(unsigned)?.[1]?.toLowerCase();
+  const prefixBase = prefix === "b" ? 2 : prefix === "o" ? 8 : prefix === "x" ? 16 : undefined;
+  const usePrefix = prefixBase !== undefined && (base === 0 || base === prefixBase);
+  const digits = usePrefix ? unsigned.slice(2).replace(/^_/, "") : unsigned;
+  const parsed = bigintFromBase(sign + digits, usePrefix ? prefixBase : base === 0 ? 10 : base);
+  if (parsed !== undefined) return integerValue(parsed);
+  const decimal = jinjaFloat(trimmed, Number.NaN);
+  if (typeof decimal === "number" && Number.isFinite(decimal)) return Math.trunc(decimal);
   return fallback;
 }
 
@@ -2213,14 +2254,40 @@ function jinjaFloat(value: unknown, fallback: unknown = 0): unknown {
   if (typeof value === "number") return value;
   if (typeof value === "bigint") {
     const converted = Number(value);
-    return Number.isFinite(converted) ? converted : fallback;
+    if (!Number.isFinite(converted)) throw new RangeError("Integer is too large to convert to float");
+    return converted;
   }
   if (typeof value !== "string") return fallback;
-  const normalized = value.trim();
+  const normalized = normalizeDecimalDigits(value.trim());
   if (/^[+-]?(?:inf(?:inity)?)$/i.test(normalized)) return normalized.startsWith("-") ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
   if (/^[+-]?nan$/i.test(normalized)) return Number.NaN;
-  if (!/^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i.test(normalized)) return fallback;
-  return Number(normalized);
+  const digits = String.raw`\d(?:_?\d)*`;
+  const decimal = new RegExp(String.raw`^[+-]?(?:(?:${digits}(?:\.(?:${digits})?)?|\.${digits})(?:e[+-]?${digits})?)$`, "i");
+  if (!decimal.test(normalized)) return fallback;
+  return Number(normalized.replaceAll("_", ""));
+}
+
+function roundJinjaNumber(value: number, precision: number): number {
+  if (!Number.isFinite(value) || value === 0 || precision > 324) return value;
+  const sign = value < 0 ? -1 : 1;
+  if (precision < -309) return sign * 0;
+  const bits = new DataView(new ArrayBuffer(8));
+  bits.setFloat64(0, Math.abs(value));
+  const encoded = bits.getBigUint64(0);
+  const exponent = Number((encoded >> 52n) & 0x7ffn);
+  const fraction = encoded & ((1n << 52n) - 1n);
+  const mantissa = exponent === 0 ? fraction : fraction + (1n << 52n);
+  const power = exponent === 0 ? -1074 : exponent - 1075;
+  let numerator = power >= 0 ? mantissa << BigInt(power) : mantissa;
+  let denominator = power < 0 ? 1n << BigInt(-power) : 1n;
+  if (precision >= 0) numerator *= 10n ** BigInt(precision);
+  else denominator *= 10n ** BigInt(-precision);
+  let rounded = numerator / denominator;
+  const remainder = numerator % denominator;
+  if (remainder * 2n > denominator || (remainder * 2n === denominator && rounded % 2n !== 0n)) rounded += 1n;
+  const result = Number(`${rounded}e${-precision}`);
+  if (!Number.isFinite(result)) throw new RangeError("rounded value too large to represent");
+  return sign * result;
 }
 
 function jinjaRound(value: unknown, arguments_: unknown[]): number | bigint {
@@ -2230,15 +2297,15 @@ function jinjaRound(value: unknown, arguments_: unknown[]): number | bigint {
   const precision = Number(precisionValue);
   if (!Number.isInteger(precision)) throw new DbtError("round filter precision must be an integer", { code: "INVALID_JINJA_ARGUMENT" });
   if (typeof value === "bigint") return value;
+  if (typeof value === "boolean") value = Number(value);
   if (typeof value !== "number") throw new DbtError("round filter requires a number", { code: "INVALID_JINJA_ARGUMENT" });
+  if (methodValue === "common" || methodValue === undefined || methodValue === null) return roundJinjaNumber(value, precision);
   const multiplier = 10 ** precision;
   const scaled = value * multiplier;
   let rounded: number;
   if (methodValue === "ceil") rounded = Math.ceil(scaled);
   else if (methodValue === "floor") rounded = Math.floor(scaled);
-  else if (methodValue === "common" || methodValue === undefined || methodValue === null) {
-    rounded = Math.sign(scaled) * Math.round(Math.abs(scaled));
-  } else {
+  else {
     throw new DbtError(`round filter method must be common, ceil, or floor`, { code: "INVALID_JINJA_ARGUMENT" });
   }
   return rounded / multiplier;
@@ -2246,6 +2313,7 @@ function jinjaRound(value: unknown, arguments_: unknown[]): number | bigint {
 
 function jinjaAbs(value: unknown): number | bigint {
   if (typeof value === "bigint") return value < 0n ? -value : value;
+  if (typeof value === "boolean") return Number(value);
   if (typeof value === "number") return Math.abs(value);
   throw new DbtError("abs filter requires a number", { code: "INVALID_JINJA_ARGUMENT" });
 }
@@ -2292,7 +2360,7 @@ function jinjaJoin(value: unknown, arguments_: unknown[]): string {
   return values
     .map((entry) => {
       const item = attribute === undefined || attribute === null ? entry : jinjaAttributeValue(entry, attribute as string | number);
-      return jinjaTextValue(item);
+      return String(jinjaString(item));
     })
     .join(delimiter);
 }
@@ -2300,7 +2368,7 @@ function jinjaJoin(value: unknown, arguments_: unknown[]): string {
 function jinjaTrim(value: unknown, arguments_: unknown[]): string {
   const { positional, keywords } = filterOptions("trim", arguments_, ["chars"]);
   const characters = optionValue(positional, keywords, 0, "chars", undefined);
-  const text = value === null || value === undefined ? "" : String(value);
+  const text = String(jinjaString(value));
   if (characters === undefined || characters === null) return text.trim();
   if (typeof characters !== "string") throw new DbtError("trim filter characters must be a string", { code: "INVALID_JINJA_ARGUMENT" });
   const trimSet = new Set([...characters]);
@@ -2414,7 +2482,31 @@ function jinjaStripTags(value: unknown): string {
 
 function jinjaString(value: unknown): unknown {
   if (value instanceof nunjucks.runtime.SafeString) return value;
-  return jinjaTextValue(value);
+  if (Array.isArray(value) || plainMapping(value) || value instanceof Map || value instanceof Set) {
+    const active = new Set<object>();
+    const representation = (entry: unknown): string => {
+      if (typeof entry === "string" || entry instanceof String) return pythonStringRepresentation(String(entry));
+      if (entry === undefined) return "Undefined";
+      if (typeof entry === "number") return pythonNumberRepresentation(entry);
+      if (entry === null || typeof entry !== "object") return jinjaTextValue(entry);
+      if (active.has(entry)) return "...";
+      active.add(entry);
+      try {
+        if (Array.isArray(entry)) return `[${entry.map(representation).join(", ")}]`;
+        if (entry instanceof Set) return entry.size ? `{${[...entry].map(representation).join(", ")}}` : "set()";
+        if (entry instanceof Map) return `{${[...entry].map(([key, item]) => `${representation(key)}: ${representation(item)}`).join(", ")}}`;
+        if (plainMapping(entry))
+          return `{${Object.entries(entry)
+            .map(([key, item]) => `${pythonStringRepresentation(key)}: ${representation(item)}`)
+            .join(", ")}}`;
+        return jinjaTextValue(entry);
+      } finally {
+        active.delete(entry);
+      }
+    };
+    return representation(value);
+  }
+  return typeof value === "number" ? pythonNumberRepresentation(value) : jinjaTextValue(value);
 }
 
 function jinjaPluralize(value: unknown, arguments_: unknown[]): unknown {
@@ -3634,6 +3726,7 @@ function jinjaTextValue(value: unknown): string {
   if (normalized === undefined) return "";
   if (normalized === null) return "None";
   if (typeof normalized === "boolean") return normalized ? "True" : "False";
+  if (Array.isArray(normalized) || plainMapping(normalized) || normalized instanceof Map || normalized instanceof Set) return String(jinjaString(normalized));
   return String(normalized);
 }
 
@@ -3795,7 +3888,13 @@ function installFilters(environment: nunjucks.Environment): void {
     const seen = new Set<unknown>();
     return iterableValues(value, "unique").filter((entry) => {
       const key = attributeValue === undefined ? entry : jinjaAttributeValue(entry, attributeValue as string | number);
-      const comparable = typeof key === "string" && !caseSensitive ? key.toLowerCase() : key;
+      const normalized = typeof key === "boolean" ? Number(key) : key;
+      const comparable =
+        typeof normalized === "string" && !caseSensitive
+          ? normalized.toLowerCase()
+          : typeof normalized === "number" && Number.isInteger(normalized)
+            ? BigInt(normalized)
+            : normalized;
       if (seen.has(comparable)) return false;
       seen.add(comparable);
       return true;
@@ -4052,7 +4151,7 @@ export class TemplateRenderer {
           schema: Object.hasOwn(deferred.relation, "schema") ? deferred.relation.schema : (node.schema ?? null),
           alias: deferred.relation.identifier,
           relation_name: deferred.relationName ?? null,
-          type: deferred.type ?? "table",
+          type: deferred.type ?? relationTypeForMaterialization((node.config as Record<string, unknown> | undefined)?.materialized),
           description: deferred.description ?? (typeof node.description === "string" ? node.description : ""),
           compiled_code: deferred.compiledCode !== undefined ? deferred.compiledCode : (node.compiled_code ?? null),
           meta: deferred.meta ?? node.meta ?? {},
@@ -4801,7 +4900,10 @@ export class TemplateRenderer {
     const configFunction = Object.assign(
       (...args: unknown[]): string => {
         const arg = args.find((entry) => typeof entry === "object" && entry !== null && !Array.isArray(entry));
-        if (arg) config = mergeModelConfig(config, arg as Record<string, unknown>);
+        if (arg) {
+          const updated = mergeModelConfig(config, arg as Record<string, unknown>);
+          config = node.resourceType === "test" && node.testType === "generic" ? mergeDataTestConfig(config, updated, {}) : updated;
+        }
         return "";
       },
       {
@@ -4900,18 +5002,7 @@ export class TemplateRenderer {
         const quotedCteName = relationRenderingAdapter?.quote(cteName) ?? quoteIdentifier(cteName);
         return eventTimeRelation({ identifier: cteName }, "cte", relationOverride ?? quotedCteName, eventTimeColumn);
       }
-      const type =
-        targetModel.config.materialized === "metric_view"
-          ? "metric_view"
-          : targetModel.config.materialized === "view" || targetModel.config.materialized === "table_function"
-            ? "view"
-            : targetModel.config.materialized === "materialized_view"
-              ? "materialized_view"
-              : targetModel.config.materialized === "dictionary"
-                ? "dictionary"
-                : targetModel.config.materialized === "streaming_table"
-                  ? "streaming_table"
-                  : "table";
+      const type = relationTypeForMaterialization(targetModel.config.materialized);
       let localRelation: RelationParts = {
         database: targetModel.database ?? targetProfile?.database ?? null,
         schema: targetModel.schema || targetProfile?.schema || "main",
@@ -5220,19 +5311,7 @@ export class TemplateRenderer {
       schema: profile?.schema ?? node.schema,
       this: relationObject(
         currentRelation,
-        node.config.materialized === "metric_view"
-          ? "metric_view"
-          : node.config.materialized === "view" || node.config.materialized === "external" || node.config.materialized === "table_function"
-            ? "view"
-            : node.config.materialized === "materialized_view"
-              ? "materialized_view"
-              : node.config.materialized === "dictionary"
-                ? "dictionary"
-                : node.config.materialized === "streaming_table"
-                  ? "streaming_table"
-                  : node.config.materialized === "ephemeral"
-                    ? "cte"
-                    : "table",
+        node.config.materialized === "ephemeral" ? "cte" : relationTypeForMaterialization(node.config.materialized),
         this.options.thisOverride,
         undefined,
         emptyRelationRendering(currentRelation, useV2EmptySqlRewrite),
@@ -5800,7 +5879,7 @@ function renderCapturedYamlOutputs(source: string, values: ReadonlyMap<string, u
         if (node.comment !== undefined) replacement.comment = node.comment;
         if (node.commentBefore !== undefined) replacement.commentBefore = node.commentBefore;
         if (node.spaceBefore !== undefined) replacement.spaceBefore = node.spaceBefore;
-        if (node.anchor && "anchor" in replacement) replacement.anchor = node.anchor;
+        if (node.anchor) Object.assign(replacement, { anchor: node.anchor });
         return replacement;
       },
     });

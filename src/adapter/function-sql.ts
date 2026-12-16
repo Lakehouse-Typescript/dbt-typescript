@@ -81,9 +81,6 @@ function renderedLanguageFunction(options: {
     if (!["bigquery", "snowflake", "databricks"].includes(adapterType)) {
       throw new DbtError(`Python UDFs are not supported on ${adapterType}`, { code: "UNSUPPORTED_FUNCTION_LANGUAGE" });
     }
-    if (metadata.type === "aggregate" && adapterType !== "snowflake") {
-      throw new DbtError(`Python aggregate UDFs are not supported on ${adapterType}`, { code: "UNSUPPORTED_FUNCTION_TYPE" });
-    }
     if (adapterType === "databricks") {
       return `CREATE OR REPLACE FUNCTION ${relation}(${args})\nRETURNS ${returnType}\nLANGUAGE PYTHON\nAS $$\n${body}\n$$`;
     }
@@ -106,7 +103,6 @@ function renderedLanguageFunction(options: {
   }
 
   if (language === "javascript") {
-    if (metadata.type === "aggregate") throw new DbtError("JavaScript aggregate UDFs are not supported by dbt", { code: "UNSUPPORTED_FUNCTION_TYPE" });
     if (!["bigquery", "snowflake"].includes(adapterType)) {
       throw new DbtError(`JavaScript UDFs are not supported on ${adapterType}`, { code: "UNSUPPORTED_FUNCTION_LANGUAGE" });
     }

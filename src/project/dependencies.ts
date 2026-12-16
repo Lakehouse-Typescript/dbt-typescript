@@ -17,7 +17,7 @@ function resolveModel(
   discovered: DiscoveredProject,
   version?: string | number,
 ): DbtNode | undefined {
-  const candidates = nodes.filter((node) => node.resourceType === "model" && node.name === name);
+  const candidates = nodes.filter((node) => ["model", "seed", "snapshot"].includes(node.resourceType) && node.name === name);
   const selected = selectRefCandidates(candidates, discovered.project, preferredPackage, packageName);
   if (version !== undefined) return selected.find((node) => node.version !== undefined && String(node.version) === String(version));
   return (
@@ -41,7 +41,7 @@ export function resolveDependencies(discovered: DiscoveredProject): void {
       if (!first) continue;
       const packageName = second ? first : undefined;
       const modelName = second || first;
-      const requestedVersion = numericVersion ? Number(numericVersion) : stringVersion;
+      const requestedVersion = numericVersion ? Number(numericVersion) : stringVersion || undefined;
       const resolved = resolveModel(modelName, packageName, node.packageName, nodesByName, discovered, requestedVersion);
       if (!resolved)
         throw new DbtError(
@@ -70,7 +70,9 @@ export function resolveDependencies(discovered: DiscoveredProject): void {
           filePath: node.originalFilePath,
         });
       const sourceNodeId = `source.${node.packageName}.${sourceName}.${tableName}`;
-      node.sources.push([sourceName, tableName]);
+      if (!node.sources.some(([existingSource, existingTable]) => existingSource === sourceName && existingTable === tableName)) {
+        node.sources.push([sourceName, tableName]);
+      }
       if (!node.dependsOn.includes(sourceNodeId)) node.dependsOn.push(sourceNodeId);
     }
   }
