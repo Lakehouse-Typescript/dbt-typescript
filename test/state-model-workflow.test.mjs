@@ -254,7 +254,11 @@ test("includes view definitions and upstream timestamps in State requests", asyn
       path.join(root, "models", "order_view.sql"),
       "{{ config(materialized='view') }} select b.id from {{ ref('base') }} b join {{ ref('order_seed') }} s on b.id = s.id join {{ source('raw', 'raw_orders') }} r on b.id = r.id",
     );
-    await writeFile(path.join(root, "models", "orders.sql"), "{{ config(materialized='table') }} select * from {{ ref('order_view') }}");
+    await writeFile(path.join(root, "models", "other_view.sql"), "{{ config(materialized='view') }} select * from {{ ref('base') }}");
+    await writeFile(
+      path.join(root, "models", "orders.sql"),
+      "{{ config(materialized='table') }} select a.id from {{ ref('order_view') }} a join {{ ref('other_view') }} b on a.id = b.id",
+    );
     const requests = [];
     const client = {
       submitEnrichedSQL: async (request) => {
@@ -274,6 +278,8 @@ test("includes view definitions and upstream timestamps in State requests", asyn
     assert.ok(request.tables.some((table) => table.name.includes("order_seed") && table.kind === "SEED"));
     assert.ok(request.tables.some((table) => table.name.includes("raw_orders") && table.kind === "SOURCE"));
     assert.ok(request.query_dependencies.some((dependency) => dependency.name.includes("order_view") && dependency.query.includes("base")));
+    assert.ok(request.query_dependencies.some((dependency) => dependency.name.includes("other_view") && dependency.query.includes("base")));
+    assert.equal(request.tables.filter((table) => table.name.includes("base")).length, 1);
   });
 });
 
