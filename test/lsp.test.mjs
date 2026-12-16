@@ -50,7 +50,7 @@ function createMessageReader(stream, child) {
   });
 
   return {
-    waitFor(predicate) {
+    waitFor(predicate, description = "a language server message") {
       const existing = messages.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise((resolve, reject) => {
@@ -59,7 +59,12 @@ function createMessageReader(stream, child) {
           resolve,
           timeout: setTimeout(() => {
             waiters.splice(waiters.indexOf(waiter), 1);
-            reject(new Error(`Timed out waiting for a language server response. stderr: ${stderr}`));
+            const received = messages.map((message) =>
+              message.id !== undefined
+                ? `response ${message.id}${message.error ? ` error ${message.error.code}` : ""}`
+                : `notification ${message.method ?? "unknown"}`,
+            );
+            reject(new Error(`Timed out waiting for ${description}. Received: ${received.join(", ") || "none"}. stderr: ${stderr}`));
           }, 120000),
         };
         waiters.push(waiter);
@@ -972,7 +977,7 @@ test("recovers from fragmented frames and malformed editor messages", async (t) 
     input.write("Content-Length: invalid\r\n\r\n");
     input.write("Content-Length: 1\r\n\r\n{");
     const message = Buffer.from(frame({ jsonrpc: "2.0", id: 1, method: "unknown/é" }));
-    const response = reader.waitFor((entry) => entry.id === 1);
+    const response = reader.waitFor((entry) => entry.id === 1, "unknown-method response (id 1)");
     input.write(message.subarray(0, 12));
     input.write(message.subarray(12, message.length - 1));
     input.write(message.subarray(message.length - 1));
@@ -991,27 +996,30 @@ test("recovers from fragmented frames and malformed editor messages", async (t) 
       [6, "textDocument/documentSymbol", []],
       [7, "textDocument/codeLens", []],
     ]) {
-      const pending = reader.waitFor((entry) => entry.id === id);
+      const pending = reader.waitFor((entry) => entry.id === id, `${method} response (id ${id})`);
       send({ id, method, params: {} });
       assert.deepEqual((await pending).result, expected, method);
     }
-    const unsupportedCommand = reader.waitFor((entry) => entry.id === 9);
+    const unsupportedCommand = reader.waitFor((entry) => entry.id === 9, "unsupported-command response (id 9)");
     send({ id: 9, method: "workspace/executeCommand", params: { command: "unsupported" } });
     assert.equal((await unsupportedCommand).error.code, -32602);
-    const invalidPreviewLimit = reader.waitFor((entry) => entry.id === 10);
+    const invalidPreviewLimit = reader.waitFor((entry) => entry.id === 10, "invalid-preview response (id 10)");
     send({ id: 10, method: "workspace/executeCommand", params: { command: "dbt-typescript.previewCte", arguments: [{ limit: 501 }] } });
     assert.equal((await invalidPreviewLimit).error.code, -32001);
-    const missingPreviewDocument = reader.waitFor((entry) => entry.id === 11);
+    const missingPreviewDocument = reader.waitFor((entry) => entry.id === 11, "missing-preview-document response (id 11)");
     send({
       id: 11,
       method: "workspace/executeCommand",
       params: { command: "dbt-typescript.previewCte", arguments: [{ uri: "file:///tmp/orders.sql", name: "orders" }] },
     });
     assert.match((await missingPreviewDocument).error.message, /Open an enabled dbt model/);
-    const closeNotification = reader.waitFor((entry) => entry.method === "textDocument/publishDiagnostics" && entry.params.uri === "file:///tmp/closed.sql");
+    const closeNotification = reader.waitFor(
+      (entry) => entry.method === "textDocument/publishDiagnostics" && entry.params.uri === "file:///tmp/closed.sql",
+      "closed-document diagnostics notification",
+    );
     send({ method: "textDocument/didClose", params: { textDocument: { uri: "file:///tmp/closed.sql" } } });
     assert.deepEqual((await closeNotification).params.diagnostics, []);
-    const shutdown = reader.waitFor((entry) => entry.id === 8);
+    const shutdown = reader.waitFor((entry) => entry.id === 8, "shutdown response (id 8)");
     send({ id: 8, method: "shutdown" });
     send({ id: 8, method: "shutdown" });
     await shutdown;
