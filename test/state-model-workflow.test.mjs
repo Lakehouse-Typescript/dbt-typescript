@@ -305,7 +305,7 @@ test("falls back to execution when upstream metadata cannot be used", async (t) 
     };
     await invoke(client);
     assert.ok(requests[0].tables.some((table) => table.kind === "UNKNOWN" && table.name.includes("external_orders")));
-    for (const mode of ["missing", "invalid_time", "unavailable", "view"]) {
+    for (const mode of ["missing", "invalid_time", "unavailable", "timestamp_error", "timestamp_unsupported", "view"]) {
       const adapter = new TimestampAdapter();
       const metadata = adapter.getRelationMetadata.bind(adapter);
       adapter.getRelationMetadata = async (relation) => {
@@ -316,6 +316,11 @@ test("falls back to execution when upstream metadata cannot be used", async (t) 
         return metadata(relation);
       };
       if (mode === "invalid_time") adapter.getRelationLastModifiedAt = async () => "not a date";
+      if (mode === "timestamp_error")
+        adapter.getRelationLastModifiedAt = async () => {
+          throw new Error("timestamp unavailable");
+        };
+      if (mode === "timestamp_unsupported") adapter.getRelationLastModifiedAt = undefined;
       await invoke(client, [], "orders", adapter);
       assert.deepEqual(await read(), [[1]], mode);
       assert.equal(requests.length, 1, mode);

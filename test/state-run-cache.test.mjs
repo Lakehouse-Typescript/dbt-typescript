@@ -236,3 +236,40 @@ test("serializes sparse and namespaced State execution outcomes", () => {
   assert.deepEqual(values.values.labels, {});
   assert.deepEqual(values.values.semantic_extras, {});
 });
+
+test("preserves all node hashes in SQL and seed requests", () => {
+  const hash = {
+    ...nodeHash(),
+    node_persisted_descriptions_hash: "docs",
+    node_macros_hash: "macros",
+    node_contract_hash: "contract",
+    node_database_representation: "warehouse.main.orders",
+  };
+  const common = {
+    node: model(),
+    profile: profile(),
+    project: project(),
+    targetTable: "warehouse.main.orders",
+    nodeHash: hash,
+    projectId: "project-123",
+    deferTo: "dev",
+    deferEnabled: true,
+  };
+  const sql = buildStateSqlRequest({
+    ...common,
+    materialized: "incremental",
+    fullRefresh: false,
+    sql: "select 1",
+    tables: [],
+    queryDependencies: [],
+    resolveNode: () => undefined,
+    defaultCompareUnrenderedCode: false,
+  });
+  const values = buildStateValuesRequest({ ...common, node: { ...common.node, resourceType: "seed" } });
+  for (const request of [sql, values]) {
+    for (const [key, value] of Object.entries(hash)) assert.equal(request.dbt_node_state[key], value, key);
+    assert.equal(request.dbt_node_state.project_id, "project-123");
+    assert.equal(request.semantic_extras.__persisted_docs_hash, "docs");
+    assert.equal(request.is_defer_to_profile, true);
+  }
+});

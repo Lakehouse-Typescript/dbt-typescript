@@ -493,3 +493,49 @@ test("reuses current documentation and regenerates when the manifest is newer", 
       if (server?.listening) await close();
     }
   }));
+
+test("resolves documentation server settings from environment and command options", async (t) =>
+  fixture(async ({ root, write, project, discovered }) => {
+    const keys = ["DBT_DOCS_PORT", "DBT_DOCS_HOST", "DBT_DOCS_TARGET_PATH"];
+    const previous = keys.map((key) => process.env[key]);
+    const listen = Server.prototype.listen;
+    const launches = [];
+    const messages = [];
+    let server;
+    t.mock.method(Server.prototype, "listen", function (port, host, callback) {
+      launches.push({ port, host });
+      server = this;
+      return listen.call(this, 0, "127.0.0.1", callback);
+    });
+    t.mock.method(console, "log", (message) => messages.push(message));
+    const close = () => new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    const generated = [];
+    const dependencies = {
+      async regenerate(_options, directory) {
+        generated.push(directory);
+        for (const name of ["index.html", "assets/app.js", "assets/duckdb-browser-mvp.worker.js", "assets/duckdb-mvp.wasm", "index/dbt.models.parquet"]) {
+          await write(path.relative(root, path.join(directory, name)), "generated");
+        }
+      },
+      writeJsonEnabled: () => false,
+    };
+    Object.assign(process.env, { DBT_DOCS_PORT: "24680", DBT_DOCS_HOST: "::", DBT_DOCS_TARGET_PATH: "env-target" });
+    try {
+      await serveDocumentation({ project, discovered, args: { noOpen: true } }, dependencies);
+      await close();
+      await serveDocumentation({ project, discovered, args: { port: "34567", host: "::1", targetPath: "flag-target", noOpen: true } }, dependencies);
+      await close();
+      assert.deepEqual(launches, [
+        { port: 24680, host: "::" },
+        { port: 34567, host: "::1" },
+      ]);
+      assert.deepEqual(generated, [path.join(root, "env-target"), path.join(root, "flag-target")]);
+      assert.deepEqual(messages, ["Serving documentation at http://[::1]:24680", "Serving documentation at http://[::1]:34567"]);
+    } finally {
+      if (server?.listening) await close();
+      for (const [index, key] of keys.entries()) {
+        if (previous[index] === undefined) delete process.env[key];
+        else process.env[key] = previous[index];
+      }
+    }
+  }));
