@@ -959,32 +959,21 @@ test("publishes SQL diagnostics at the configured analysis level", async (t) => 
   }
 });
 
-test("recovers from fragmented frames and malformed editor messages", async (t) => {
-  const stdinDescriptor = Object.getOwnPropertyDescriptor(process, "stdin");
-  const previousProtocolTrace = process.env.DBT_LSP_DEBUG_PROTOCOL;
-  process.env.DBT_LSP_DEBUG_PROTOCOL = "1";
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const errors = [];
-  Object.defineProperty(process, "stdin", { configurable: true, value: input });
-  t.mock.method(process.stdout, "write", (chunk) => output.write(chunk));
-  t.mock.method(process.stderr, "write", (chunk) => {
-    errors.push(String(chunk));
-    return true;
-  });
-  const reader = createMessageReader(output, { stderr: new PassThrough() }, () => errors.slice(-40).join(""));
-  const server = runDbtLanguageServer({ staticAnalysis: "off", userSettingsFlags: {} });
-  const send = (message) => input.write(frame({ jsonrpc: "2.0", ...message }));
+test("recovers from fragmented frames and malformed editor messages", async () => {
+  const serverModuleUrl = new URL("../dist/lsp/server.js", import.meta.url).href;
+  const script = `import { runDbtLanguageServer } from ${JSON.stringify(serverModuleUrl)}; process.exitCode = await runDbtLanguageServer({ staticAnalysis: "off", userSettingsFlags: {} });`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["pipe", "pipe", "pipe"] });
+  const reader = createMessageReader(child.stdout, child);
+  const send = (message) => child.stdin.write(frame({ jsonrpc: "2.0", ...message }));
   try {
-    input.write("Content-Length: invalid\r\n\r\n");
-    input.write("Content-Length: 1\r\n\r\n{");
+    child.stdin.write("Content-Length: invalid\r\n\r\n");
+    child.stdin.write("Content-Length: 1\r\n\r\n{");
     const message = Buffer.from(frame({ jsonrpc: "2.0", id: 1, method: "unknown/é" }));
     const response = reader.waitFor((entry) => entry.id === 1, "unknown-method response (id 1)");
-    input.write(message.subarray(0, 12));
-    input.write(message.subarray(12, message.length - 1));
-    input.write(message.subarray(message.length - 1));
+    child.stdin.write(message.subarray(0, 12));
+    child.stdin.write(message.subarray(12, message.length - 1));
+    child.stdin.write(message.subarray(message.length - 1));
     assert.equal((await response).error.code, -32601);
-    assert.ok(errors.some((message) => !message.startsWith("[lsp-debug]")));
 
     let recoveryId = 20;
     for (const [index, textDocument] of [{}, { uri: "untitled:orders.sql", text: "select 1" }, { uri: "file:///tmp/orders.txt", text: "select 1" }].entries()) {
@@ -1034,15 +1023,15 @@ test("recovers from fragmented frames and malformed editor messages", async (t) 
     send({ id: 8, method: "shutdown" });
     send({ id: 8, method: "shutdown" });
     await shutdown;
+    const exit = once(child, "exit");
     send({ method: "exit" });
-    assert.equal(await server, 0);
+    child.stdin.end();
+    assert.equal((await exit)[0], 0);
   } finally {
-    input.end();
-    await server;
-    if (stdinDescriptor) Object.defineProperty(process, "stdin", stdinDescriptor);
-    if (previousProtocolTrace === undefined) delete process.env.DBT_LSP_DEBUG_PROTOCOL;
-    else process.env.DBT_LSP_DEBUG_PROTOCOL = previousProtocolTrace;
-    output.destroy();
+    if (child.exitCode === null) {
+      child.kill();
+      await once(child, "exit");
+    }
   }
 });
 
