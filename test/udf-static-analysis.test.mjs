@@ -712,3 +712,85 @@ test("keeps function metadata scoped to the requested adapter", () => {
     ["public", "display_value"],
   ]);
 });
+
+test("preserves unresolved BigQuery bodies and rejects malformed declarations", () => {
+  for (const source of [
+    "CREATE TEMP FUNCTION 123(x INT) RETURNS INT;",
+    "CREATE TEMP FUNCTION f() LANGUAGE SQL;",
+    "CREATE TEMP FUNCTION f() AS something;",
+    "CREATE TEMP FUNCTION f() AS (unclosed;",
+  ]) {
+    assert.deepEqual(sqlUdfSignatures(source, "bigquery"), [], source);
+  }
+  const [unknown] = sqlUdfSignatures("CREATE TEMP FUNCTION f() AS (STRUCT(NULL AS missing, 1 AS n));", "bigquery");
+  assert.equal(unknown.returns, "");
+  assert.equal(unknown.returnBody, "STRUCT(NULL AS missing, 1 AS n)");
+});
+
+test("reports conflicting return types for equally specific overloads", () => {
+  const overloads = [signature("f", [{ name: "x", dataType: "INT64" }], "INT64"), signature("f", [{ name: "x", dataType: "INT64" }], "STRING")];
+  const result = rewrite("SELECT f(1)", overloads, "bigquery");
+  assert.equal(result.changed, false);
+  assert.match(result.failures[0].message, /different return types/);
+  assert.equal(result.failures[0].offset, 7);
+});
+
+test("preserves quoted custom argument types when resolving PostgreSQL overloads", () => {
+  const signatures = sqlUdfSignatures(
+    'CREATE FUNCTION format_value(value "order--type") RETURNS INT; CREATE FUNCTION format_value(value TEXT) RETURNS TEXT;',
+    "postgres",
+  );
+  assert.equal(signatures[0].arguments[0].dataType, '"order--type"');
+  const result = rewrite("SELECT format_value(1), format_value('abc')", signatures, "postgres");
+  assert.equal(result.analyzed.sql, "SELECT format_value(1), CAST('abc' AS TEXT)");
+  assert.match(result.failures[0].message, /different return types/);
+});
+
+test("infers BigQuery parameter aliases and keeps incomplete bodies for later analysis", () => {
+  const signatures = sqlUdfSignatures("CREATE TEMP FUNCTION identity_value(x INT) AS (x); CREATE TEMP FUNCTION incomplete(x INT) AS (x +);", "bigquery");
+  assert.equal(signatures[0].returns, "INT64");
+  assert.equal(signatures[1].returns, "");
+  assert.equal(signatures[1].returnBody, "x +");
+});
+
+test("leaves functions with incomplete return metadata for later analysis", () => {
+  const incomplete = signature("unknown_value", [{ name: "x", dataType: "INTEGER" }], "");
+  const result = rewrite("SELECT unknown_value(1)", [incomplete]);
+  assert.equal(result.changed, false);
+  assert.equal(result.analyzed.sql, "SELECT unknown_value(1)");
+});
+
+test("keeps a call unresolved when its most specific overload has no return type", () => {
+  const overloads = [signature("f", [{ name: "x", dataType: "INT64" }], ""), signature("f", [{ name: "x", dataType: "FLOAT64" }], "STRING")];
+  const result = rewrite("SELECT f(1)", overloads, "bigquery");
+  assert.equal(result.changed, false);
+  assert.equal(result.analyzed.sql, "SELECT f(1)");
+  assert.match(result.failures[0].message, /different return types/);
+});
+
+test("reports ambiguous scalar overloads for a structured argument", () => {
+  const overloads = [signature("f", [{ name: "x", dataType: "INT64" }], "STRING"), signature("f", [{ name: "x", dataType: "STRING" }], "INT64")];
+  const result = rewrite("SELECT f(CAST(NULL AS ARRAY<INT64>))", overloads, "bigquery");
+  assert.equal(result.changed, false);
+  assert.match(result.failures[0].message, /different return types/);
+});
+
+test("resolves declared argument types in SQL UDF bodies and named calls", () => {
+  const identity = signature("f", [{ name: "x", dataType: "INT64" }], "", { returnBody: "x" });
+  const positional = rewrite("SELECT f(1)", [identity], "bigquery");
+  assert.equal(positional.analyzed.sql, "SELECT CAST(1 AS INT64)");
+  assert.deepEqual(positional.failures, []);
+
+  const named = rewrite("SELECT f(x => 1)", [identity], "bigquery");
+  assert.match(named.analyzed.sql, /^SELECT CAST\(\s*1 AS INT64\)$/);
+  assert.deepEqual(named.failures, []);
+});
+
+test("preserves BigQuery bodies when scalar or array return types cannot be represented", () => {
+  for (const type of ["UUID", "ARRAY<UUID>"]) {
+    const body = `CAST(NULL AS ${type})`;
+    assert.deepEqual(sqlUdfSignatures(`CREATE TEMP FUNCTION f() AS (${body});`, "bigquery"), [
+      { names: [["f"]], arguments: [], returns: "", returnBody: body, aggregate: false },
+    ]);
+  }
+});

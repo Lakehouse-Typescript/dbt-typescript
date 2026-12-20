@@ -31,6 +31,64 @@ test("resolves documentation in the current, root, and explicitly named packages
   assert.equal(findDocsBlock(docs, "missing.overview", "current", "root"), undefined);
 });
 
+test("resolves scalar, listed, and empty exposure dependencies", () =>
+  projectFixture(async ({ discover }) => {
+    const exposure = { type: "dashboard", owner: { name: "Finance" } };
+    const result = await discover({
+      sources: [{ name: "raw", tables: [{ name: "orders" }] }],
+      exposures: [
+        { ...exposure, name: "scalar", depends_on: "ref('orders')" },
+        { ...exposure, name: "listed", depends_on: ["ref('analytics', 'orders')", "source('raw', 'orders')"] },
+        { ...exposure, name: "empty", depends_on: null },
+      ],
+    });
+    const byName = new Map(result.exposures.map((entry) => [entry.name, entry]));
+    assert.deepEqual(byName.get("scalar").dependsOn, ["model.analytics.orders"]);
+    assert.deepEqual(byName.get("listed").dependsOn, ["model.analytics.orders", "source.analytics.raw.orders"]);
+    assert.deepEqual(byName.get("listed").refs, [{ name: "orders", packageName: "analytics" }]);
+    assert.deepEqual(byName.get("empty").dependsOn, []);
+  }));
+
+test("rejects duplicate resource identities across discovery types", () =>
+  projectFixture(async ({ root, write, discover }) => {
+    const semantic = { name: "order_semantics", model: "ref('orders')", measures: [{ name: "order_count", agg: "count" }] };
+    const metric = { name: "order_count", type: "simple", type_params: { measure: "order_count" } };
+    const exposure = { name: "dashboard", type: "dashboard", owner: { name: "Finance" } };
+    const group = { name: "finance", owner: { name: "Finance" } };
+    const unit = { name: "order_example", model: "orders", given: [], expect: { rows: [] } };
+    for (const [properties, code] of [
+      [{ semantic_models: [semantic, semantic] }, "DUPLICATE_SEMANTIC_MODEL"],
+      [{ semantic_models: [semantic], metrics: [metric, metric] }, "DUPLICATE_METRIC"],
+      [
+        { semantic_models: [semantic], metrics: [metric], saved_queries: Array(2).fill({ name: "report", query_params: { metrics: ["order_count"] } }) },
+        "DUPLICATE_SAVED_QUERY",
+      ],
+      [{ exposures: [exposure, exposure] }, "DUPLICATE_EXPOSURE"],
+      [{ groups: [group, group] }, "DUPLICATE_GROUP"],
+      [{ unit_tests: [unit, unit] }, "DUPLICATE_UNIT_TEST"],
+    ]) {
+      await assert.rejects(discover(properties), { code }, code);
+    }
+    await write("models/duplicate.md", "{% docs order_info %}Other details{% enddocs %}");
+    await assert.rejects(discover({}), { code: "DUPLICATE_DOC_BLOCK" });
+    await rm(path.join(root, "models/duplicate.md"));
+    await write("seeds/first/countries.csv", "id\n1\n");
+    await write("seeds/second/countries.csv", "id\n2\n");
+    await assert.rejects(discover({}), { code: "DUPLICATE_SEED" });
+  }));
+
+test("rejects ambiguous and reused version files", () =>
+  projectFixture(async ({ write, discover }) => {
+    await write("models/shared.sql", "select 1 as id");
+    const versions = [
+      { v: 1, defined_in: "shared" },
+      { v: 2, defined_in: "shared" },
+    ];
+    await assert.rejects(discover({ models: [{ name: "orders", versions }] }), { code: "MODEL_VERSION_FILE_DUPLICATE" });
+    await write("models/other/shared.sql", "select 2 as id");
+    await assert.rejects(discover({ models: [{ name: "orders", versions: [versions[0]] }] }), { code: "MODEL_VERSION_FILE_AMBIGUOUS" });
+  }));
+
 test("reports project parse timings and paths", () =>
   projectFixture(async ({ discover }) => {
     const discovered = await discover({});
@@ -81,6 +139,52 @@ async function projectFixture(run) {
   }
 }
 
+test("renders catalog definitions and applies adapter defaults during discovery", () =>
+  projectFixture(async ({ write, discover }) => {
+    await write(
+      "catalogs.yml",
+      [
+        "catalogs:",
+        "  - name: '{{ var(\"catalog_name\") }}'",
+        "    type: iceberg_rest",
+        "    table_format: iceberg",
+        "    config:",
+        "      duckdb:",
+        "        attach_as: '{{ target.name }}_lake'",
+        "        default_schema: curated",
+      ].join("\n"),
+    );
+    const properties = { models: [{ name: "orders", config: { catalog_name: "lake" } }] };
+    const options = { target: { type: "duckdb", name: "dev" }, variables: { catalog_name: "lake" } };
+    const discovered = await discover(properties, options);
+    const orders = discovered.nodes.find((node) => node.name === "orders");
+    assert.equal(discovered.catalogs[0].name, "lake");
+    assert.equal(orders.database, "dev_lake");
+    assert.equal(orders.schema, "curated");
+    assert.equal(orders.config.table_format, "iceberg");
+
+    await write("dbt_project.yml", "name: analytics\nversion: '1.0'\nconfig-version: 2\nflags:\n  use_catalogs_v2: false\n");
+    await write(
+      "catalogs.yml",
+      [
+        "catalogs:",
+        "  - name: '{{ var(\"catalog_name\") }}'",
+        "    active_write_integration: rest",
+        "    write_integrations:",
+        "      - name: rest",
+        "        catalog_type: iceberg_rest",
+        "        table_format: iceberg",
+        "        attach_as: legacy_lake",
+        "        default_schema: archive",
+      ].join("\n"),
+    );
+    const legacy = await discover(properties, options);
+    const legacyOrders = legacy.nodes.find((node) => node.name === "orders");
+    assert.equal(legacyOrders.database, "legacy_lake");
+    assert.equal(legacyOrders.schema, "archive");
+    assert.equal(legacy.catalogs[0].config.duckdb.attach_as, "legacy_lake");
+  }));
+
 test("discovers singular tests and generic test definitions in configured test paths", () =>
   projectFixture(async ({ write, discover }) => {
     await write(
@@ -125,6 +229,13 @@ test("loads installed project configurations in order and skips unrelated entrie
       packages.map((entry) => entry.config.modelConfig[entry.config.name]["+schema"]),
       ["2.0", "2.0"],
     );
+  }));
+
+test("reports an installed package path that is a file", () =>
+  projectFixture(async ({ root, write }) => {
+    await write("dbt_packages", "This path is not a directory.");
+    const project = await loadProject(root);
+    await assert.rejects(loadInstalledProjectConfigs(project), { code: "ENOTDIR" });
   }));
 
 test("reports duplicate model files with both paths", () =>
@@ -189,6 +300,10 @@ test("rejects conflicting schema origins in property configuration", () =>
   projectFixture(async ({ write, discover }) => {
     const config = { schema_origin: "local", static_analysis_config: { schema_origin: "local" } };
     await assert.rejects(discover({ models: [{ name: "orders", config }] }), { code: "INVALID_SCHEMA_ORIGIN" });
+    await assert.rejects(discover({ exposures: [{ name: "dashboard", type: "dashboard", owner: { name: "Finance" }, config }] }), {
+      code: "INVALID_SCHEMA_ORIGIN",
+      message: /cannot set both schema_origin and static_analysis_config.schema_origin/,
+    });
     await write(
       "dbt_project.yml",
       "name: analytics\nversion: '1.0'\nconfig-version: 2\nmodels:\n  analytics:\n    +schema_origin: local\n    +static_analysis_config: {schema_origin: local}\n",
@@ -896,7 +1011,8 @@ test("discovers function overloads and validates function properties", async () 
       name: "double_value",
       arguments: [{ name: "x", data_type: "INTEGER" }],
       returns: { data_type: "INTEGER" },
-      config: { volatility: "deterministic" },
+      tags: ["documented"],
+      config: { volatility: "deterministic", tags: ["configured"] },
       overloads: [{ defined_in: "double_text", arguments: [{ name: "x", data_type: "VARCHAR" }], returns: { data_type: "VARCHAR" } }],
     };
     const load = async (definition) => {
@@ -906,6 +1022,7 @@ test("discovers function overloads and validates function properties", async () 
     const project = await load(properties);
     const fn = project.nodes.find((node) => node.resourceType === "function");
     assert.equal(fn.functionMetadata.volatility, "deterministic");
+    assert.deepEqual(fn.tags, ["documented"]);
     assert.equal(fn.functionOverloads[0].metadata.returns.dataType, "VARCHAR");
     const serialized = buildManifest(project).functions[fn.uniqueId];
     assert.equal(serialized.language, fn.functionMetadata.language);
@@ -1086,6 +1203,24 @@ test("validates model version declarations and unit test fixtures", async () => 
   });
 });
 
+test("preserves named unit test fixtures in the manifest", () =>
+  projectFixture(async ({ discover }) => {
+    const project = await discover({
+      unit_tests: [
+        {
+          name: "orders_from_files",
+          model: "orders",
+          given: [{ input: "ref('orders')", format: "csv", fixture: "orders.csv" }],
+          expect: { format: "sql", fixture: "expected_orders.sql" },
+        },
+      ],
+    });
+    const manifest = buildManifest(project, { invocationId: "fixture", invocationStartedAt: new Date("2025-01-01T00:00:00Z") });
+    const unitTest = manifest.unit_tests["unit_test.analytics.orders_from_files"];
+    assert.deepEqual(unitTest.given, [{ input: "ref('orders')", format: "csv", fixture: "orders.csv" }]);
+    assert.deepEqual(unitTest.expect, { format: "sql", fixture: "expected_orders.sql" });
+  }));
+
 test("reports invalid discovery flags, model access, and exposure dependencies", async () => {
   await projectFixture(async ({ write, discover }) => {
     const config = "name: analytics\nversion: '1.0'\nconfig-version: 2\n";
@@ -1204,6 +1339,60 @@ test("renders custom generic test arguments with relations and nested values", a
   });
 });
 
+test("parses macro and generic test signatures with nested and escaped defaults", async () => {
+  const signature = String.raw`value, options={'note': 'it\'s (a, b)', 'list': [1, 2]}, label="a, b"`;
+  const macro = `{% macro format_value(${signature}) %}{{ value }}{% endmacro %}`;
+  assert.deepEqual(macroSignaturesInSource(macro), [{ name: "format_value", args: ["value", "options", "label"], source: macro }]);
+  for (const source of ["{% macro incomplete(value", "{% macro incomplete(value) %}body"]) {
+    assert.deepEqual(macroSignaturesInSource(source), []);
+  }
+
+  await projectFixture(async ({ write, discover }) => {
+    await write(
+      "macros/custom.sql",
+      String.raw`{% test custom(model, column_name, options={'note': 'it\'s (a, b)', 'list': [1, 2]}) %}select {{ column_name }} from {{ model }}{% endtest %}`,
+    );
+    const project = await discover({ models: [{ name: "orders", columns: [{ name: "id", data_tests: ["custom"] }] }] });
+    const node = project.nodes.find((entry) => entry.resourceType === "test");
+    assert.ok(node);
+    assert.match(new TemplateRenderer({ discovered: project }).render(node, node.rawCode).sql, /select id from .*orders/i);
+  });
+});
+
+test("resolves namespaced generic tests from installed packages", () =>
+  projectFixture(async ({ write, discover }) => {
+    await write("macros/positive.sql", "{% test positive(model, column_name) %}select 'root' as origin{% endtest %}");
+    await write("dbt_packages/quality/dbt_project.yml", "name: quality\nversion: '1.0'\nconfig-version: 2\n");
+    await write("dbt_packages/quality/macros/positive.sql", "{% test positive(model, column_name) %}select 'package' as origin{% endtest %}");
+    await write("dbt_packages/quality/models/package_orders.sql", "select 1 as id");
+    await write(
+      "dbt_packages/quality/models/schema.yml",
+      "version: 2\nmodels:\n  - name: package_orders\n    columns:\n      - name: id\n        data_tests:\n          - positive:\n              name: package_override\n",
+    );
+    const model = (dataTests) => ({ models: [{ name: "orders", columns: [{ name: "id", data_tests: dataTests }] }] });
+    const project = await discover(model([{ positive: { name: "root_positive" } }, { "quality.positive": { name: "package_positive" } }]), {
+      noParallel: true,
+    });
+    const root = project.nodes.find((node) => node.name === "root_positive");
+    const packaged = project.nodes.find((node) => node.name === "package_positive");
+    const overridden = project.nodes.find((node) => node.name === "package_override");
+    assert.equal(root.testMetadata.namespace, undefined);
+    assert.equal(packaged.testMetadata.namespace, "quality");
+    assert.equal(overridden.testMetadata.namespace, undefined);
+    assert.match(root.rawCode, /test_positive\(/);
+    assert.match(packaged.rawCode, /quality\.test_positive\(/);
+    assert.match(overridden.rawCode, /ref\('quality', 'package_orders'\)/);
+    const renderer = new TemplateRenderer({ discovered: project });
+    assert.match(renderer.render(root, root.rawCode).sql, /'root'/);
+    assert.match(renderer.render(packaged, packaged.rawCode).sql, /'package'/);
+    await assert.rejects(discover(model(["missing.positive"]), { noParallel: true }), { code: "UNSUPPORTED_GENERIC_TEST" });
+    await write("macros/positive.sql", "");
+    const withoutRootOverride = await discover({}, { noParallel: true });
+    const packageTest = withoutRootOverride.nodes.find((node) => node.name === "package_override");
+    assert.equal(packageTest.testMetadata.namespace, undefined);
+    assert.match(new TemplateRenderer({ discovered: withoutRootOverride }).render(packageTest, packageTest.rawCode).sql, /'package'/);
+  }));
+
 test("resolves metric dependencies from legacy measure and metric mappings", async () => {
   await projectFixture(async ({ discover }) => {
     const project = await discover({
@@ -1234,6 +1423,40 @@ test("resolves metric dependencies from legacy measure and metric mappings", asy
   });
 });
 
+test("links nested and top-level legacy metric definitions", () =>
+  projectFixture(async ({ discover }) => {
+    const project = await discover({
+      semantic_models: [
+        {
+          name: "orders_semantic",
+          model: "ref('orders')",
+          measures: [
+            { name: "amount", agg: "sum", expr: "amount" },
+            { name: "order_count", agg: "count", expr: "id" },
+          ],
+        },
+      ],
+      metrics: [
+        { name: "revenue", type: "simple", measure: "amount" },
+        { name: "orders", type: "simple", type_params: { measure: "order_count" } },
+        { name: "rolling", type: "cumulative", type_params: { cumulative: { measure: "order_count", window: "7 days" } } },
+        {
+          name: "conversion_by_measure",
+          type: "conversion",
+          type_params: { conversion_type_params: { base_measure: "order_count", conversion_measure: { measure: "amount" } } },
+        },
+        { name: "conversion_by_metric", type: "conversion", base_metric: "orders", conversion_metric: { metric: "revenue" } },
+        { name: "combined", type: "derived", input_metrics: [{ name: "revenue" }, { metric: "orders" }, "revenue"] },
+      ],
+    });
+    const dependencies = (name) => project.metrics.find((metric) => metric.name === name).dependsOn;
+    assert.deepEqual(dependencies("revenue"), ["semantic_model.analytics.orders_semantic"]);
+    assert.deepEqual(dependencies("rolling"), ["semantic_model.analytics.orders_semantic"]);
+    assert.deepEqual(dependencies("conversion_by_measure"), ["semantic_model.analytics.orders_semantic"]);
+    assert.deepEqual(dependencies("conversion_by_metric"), ["metric.analytics.orders", "metric.analytics.revenue"]);
+    assert.deepEqual(dependencies("combined"), ["metric.analytics.revenue", "metric.analytics.orders"]);
+  }));
+
 test("renders generic test configuration values and omits empty collections", async () => {
   await projectFixture(async ({ discover }) => {
     const model = (config) => ({ models: [{ name: "orders", columns: [{ name: "id", data_tests: [{ not_null: { config } }] }] }] });
@@ -1243,6 +1466,11 @@ test("renders generic test configuration values and omits empty collections", as
     assert.match(node.rawCode, /limit=10/);
     assert.match(node.rawCode, /store_failures=true/);
     assert.match(node.rawCode, /"nested":\[true,2,none\]/);
+    const aliases = await discover(model({ storeFailures: true, "fail-calc": "count(*)", warnIf: "> 1" }));
+    const aliasNode = aliases.nodes.find((entry) => entry.resourceType === "test");
+    assert.match(aliasNode.rawCode, /store_failures=true/);
+    assert.match(aliasNode.rawCode, /fail_calc="count\(\*\)"/);
+    assert.match(aliasNode.rawCode, /warn_if="> 1"/);
     const empty = await discover(model({ tags: [], meta: {} }));
     const emptyNode = empty.nodes.find((entry) => entry.resourceType === "test");
     assert.ok(emptyNode);
@@ -1468,6 +1696,31 @@ test("preserves semantic labels, configuration, and disabled embedded metrics", 
     ]) {
       await assert.rejects(discover({ models: [{ ...model, derived_semantics }] }), { code: "INVALID_SEMANTIC_MODEL" });
     }
+  });
+});
+
+test("applies embedded metric settings and inherits semantic model visibility", async () => {
+  await projectFixture(async ({ discover }) => {
+    const model = {
+      name: "orders",
+      semantic_model: true,
+      agg_time_dimension: "ordered_at",
+      columns: [{ name: "ordered_at", dimension: { type: "time", granularity: "day" } }],
+      metrics: [
+        { name: "visible", type: "simple", agg: "count", expr: "id", enabled: true, group: "finance", meta: { owner: "finance" } },
+        { name: "hidden", type: "simple", agg: "count", expr: "id", enabled: false },
+      ],
+    };
+    const groups = [{ name: "finance", owner: { name: "Finance" } }];
+    const active = await discover({ models: [model], groups });
+    const visible = active.metrics.find((entry) => entry.name === "visible");
+    assert.equal(visible.config.group, "finance");
+    assert.equal(visible.meta.owner, "finance");
+    assert.ok(active.disabledMetrics.some((entry) => entry.name === "hidden"));
+
+    const disabled = await discover({ models: [{ ...model, semantic_model: { enabled: false } }], groups });
+    assert.deepEqual(disabled.disabledMetrics.map((entry) => entry.name).sort(), ["hidden", "visible"]);
+    assert.equal(disabled.metrics.length, 0);
   });
 });
 
@@ -2246,5 +2499,78 @@ test("builds semantic manifests when referenced models and optional export setti
       saved_queries: { report: { name: "report", exports: [{ name: "default" }] } },
     });
     assert.deepEqual(withDefaults.saved_queries[0].exports, [{ name: "default", config: { export_as: "view", schema_name: null, alias: null } }]);
+  });
+});
+
+test("renders semantic relations and time spines with their own adapter quoting", async () => {
+  await projectFixture(async ({ write, discover }) => {
+    await write("models/calendar.sql", "select 1 as date_day");
+    const discovered = await discover({
+      models: [
+        { name: "orders", config: { quoting: { identifier: true } } },
+        {
+          name: "calendar",
+          config: { quoting: { identifier: false } },
+          columns: [{ name: "date_day", granularity: "day" }],
+          time_spine: { standard_granularity_column: "date_day" },
+        },
+      ],
+      semantic_models: [{ name: "orders", model: "ref('orders')", measures: [{ name: "count", agg: "count" }] }],
+    });
+    discovered.nodes.find((node) => node.name === "orders").adapter = "snowflake";
+    discovered.nodes.find((node) => node.name === "calendar").adapter = "bigquery";
+    const createAdapter = (type) => {
+      const policies = [];
+      return {
+        type,
+        policies,
+        setProjectQuotingPolicy: (policy) => policies.push({ ...policy }),
+        renderRelation: (relation) => `${type}:${relation.identifier}:${policies.at(-1).identifier}`,
+      };
+    };
+    const snowflake = createAdapter("snowflake");
+    const bigquery = createAdapter("bigquery");
+    const manifest = buildManifest(discovered, { adapterType: "duckdb" });
+    const semantic = buildSemanticManifest(
+      discovered,
+      manifest,
+      undefined,
+      new Map([
+        ["snowflake", snowflake],
+        ["bigquery", bigquery],
+      ]),
+    );
+    assert.equal(semantic.semantic_models[0].node_relation.relation_name, "snowflake:orders:true");
+    assert.equal(semantic.project_configuration.time_spine_table_configurations[0].location, "bigquery:calendar:false");
+    for (const adapter of [snowflake, bigquery]) assert.deepEqual(adapter.policies.at(-1), adapter.policies[0]);
+  });
+});
+
+test("uses the default schema origin when static analysis configuration is empty", () =>
+  projectFixture(async ({ discover }) => {
+    for (const static_analysis_config of [null, {}, { schema_origin: null }]) {
+      const result = await discover({ models: [{ name: "orders", config: { static_analysis_config } }] });
+      assert.equal(result.nodes.find((node) => node.name === "orders").config.schemaOrigin, undefined);
+    }
+  }));
+
+test("resolves positional exposure versions and rejects conflicting schema origins", async () => {
+  await projectFixture(async ({ write, discover }) => {
+    await write("models/customer_v1.sql", "select 1 as id");
+    await write("models/customer_v2.sql", "select 2 as id");
+    const models = [{ name: "customer", latest_version: 2, versions: [{ v: 1 }, { v: 2 }] }];
+    const exposures = [
+      {
+        name: "customer_report",
+        type: "dashboard",
+        owner: { name: "Finance" },
+        depends_on: ["ref('analytics', 'customer', 1)", "ref('analytics', 'customer', '2')"],
+      },
+    ];
+    const discovered = await discover({ models, exposures });
+    assert.deepEqual(new Set(discovered.exposures[0].dependsOn), new Set(["model.analytics.customer.v1", "model.analytics.customer.v2"]));
+    await assert.rejects(discover({ models: [{ name: "orders", config: { schema_origin: "local", static_analysis_config: { schema_origin: "remote" } } }] }), {
+      code: "INVALID_SCHEMA_ORIGIN",
+    });
   });
 });

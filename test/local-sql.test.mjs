@@ -28,6 +28,12 @@ test("preserves comments and quoted text while translating nested calls", () => 
   assert.equal(translateLocalSqlToDuckDb("select safe_cast(a", "bigquery"), "select safe_cast(a");
 });
 
+test("ignores commas and parentheses inside comments when splitting function arguments", () => {
+  assert.equal(translateLocalSqlToDuckDb("select safe_divide(a /* , ) */ + 1, b)", "bigquery"), "select ((a /* , ) */ + 1) / NULLIF((b), 0))");
+  assert.equal(translateLocalSqlToDuckDb("select iff(a -- , )\n and b, c, d)", "snowflake"), "select (CASE WHEN a -- , )\n and b THEN c ELSE d END)");
+  assert.equal(translateLocalSqlToDuckDb("select safe_divide(a /* unfinished, )", "bigquery"), "select safe_divide(a /* unfinished, )");
+});
+
 test("translates BigQuery safe math, interval arithmetic, date parts, and formatting", () => {
   assert.equal(
     translateLocalSqlToDuckDb("select SAFE_CAST(value AS INT64), SAFE_DIVIDE(a, b)", "bigquery"),

@@ -168,3 +168,78 @@ test("selects metric parents and expands YAML child-parent operators", () => {
   const orphan = { ...stage, uniqueId: "metric.pkg.orphan", resourceType: "metric", name: "orphan", dependsOn: [] };
   assert.throws(() => new DependencyGraph([orphan]).select("metric:orphan"), { code: "SELECTION_EMPTY" });
 });
+
+test("combines nested selector lists, complements, and graph depths", () => {
+  const { graph, source, base, stage, mart, unit, metric, exposure } = fixture();
+  const named = new Map([
+    ["list", [{ tag: "daily" }, { exposure: "dashboard" }]],
+    ["complement", { exclude: [{ tag: "daily" }, { resource_type: "metric" }] }],
+    ["models", { intersection: [{ resource_type: "model" }, { exclude: { tag: "daily" } }], exclude: { fqn: "pkg.future" } }],
+    ["neighbors", { method: "fqn", value: "pkg.stage", parents: true, parents_depth: 1, children: true, children_depth: 1, indirect_selection: "buildable" }],
+    ["family", { method: "fqn", value: "pkg.stage", childrens_parents: true, children_depth: 1 }],
+    ["zero", { method: "fqn", value: "pkg.stage", parents: true, children: true, parents_depth: 0, children_depth: 0 }],
+  ]);
+  const select = (name) => graph.selectDetailed(`selector:${name}`, undefined, undefined, undefined, named);
+  const ids = (...nodes) => new Set(nodes.map((node) => node.uniqueId));
+  assert.deepEqual(select("list").ids, ids(base, stage, exposure));
+  const complement = select("complement").ids;
+  for (const node of [base, stage, metric]) assert.equal(complement.has(node.uniqueId), false);
+  assert.equal(complement.size, graph.nodes.size - 3);
+  assert.deepEqual(select("models").ids, ids(mart));
+  const neighbors = select("neighbors");
+  assert.deepEqual(neighbors.ids, ids(base, stage, mart, unit));
+  assert.ok(neighbors.criteria.some((criterion) => criterion.mode === "buildable"));
+  assert.deepEqual(select("family").ids, ids(source, base, stage, mart, unit));
+  assert.deepEqual(select("zero").ids, ids(stage));
+  for (const options of [{ parents: null }, { children: "yes" }, { parents: true, parents_depth: 0.5 }, { childrens_parents: true, children_depth: -1 }]) {
+    const invalid = new Map([["invalid", { method: "fqn", value: "pkg.stage", ...options }]]);
+    assert.throws(() => graph.select("selector:invalid", undefined, undefined, undefined, invalid), { code: "INVALID_SELECTOR_YAML" });
+  }
+});
+
+test("selects unit tests by qualified names and expands unbounded parents", () => {
+  const { graph, source, base, stage, unit } = fixture();
+  for (const selector of ["unit_test:pkg.stage_case", "unit_test:unit_test.pkg.stage_case"]) {
+    assert.deepEqual([...graph.select(selector)], [unit.uniqueId]);
+  }
+  for (const parents_depth of [undefined, null]) {
+    const named = new Map([["upstream", { method: "fqn", value: "pkg.stage", parents: true, parents_depth }]]);
+    assert.deepEqual(
+      [...graph.select("selector:upstream", undefined, undefined, undefined, named)].sort(),
+      [base.uniqueId, source.uniqueId, stage.uniqueId].sort(),
+    );
+  }
+});
+
+test("rejects missing or conflicting named selector definitions", () => {
+  const { graph } = fixture();
+  for (const definition of [undefined, null, 42, { union: [], method: "tag", value: "daily" }, { intersection: [], method: "tag" }]) {
+    const named = new Map([["invalid", { definition }]]);
+    assert.throws(() => graph.select("selector:invalid", undefined, undefined, undefined, named), { code: "INVALID_SELECTOR_YAML" });
+  }
+});
+
+test("selects lexical model versions and traverses nested config values", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const versions = ["alpha", "beta", "gamma"].map((version) => ({
+    uniqueId: `model.pkg.orders.${version}`,
+    resourceType: "model",
+    name: "orders",
+    packageName: "pkg",
+    path: `models/orders_${version}.sql`,
+    fqn: ["pkg", "orders", version],
+    tags: [],
+    dependsOn: [],
+    version,
+    latestVersion: "beta",
+    versionOrder: "lexical",
+    config: { meta: { team: version === "alpha" ? ["finance", "data"] : null } },
+  }));
+  const graph = new DependencyGraph(versions);
+  assert.deepEqual([...graph.select("version:old")], [versions[0].uniqueId]);
+  assert.deepEqual([...graph.select("version:prerelease")], [versions[2].uniqueId]);
+  assert.deepEqual([...graph.select("config.meta.team:finance")], [versions[0].uniqueId]);
+  assert.deepEqual([...graph.select("config.meta.team.name:finance")], []);
+  const named = new Map([["invalid", { method: "tag", value: "daily", typo: true }]]);
+  assert.throws(() => graph.select("selector:invalid", undefined, undefined, undefined, named), { code: "INVALID_SELECTOR_YAML" });
+});

@@ -273,3 +273,35 @@ test("preserves all node hashes in SQL and seed requests", () => {
     assert.equal(request.is_defer_to_profile, true);
   }
 });
+
+test("uses the adapter name for State requests without a known SQL dialect", () => {
+  const node = { ...model({ config: { uniqueKey: ["id"] } }), database: null, schema: "" };
+  const customProfile = { ...profile(), adapterType: "custom_warehouse", database: undefined };
+  const common = {
+    node,
+    profile: customProfile,
+    project: project(),
+    targetTable: "main.orders",
+    nodeHash: nodeHash(),
+    deferTo: "prod",
+    deferEnabled: false,
+  };
+  const sql = buildStateSqlRequest({
+    ...common,
+    materialized: "incremental",
+    fullRefresh: false,
+    incrementalStrategy: "merge",
+    sql: "select 1 as id",
+    tables: [],
+    queryDependencies: [],
+    resolveNode: () => undefined,
+    defaultCompareUnrenderedCode: false,
+  });
+  const values = buildStateValuesRequest(common);
+  assert.equal(sql.execution_type, "MERGE");
+  assert.equal(sql.default_schema, "main");
+  for (const request of [sql, values]) {
+    assert.equal(request.dialect, "custom_warehouse");
+    assert.equal(request.default_catalog, "");
+  }
+});

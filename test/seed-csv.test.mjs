@@ -13,11 +13,11 @@ import {
 
 test("parses quoted delimiters, escaped quotes, multiline values, and a byte-order mark", () => {
   assert.deepEqual(parseSeedCsvRows("", ",", '"', '"'), []);
-  const rows = parseSeedCsvRows('\uFEFFid,name\r\n1,"Ada, Lovelace"\r\n2,"Ada ""A"" Lovelace"\r\n3,"Line one\nLine two"', ",", '"', '"');
+  const rows = parseSeedCsvRows('\uFEFFid,name\r\n1,"User01, Lovelace"\r\n2,"User01 ""A"" Lovelace"\r\n3,"Line one\nLine two"', ",", '"', '"');
   assert.deepEqual(rows, [
     ["id", "name"],
-    ["1", "Ada, Lovelace"],
-    ["2", 'Ada "A" Lovelace'],
+    ["1", "User01, Lovelace"],
+    ["2", 'User01 "A" Lovelace'],
     ["3", "Line one\nLine two"],
   ]);
 });
@@ -25,24 +25,24 @@ test("parses quoted delimiters, escaped quotes, multiline values, and a byte-ord
 test("trims trailing empty header columns and matching empty row values", () => {
   const rows = [
     ["id", "name", ""],
-    ["1", "Ada", ""],
-    ["2", "Lin", "", ""],
+    ["1", "User01", ""],
+    ["2", "User17", "", ""],
   ];
   assert.equal(trimTrailingEmptySeedColumns(rows, true), true);
   assert.deepEqual(rows, [
     ["id", "name"],
-    ["1", "Ada"],
-    ["2", "Lin"],
+    ["1", "User01"],
+    ["2", "User17"],
   ]);
 });
 
 test("normalizes trailing empty columns while preserving CRLF line endings", () => {
-  assert.equal(normalizeSeedCsv("id,name,\r\n1,Ada,\r\n", ",", '"', '"'), "id,name\r\n1,Ada\r\n");
-  assert.equal(normalizeSeedCsv("id,name\n1,Ada\n", ",", '"', '"'), undefined);
+  assert.equal(normalizeSeedCsv("id,name,\r\n1,User01,\r\n", ",", '"', '"'), "id,name\r\n1,User01\r\n");
+  assert.equal(normalizeSeedCsv("id,name\n1,User01\n", ",", '"', '"'), undefined);
 });
 
 test("rejects an unclosed quoted field and empty delimiter settings", () => {
-  assert.throws(() => parseSeedCsvRows('id,name\n1,"Ada', ",", '"', '"'), { code: "INVALID_SEED_CSV" });
+  assert.throws(() => parseSeedCsvRows('id,name\n1,"User01', ",", '"', '"'), { code: "INVALID_SEED_CSV" });
   assert.throws(() => parseSeedCsvRows("id,name", "", '"', '"'), { code: "INVALID_SEED_CSV" });
 });
 
@@ -52,9 +52,9 @@ test("parses custom escapes, multi-character tokens, empty records, and trailing
     ["a", "b", ""],
     ["1", "2", ""],
   ]);
-  assert.deepEqual(parseSeedCsvRows("id;name\n1;'Ada\\'Lovelace'", ";", "'", "\\"), [
+  assert.deepEqual(parseSeedCsvRows("id;name\n1;'User01\\'Lovelace'", ";", "'", "\\"), [
     ["id", "name"],
-    ["1", "Ada'Lovelace"],
+    ["1", "User01'Lovelace"],
   ]);
   assert.deepEqual(parseSeedCsvRows("left||right\n##a||b##||##c\\##d##", "||", "##", "\\"), [
     ["left", "right"],
@@ -109,11 +109,11 @@ test("detects trailing seed columns in streamed files across chunk boundaries", 
   const filePath = join(directory, "seed.csv");
   await writeFile(filePath, "");
   assert.equal(await seedCsvNeedsNormalization(filePath, ",", '"', '"'), false);
-  await writeFile(filePath, "id,name,\r\n1,Ada,\r\n");
+  await writeFile(filePath, "id,name,\r\n1,User01,\r\n");
   assert.equal(await seedCsvNeedsNormalization(filePath, ",", '"', '"'), true);
-  await writeFile(filePath, "id,name\n1,Ada\n");
+  await writeFile(filePath, "id,name\n1,User01\n");
   assert.equal(await seedCsvNeedsNormalization(filePath, ",", '"', '"'), false);
-  await writeFile(filePath, 'id,name\n1,"Ada, Lovelace"\n2,"Line 1\nLine 2"\n');
+  await writeFile(filePath, 'id,name\n1,"User01, Lovelace"\n2,"Line 1\nLine 2"\n');
   assert.equal(await seedCsvNeedsNormalization(filePath, ",", '"', '"'), false);
   assert.equal(await seedCsvNeedsNormalization(filePath, "", '"', '"'), false);
 

@@ -181,6 +181,38 @@ test("renders optional documentation metadata and multiple exposure contacts", a
     }
   }));
 
+test("renders an empty project and resources with minimal documentation", async () =>
+  fixture(async ({ root, write, project }) => {
+    await Promise.all(["models/orders.sql", "models/schema.yml", "models/overview.md"].map((file) => rm(path.join(root, file))));
+    const empty = documentationHtml(project, await discoverProject(project, { partialParse: false }));
+    for (const message of [
+      "No documented resources were found.",
+      "No semantic models were defined.",
+      "No metrics were defined.",
+      "No saved queries were defined.",
+      "No exposures were defined.",
+    ]) {
+      assert.ok(empty.includes(message));
+    }
+    assert.doesNotMatch(empty, /<div class="overview">/);
+
+    await write("models/orders.sql", "select 1 as id");
+    await write(
+      "models/schema.yml",
+      JSON.stringify({
+        version: 2,
+        models: [{ name: "orders", columns: [{ name: "id" }] }],
+        sources: [{ name: "raw", tables: [{ name: "events" }] }],
+        exposures: [{ name: "dashboard", type: "dashboard", owner: { name: "Finance" }, depends_on: [] }],
+      }),
+    );
+    const html = documentationHtml(project, await discoverProject(project, { partialParse: false }));
+    assert.match(html, /<li><code>id<\/code><\/li>/);
+    assert.match(html, /<h2>events<\/h2>/);
+    assert.match(html, /<p class="relation">Finance<\/p>/);
+    assert.doesNotMatch(html, /Orders &lt;safe&gt;/);
+  }));
+
 test("copies project assets and synchronizes documentation artifacts", async () =>
   fixture(async ({ root, write, project }) => {
     await write(".dbtignore", "assets/ignored.txt\n");
@@ -368,6 +400,124 @@ test("renders the static and interactive documentation pages with escaped projec
   assert.match(interactivePage, /<h1 id="project-name">sales &amp; operations<\/h1>/);
 });
 
+test("renders optional resource details and escapes documentation content", () => {
+  const project = { config: { name: "analytics" } };
+  const discovered = {
+    docs: [{ packageName: "analytics", name: "__overview__", contents: "# Overview\n\n- First & second\n- Third\n\nLine one\nLine two" }],
+    nodes: [
+      {
+        resourceType: "model",
+        packageName: "analytics",
+        uniqueId: "model.analytics.orders",
+        name: "orders",
+        database: "warehouse",
+        schema: "sales",
+        alias: "orders",
+        description: "Orders <daily>",
+        columns: [{ name: "id", dataType: "INTEGER", description: "Order ID" }],
+        dependsOn: ["source.analytics.raw.orders"],
+      },
+      {
+        resourceType: "model",
+        packageName: "analytics",
+        uniqueId: "model.analytics.empty",
+        name: "empty",
+        schema: "sales",
+        alias: "empty",
+        columns: [],
+        dependsOn: [],
+      },
+    ],
+    sources: [
+      {
+        resourceType: "source",
+        packageName: "analytics",
+        uniqueId: "source.analytics.raw.orders",
+        name: "orders",
+        schema: "raw",
+        alias: "orders",
+        columns: [],
+      },
+    ],
+    exposures: [
+      {
+        uniqueId: "exposure.analytics.dashboard",
+        type: "dashboard",
+        packageName: "analytics",
+        name: "dashboard",
+        owner: { name: "Finance", email: ["a@example.com", "b@example.com"] },
+        label: "Sales & trends",
+        maturity: "high",
+        url: "https://example.com",
+        description: "Dashboard details",
+        dependsOn: ["model.analytics.orders"],
+      },
+      { uniqueId: "exposure.analytics.draft", type: "analysis", packageName: "analytics", name: "draft", owner: {}, dependsOn: [] },
+    ],
+    semanticModels: [
+      {
+        uniqueId: "semantic_model.analytics.orders",
+        packageName: "analytics",
+        name: "orders",
+        modelName: "orders",
+        description: "Order semantics",
+        entities: [{ name: "order", type: "primary" }],
+        dimensions: [{ name: "status", type: "categorical", description: "Status & state" }],
+        measures: [{ name: "total" }],
+        dependsOn: ["model.analytics.orders"],
+      },
+    ],
+    metrics: [
+      {
+        uniqueId: "metric.analytics.total",
+        packageName: "analytics",
+        name: "total",
+        type: "simple",
+        definition: { agg: "sum" },
+        label: "Total sales",
+        description: "Sales total",
+        dependsOn: ["semantic_model.analytics.orders"],
+      },
+      { uniqueId: "metric.analytics.count", packageName: "analytics", name: "count", type: "simple", definition: {}, dependsOn: [] },
+    ],
+    savedQueries: [
+      {
+        uniqueId: "saved_query.analytics.sales",
+        packageName: "analytics",
+        name: "sales",
+        label: "Sales report",
+        description: "Daily report",
+        metricNames: ["total"],
+        exports: [
+          { name: "sales_table", config: { export_as: "table" } },
+          { name: "sales_view", config: {} },
+        ],
+        dependsOn: ["metric.analytics.total"],
+      },
+      { uniqueId: "saved_query.analytics.empty", packageName: "analytics", name: "empty", metricNames: [], exports: [], dependsOn: [] },
+    ],
+  };
+  const html = documentationHtml(project, discovered);
+  for (const fragment of [
+    "<h1>Overview</h1>",
+    "<ul><li>First &amp; second</li><li>Third</li></ul>",
+    "<p>Line one<br>Line two</p>",
+    "warehouse.sales.orders",
+    "<span>INTEGER</span>",
+    "Orders &lt;daily&gt;",
+    'href="#source.analytics.raw.orders"',
+    "Finance · a@example.com · b@example.com",
+    "Sales &amp; trends",
+    "Maturity: high",
+    "Status &amp; state",
+    "Aggregation: sum",
+    "<li><code>sales_table</code> · table</li><li><code>sales_view</code></li>",
+    'href="#metric.analytics.total"',
+  ])
+    assert.ok(html.includes(fragment), fragment);
+  assert.match(html, /<article id="model\.analytics\.empty">[\s\S]*?<\/article>/);
+});
+
 test("copies documentation artifacts and synchronizes an index from inside its target", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-docs-site-test-"));
   try {
@@ -399,6 +549,33 @@ test("copies documentation artifacts and synchronizes an index from inside its t
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("regenerates and serves documentation without a warehouse profile", async (t) =>
+  fixture(async ({ root }) => {
+    let server;
+    const listen = Server.prototype.listen;
+    t.mock.method(Server.prototype, "listen", function (_port, host, callback) {
+      server = this;
+      return listen.call(this, 0, host, callback);
+    });
+    t.mock.method(console, "log", () => {});
+    try {
+      const result = await new DbtRunner().invoke(["docs", "serve", "--no-open", "--port", "12345"], {
+        projectDirectory: root,
+        profilesDirectory: path.join(root, "missing-profiles"),
+        sendAnonymousUsageStats: false,
+      });
+      assert.equal(result.exitCode, 0, result.exception?.message);
+      const target = path.join(root, "target");
+      const manifest = JSON.parse(await readFile(path.join(target, "manifest.json"), "utf8"));
+      assert.ok(manifest.nodes["model.analytics.orders"]);
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/index/dbt.models.parquet`);
+      assert.equal(response.status, 200);
+      assert.ok((await response.arrayBuffer()).byteLength > 0);
+    } finally {
+      if (server?.listening) await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
+  }));
 
 test("generates and serves a documentation site from a temporary DuckDB project", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-docs-generate-e2e-"));
@@ -539,3 +716,28 @@ test("resolves documentation server settings from environment and command option
       }
     }
   }));
+
+test("surfaces filesystem errors while checking documentation artifacts", { skip: process.platform === "win32" }, async () =>
+  fixture(async ({ root, write, project, discovered }) => {
+    let regenerated = 0;
+    const dependencies = {
+      async regenerate() {
+        regenerated++;
+      },
+      writeJsonEnabled: () => false,
+    };
+    for (const [targetPath, failingFile] of [
+      ["index-error", "index.html"],
+      ["manifest-error", "manifest.json"],
+      ["asset-error", "assets/app.js"],
+    ]) {
+      if (failingFile !== "index.html") await write(`${targetPath}/index.html`, "current");
+      const link = path.join(root, targetPath, failingFile);
+      await mkdir(path.dirname(link), { recursive: true });
+      await symlink(path.basename(link), link);
+      await assert.rejects(serveDocumentation({ project, discovered, args: { targetPath, noOpen: true } }, dependencies), { code: "ELOOP" });
+    }
+    assert.equal(regenerated, 0);
+    await assert.rejects(copyDocumentationArtifacts(path.join(root, "index-error"), path.join(root, "published")), { code: "ELOOP" });
+  }),
+);

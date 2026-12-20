@@ -43,3 +43,32 @@ test("routes CLI entry points and reports usage errors", async () => {
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("redacts secrets when executable entry points report errors", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "dbt-entrypoint-errors-"));
+  const previous = { cwd: process.cwd(), argv: process.argv, exitCode: process.exitCode, secret: process.env.DBT_ENV_SECRET_TEST };
+  const errors = [];
+  const report = t.mock.method(console, "error", (message) => errors.push(message));
+  try {
+    process.chdir(cwd);
+    process.env.DBT_ENV_SECRET_TEST = "sentinel-secret";
+    for (const [file, argument] of [
+      ["cli", "--invalid-sentinel-secret"],
+      ["snowflake-cli", "invalid-sentinel-secret"],
+    ]) {
+      process.argv = [process.execPath, file, argument];
+      await import(new URL(`../dist/${file}.js?error-reporting`, import.meta.url));
+      assert.equal(process.exitCode, 2);
+      assert.match(errors.at(-1), /Error \[CLI_USAGE\].*\*{5}/);
+      assert.doesNotMatch(errors.at(-1), /sentinel-secret/);
+    }
+  } finally {
+    report.mock.restore();
+    process.chdir(previous.cwd);
+    process.argv = previous.argv;
+    process.exitCode = previous.exitCode;
+    if (previous.secret === undefined) delete process.env.DBT_ENV_SECRET_TEST;
+    else process.env.DBT_ENV_SECRET_TEST = previous.secret;
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

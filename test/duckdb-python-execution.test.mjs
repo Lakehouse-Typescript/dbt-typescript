@@ -55,12 +55,12 @@ test("validates Python model destinations and reports missing interpreters", asy
   }
 });
 
-test("exports Python model inputs, imports results and reports interpreter errors", async () => {
+test("exports Python model inputs, imports results and reports interpreter errors", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-python-execution-"));
   const interpreter = path.join(root, "python-stub");
   const capture = path.join(root, "runner-config.json");
   const adapter = new DuckDbAdapter();
-  const relation = { schema: "main", identifier: "result" };
+  const relation = { identifier: "result" };
   try {
     await writeFile(
       interpreter,
@@ -69,6 +69,7 @@ test("exports Python model inputs, imports results and reports interpreter error
         "const fs = require('node:fs');",
         "const config = JSON.parse(fs.readFileSync(process.argv[4], 'utf8'));",
         `fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(config));`,
+        "if (config.modelCode === 'logging') { console.log('model output   '); console.error('warning: sample-secret'); }",
         "if (config.modelCode === 'missing-module') { console.error(\"No module named 'duckdb'\"); process.exit(1); }",
         "if (config.modelCode === 'failure') { console.error('model failed'); process.exit(1); }",
         "fs.copyFileSync(config.refs[0][1], config.outputPath);",
@@ -104,10 +105,32 @@ test("exports Python model inputs, imports results and reports interpreter error
     assert.equal(recorded.refs[0][1], recorded.sources[0][1]);
     assert.equal(recorded.thisPath, undefined);
     await assert.rejects(readFile(recorded.outputPath), { code: "ENOENT" });
+    const explicitRelation = { ...relation, schema: "main" };
+    await adapter.createPythonModel({ ...options, relation: explicitRelation, outputRelation: explicitRelation });
+    assert.deepEqual((await adapter.execute("select * from result", { fetch: true })).rows, [[42]]);
     await adapter.createPythonModel({ ...options, isIncremental: true });
     recorded = JSON.parse(await readFile(capture, "utf8"));
     assert.equal(recorded.isIncremental, true);
     assert.ok(recorded.thisPath);
+    const previousSecret = process.env.DBT_ENV_SECRET_PYTHON_TEST;
+    const stdout = [];
+    const stderr = [];
+    const log = t.mock.method(console, "log", (message) => stdout.push(message));
+    const write = t.mock.method(process.stderr, "write", (message) => {
+      stderr.push(String(message));
+      return true;
+    });
+    try {
+      process.env.DBT_ENV_SECRET_PYTHON_TEST = "sample-secret";
+      await adapter.createPythonModel({ ...options, code: "logging" });
+      assert.deepEqual(stdout, ["model output"]);
+      assert.deepEqual(stderr, ["warning: *****\n"]);
+    } finally {
+      log.mock.restore();
+      write.mock.restore();
+      if (previousSecret === undefined) delete process.env.DBT_ENV_SECRET_PYTHON_TEST;
+      else process.env.DBT_ENV_SECRET_PYTHON_TEST = previousSecret;
+    }
     for (const [code, message] of [
       ["missing-module", /requires the DuckDB Python package/],
       ["failure", /model failed/],

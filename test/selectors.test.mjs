@@ -108,3 +108,67 @@ test("returns no selectors when the project has no selector file", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("defers multiline selector defaults until a target is available", async () => {
+  await withProject(
+    ["selectors:", "  - name: production", "    default: >-", "      {{ target.name == 'prod' }}", "    definition: {method: tag, value: production}"].join(
+      "\n",
+    ),
+    async (root) => {
+      assert.deepEqual(await loadProjectSelectors(root, { resolveDefaults: false }), [
+        { name: "production", definition: { method: "tag", value: "production" } },
+      ]);
+      assert.equal((await loadProjectSelectors(root, { targetName: "prod" }))[0].default, true);
+      assert.equal((await loadProjectSelectors(root, { targetName: "dev" }))[0].default, undefined);
+    },
+  );
+});
+
+test("reports selector default rendering failures with the file path", async () => {
+  await withProject(
+    ["selectors:", "  - name: broken", '    default: "{{ missing() }}"', "    definition: {method: tag, value: production}"].join("\n"),
+    async (root) => {
+      await assert.rejects(
+        loadProjectSelectors(root, { targetName: "dev" }),
+        (error) => error.code === "INVALID_SELECTOR_YAML" && error.filePath === path.join(root, "selectors.yml") && /broken/.test(error.message),
+      );
+    },
+  );
+});
+
+test("protects quoted and folded defaults while preserving CRLF and marker text", async () => {
+  const marker = "__DBT_TYPESCRIPT_DEFERRED_SELECTOR_DEFAULT_";
+  const source = [
+    "selectors:",
+    "  - name: daily",
+    `    description: '${marker}'`,
+    `    default: "{{ target.name == 'prod' }}"`,
+    "    definition: {method: tag, value: daily}",
+    "  - name: weekly",
+    "    default: >-",
+    "      {{ target.name == 'staging' }}",
+    "",
+    "    definition: {method: tag, value: weekly}",
+    "  - name: local",
+    "    default: false",
+    "    definition: {method: tag, value: local}",
+  ].join("\r\n");
+  await withProject(source, async (root) => {
+    let renderedSource;
+    const selectors = await loadProjectSelectors(root, {
+      resolveDefaults: false,
+      render: (value) => {
+        renderedSource = value;
+        return value;
+      },
+    });
+    assert.equal(renderedSource.includes("target.name"), false);
+    assert.equal(renderedSource.includes(`${marker}_0__`), true);
+    assert.equal(renderedSource.split("\r\n").length, source.split("\r\n").length);
+    assert.deepEqual(selectors, [
+      { name: "daily", description: marker, definition: { method: "tag", value: "daily" } },
+      { name: "weekly", definition: { method: "tag", value: "weekly" } },
+      { name: "local", definition: { method: "tag", value: "local" } },
+    ]);
+  });
+});

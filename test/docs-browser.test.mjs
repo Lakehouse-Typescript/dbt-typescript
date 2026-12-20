@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { setImmediate as tick } from "node:timers/promises";
 
 class Element {
@@ -67,8 +70,9 @@ async function until(predicate) {
   }
   assert.fail("Browser view did not reach the expected state");
 }
+const startupMode = ["download", "connection", "empty"].includes(process.argv[2]) ? process.argv[2] : undefined;
 
-test("loads documentation, filters resources, and navigates lineage", async () => {
+test("loads documentation, filters resources, and navigates lineage", { skip: startupMode !== undefined }, async () => {
   const ids = ["resources", "filters", "details", "graph", "details-tab", "graph-tab", "status", "search", "project-name", "result-count"];
   const elements = Object.fromEntries(ids.map((id) => [id, new Element(id)]));
   elements.search = new HTMLInputElement("input");
@@ -266,5 +270,83 @@ test("loads documentation, filters resources, and navigates lineage", async () =
       if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
       else delete globalThis[key];
     }
+  }
+});
+
+async function runStartupScenario(mode) {
+  class Database {
+    async instantiate() {
+      if (mode === "download") throw new Error("WebAssembly unavailable");
+    }
+    async connect() {
+      if (mode === "connection") throw "index connection unavailable";
+      return {
+        query: async (sql) => ({
+          toArray: () => (sql.startsWith("DESCRIBE") ? [{ column_name: "description" }] : []),
+        }),
+      };
+    }
+    async registerFileURL() {}
+  }
+
+  const ids = ["resources", "filters", "details", "graph", "details-tab", "graph-tab", "status", "search", "project-name", "result-count"];
+  const elements = Object.fromEntries(ids.map((id) => [id, new Element(id)]));
+  elements.search = new HTMLInputElement("input");
+  elements.search.value = "";
+  elements["graph-tab"] = new HTMLButtonElement("button");
+  Object.assign(globalThis, {
+    document: {
+      currentScript: null,
+      title: "",
+      getElementById: (id) => elements[id],
+      createElement: (tag) => new Element(tag),
+      createElementNS: (_ns, tag) => new Element(tag),
+      createTextNode: (text) => ({ textContent: text }),
+    },
+    window: { location: { href: "https://docs.example.test/index.html" } },
+    Worker: class {},
+    HTMLInputElement,
+    HTMLButtonElement,
+    HTMLScriptElement,
+    __docsTestDatabase: Database,
+  });
+
+  const mockModule = "export const DuckDBDataProtocol = { HTTP: 1 }; export class ConsoleLogger {} export const AsyncDuckDB = globalThis.__docsTestDatabase;";
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "@duckdb/duckdb-wasm" && context.parentURL?.includes("/project/docs-browser.js")) {
+        return { url: `data:text/javascript,${encodeURIComponent(mockModule)}`, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    await import("../dist/project/docs-browser.js");
+    if (mode === "empty") {
+      await until(() => elements.status.textContent === "0 resources indexed");
+      assert.equal(elements["graph-tab"].disabled, false);
+      assert.match(elements.resources.content(), /No matching resources/);
+      elements["graph-tab"].dispatch("click");
+      await until(() => elements.status.textContent.includes("dependencies in the graph"));
+      assert.match(elements.graph.content(), /0 resources · 0 dependencies/);
+    } else {
+      const message = mode === "download" ? "WebAssembly unavailable" : "index connection unavailable";
+      await until(() => elements.status.textContent === message);
+      assert.match(elements.details.content(), /Project index unavailable.*Generate the documentation site/s);
+      assert.equal(elements["graph-tab"].disabled, true);
+    }
+  } finally {
+    hooks.deregister();
+  }
+}
+
+test("reports index startup failures and displays an empty project", async () => {
+  if (startupMode) {
+    await runStartupScenario(startupMode);
+    return;
+  }
+  const file = fileURLToPath(import.meta.url);
+  for (const scenario of ["download", "connection", "empty"]) {
+    await promisify(execFile)(process.execPath, [file, scenario]);
   }
 });

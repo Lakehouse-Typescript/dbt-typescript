@@ -20,7 +20,7 @@ test("loads a project seed and executes a project macro through the CLI process"
       path.join(projectDirectory, "dbt_project.yml"),
       ["name: seed_macro_e2e", "version: '1.0.0'", "config-version: 2", "profile: seed_macro_e2e"].join("\n"),
     );
-    await writeFile(path.join(projectDirectory, "seeds", "people.csv"), "id,name\n1,ada lovelace\n2,grace hopper\n");
+    await writeFile(path.join(projectDirectory, "seeds", "people.csv"), "id,name\n1,sample one\n2,sample two\n");
     await writeFile(path.join(projectDirectory, "macros", "uppercase.sql"), "{% macro uppercase(identifier) %}upper({{ identifier }}){% endmacro %}\n");
     await writeFile(
       path.join(projectDirectory, "models", "uppercase_people.sql"),
@@ -45,8 +45,8 @@ test("loads a project seed and executes a project macro through the CLI process"
       [cliPath, "show", "--inline", 'select id, normalized_name from "warehouse"."main"."uppercase_people" order by id', ...projectArgs],
       { cwd: projectDirectory },
     );
-    assert.match(shown.stdout, /ADA LOVELACE/);
-    assert.match(shown.stdout, /GRACE HOPPER/);
+    assert.match(shown.stdout, /SAMPLE ONE/);
+    assert.match(shown.stdout, /SAMPLE TWO/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

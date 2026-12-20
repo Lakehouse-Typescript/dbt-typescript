@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DBT_VERSION } from "../dist/core/version.js";
+import { StateTokenProvider } from "../dist/project/state-auth.js";
 import { StateServiceClient } from "../dist/project/state-service-client.js";
 
 const protoRoot = fileURLToPath(new URL("../dist/project/state-proto", import.meta.url));
@@ -268,4 +269,23 @@ test("includes cloud run identifiers in State request metadata", async () => {
     if (previous === undefined) delete process.env.DBT_CLOUD_RUN_ID;
     else process.env.DBT_CLOUD_RUN_ID = previous;
   }
+});
+
+test("includes authenticated State credentials in request metadata", async (t) => {
+  t.mock.method(grpc.credentials, "createSsl", () => grpc.credentials.createInsecure());
+  const authorization = t.mock.method(StateTokenProvider.prototype, "authorization", async () => ({
+    idToken: "test-token",
+    organizationId: "test-organization",
+  }));
+  await withServer({}, async ({ address, requests }) => {
+    const client = new StateServiceClient(options(address, { secure: true }));
+    try {
+      await client.validateClientVersion();
+      assert.equal(authorization.mock.callCount(), 1);
+      assert.deepEqual(requests[0].metadata.get("authorization"), ["Bearer test-token"]);
+      assert.deepEqual(requests[0].metadata.get("x-organization-id"), ["test-organization"]);
+    } finally {
+      client.close();
+    }
+  });
 });

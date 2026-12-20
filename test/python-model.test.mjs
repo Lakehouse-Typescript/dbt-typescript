@@ -139,3 +139,41 @@ second""",
     assert.throws(() => parsePythonModelConfig("dbt.config(value=" + value + ")"), { code: "INVALID_PYTHON_CONFIG" });
   }
 });
+
+test("reads grouped Python literals and rejects non-finite numbers and byte strings", () => {
+  assert.deepEqual(parsePythonModelConfig("dbt.config(values=((1), (), [1, (2)], {'#key': r'#value'}), nested={'a': (True)})"), {
+    values: [1, [], [1, 2], { "#key": "#value" }],
+    nested: { a: true },
+  });
+  for (const value of ["1e999", "-1e999", "b'bytes'", "['valid', 1e999]", "{'number': 1e999}"]) {
+    assert.throws(() => parsePythonModelConfig("dbt.config(value=" + value + ")"), { code: "INVALID_PYTHON_CONFIG" }, value);
+  }
+});
+
+test("reads parenthesized Python mapping keys and rejects non-string keys", () => {
+  assert.deepEqual(parsePythonModelConfig("dbt.config(meta={('owner'): 'analytics', ('tier'): 2})"), {
+    meta: { owner: "analytics", tier: 2 },
+  });
+  for (const key of ["[1]", "{'nested': 1}"]) {
+    assert.throws(() => parsePythonModelConfig("dbt.config(meta={" + key + ": 1})"), { code: "INVALID_PYTHON_CONFIG" });
+  }
+});
+
+test("ignores calls in trailing comments and quoted Python text", () => {
+  const source = `
+description = """dbt.config(materialized='view')
+dbt.ref('hidden')"""
+dbt.config(
+    materialized='table', # dbt.config(invalid=unknown) and )
+    meta={'note': '# retained'},
+)
+orders = dbt.ref(
+    'orders', # dbt.ref('hidden') and )
+    version=2,
+)
+events = dbt.source('raw', 'events') # dbt.source('ignored', 'table')`;
+  assert.deepEqual(parsePythonModelConfig(source), { materialized: "table", meta: { note: "# retained" } });
+  assert.equal(pythonModelReferenceTemplate(source), '{{ ref("orders", version=2) }}\n{{ source("raw", "events") }}');
+  assert.deepEqual(parsePythonModelConfig('value = """unfinished dbt.config(hidden=True)'), {});
+  assert.equal(pythonModelReferenceTemplate('value = \'unfinished dbt.ref("hidden")'), "");
+});

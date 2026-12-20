@@ -45,6 +45,40 @@ const snapshot = (config = {}) => ({
   config: { strategy: "timestamp", unique_key: "id", updated_at: "changed_at", ...config },
 });
 
+test("reports an unknown snapshot format when warehouse metadata omits it", async () => {
+  for (const warehouse of ["spark", "databricks"]) {
+    const adapter = new SnapshotAdapter(warehouse);
+    adapter.provider = undefined;
+    await assert.rejects(
+      adapter.createSnapshot(snapshot({ file_format: "delta" })),
+      (error) => error.code === "UNSUPPORTED_SNAPSHOT_FORMAT" && /unknown/.test(error.message),
+    );
+    assert.ok(adapter.statements.some((sql) => sql.startsWith("DESCRIBE TABLE EXTENDED")));
+    assert.ok(!adapter.statements.some((sql) => sql.startsWith("MERGE")));
+  }
+});
+
+test("creates snapshot schemas from the relation or profile when names are unqualified", async () => {
+  for (const [schema, profileSchema, expected] of [
+    ["archive", "sales", "archive"],
+    [undefined, "sales", "sales"],
+    [undefined, undefined, "default"],
+  ]) {
+    for (const exists of [false, true]) {
+      const adapter = new SnapshotAdapter("trino");
+      adapter.exists = exists;
+      if (profileSchema) adapter.profile = { database: "warehouse", schema: profileSchema, target: {} };
+      const schemas = [];
+      adapter.createSchema = async (name) => schemas.push(name);
+      const target = { identifier: "history", ...(schema ? { schema } : {}) };
+      await adapter.createSnapshot({ ...snapshot(), relation: target });
+      assert.deepEqual(schemas, [expected]);
+      const renderedTarget = schema || profileSchema ? `"${expected}"."history"` : '"history"';
+      assert.ok(adapter.statements.some((sql) => sql.includes(renderedTarget)));
+    }
+  }
+});
+
 test("creates initial snapshots with custom metadata and validates the source", async () => {
   const adapter = new SnapshotAdapter("trino");
   adapter.exists = false;
@@ -233,6 +267,34 @@ test("keeps the Athena snapshot backup when restoration fails", async () => {
   assert.ok(operations.some(([kind, name]) => kind === "drop" && name === renames[1][1]));
   assert.ok(!operations.some(([kind, name]) => kind === "drop" && name === renames[0][2]));
   assert.ok(!operations.some(([kind]) => kind === "delete"));
+});
+
+test("preserves Athena snapshot outcomes when staging cleanup fails", async () => {
+  for (const failPromotion of [false, true]) {
+    const adapter = new SnapshotAdapter("athena");
+    adapter.profile = { database: "AwsDataCatalog", schema: "sales", target: { s3_data_dir: "s3://bucket/data", native_drop: true } };
+    const execute = adapter.execute.bind(adapter);
+    adapter.execute = async (sql) => {
+      const result = await execute(sql);
+      return sql.startsWith("SHOW CREATE TABLE") ? { ...result, rows: [["CREATE EXTERNAL TABLE history"]] } : result;
+    };
+    const failure = new Error("promotion failed");
+    const renames = [];
+    const drops = [];
+    adapter.renameRelation = async (from, to) => {
+      renames.push([from.identifier, to.identifier]);
+      if (failPromotion && to.identifier === "history" && !from.identifier.startsWith("__dbt_snapshot_backup_")) throw failure;
+    };
+    adapter.dropRelation = async (target) => {
+      drops.push(target.identifier);
+      if (!target.identifier.startsWith("__dbt_snapshot_backup_")) throw new Error("cleanup failed");
+    };
+    const run = () => adapter.createSnapshot(snapshot({ s3_data_dir: "s3://bucket/data" }));
+    if (failPromotion) await assert.rejects(run(), (error) => error === failure);
+    else await run();
+    assert.equal(renames.length, failPromotion ? 3 : 2);
+    assert.ok(drops.some((name) => name.startsWith("__dbt_snapshot_") && !name.startsWith("__dbt_snapshot_backup_")));
+  }
 });
 
 test("keeps the ClickHouse snapshot backup when promotion and restoration fail", async () => {

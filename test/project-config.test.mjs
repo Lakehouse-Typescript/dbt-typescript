@@ -108,6 +108,21 @@ test("validates project structure and variable sources", () =>
     assert.equal((await loadProject(root)).config.modelConfig.example["+schema"], 2);
     await writeFile(vars, "vars: [");
     await assert.rejects(loadProject(root), { code: "INVALID_PROJECT_YAML" });
+    await rm(vars);
+    await mkdir(vars);
+    await assert.rejects(loadProject(root), (error) => ["EISDIR", "EPERM", "EACCES"].includes(error.code));
+  }));
+
+test("requires a mapping at the root of the project file", () =>
+  fixture(async ({ root, write }) => {
+    for (const source of ["", "null\n", "example\n", "- example\n"]) {
+      await write(source);
+      await assert.rejects(loadProject(root), {
+        code: "INVALID_PROJECT_CONFIG",
+        filePath: path.join(root, "dbt_project.yml"),
+        message: /must contain a YAML mapping/,
+      });
+    }
   }));
 
 test("validates flag types and version check precedence", () =>
@@ -279,3 +294,27 @@ test("validates adapter flag schemas and query comment settings", () =>
     const project = await loadProject(root, { target: { schema: "sales" } });
     assert.equal(project.config.modelConfig.example["+schema"], "sales");
   }));
+
+test("accepts single project paths and validates standalone variables", () =>
+  fixture(async ({ root, write, config }) => {
+    await write(config({ "model-paths": "models/core", "macro-paths": "macros/shared", "clean-targets": "build" }));
+    const varsPath = path.join(root, "vars.yml");
+    await writeFile(varsPath, "");
+    const project = await loadProject(root);
+    assert.deepEqual(project.config.modelPaths, ["models/core"]);
+    assert.deepEqual(project.config.macroPaths, ["macros/shared"]);
+    assert.deepEqual(project.config.cleanTargets, ["build"]);
+    assert.deepEqual(project.config.vars, {});
+    for (const source of ["[]", "hello", "vars: []", "vars: null"]) {
+      await writeFile(varsPath, source);
+      await assert.rejects(loadProject(root), { code: "INVALID_PROJECT_CONFIG" }, source);
+    }
+  }));
+
+test("validates values against adapter-declared flag types", () => {
+  const types = { custom_text: "string", custom_list: "string-list", custom_count: "integer", custom_options: "mapping" };
+  assert.doesNotThrow(() => validateDbtFlags({ custom_text: "value", custom_list: ["a"], custom_count: 3, custom_options: {} }, "project", types));
+  for (const flags of [{ custom_text: 3 }, { custom_list: ["a", 3] }, { custom_count: 1.5 }, { custom_options: [] }]) {
+    assert.throws(() => validateDbtFlags(flags, "project", types), { code: "INVALID_PROJECT_CONFIG" });
+  }
+});

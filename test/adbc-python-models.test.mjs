@@ -94,7 +94,10 @@ test("validates Python configurations for supported warehouses", async () => {
     [{ packages: "bad" }, "INVALID_PYTHON_CONFIG"],
     [{ packages: ["pandas"] }, "UNSUPPORTED_PYTHON_CONFIG"],
     [{ python_job_config: [] }, "INVALID_PYTHON_CONFIG"],
+    [{ python_job_config: null }, "INVALID_PYTHON_CONFIG"],
     [{ additional_libs: ["bad"] }, "INVALID_PYTHON_CONFIG"],
+    [{ additional_libs: [null] }, "INVALID_PYTHON_CONFIG"],
+    [{ additional_libs: [[]] }, "INVALID_PYTHON_CONFIG"],
     [{ python_job_config: { foo: true } }, "UNSUPPORTED_PYTHON_CONFIG"],
     [{ timeout: -1 }, "INVALID_PYTHON_CONFIG"],
   ])
@@ -110,6 +113,16 @@ test("requires a connected profile for warehouse Python models", async () => {
       false,
     );
   }
+});
+
+test("defaults BigQuery Python submissions to Dataproc", async () => {
+  const adapter = new RecordingAdapter("bigquery");
+  adapter.profile = { database: "warehouse", schema: "sales", target: {} };
+  await assert.rejects(
+    adapter.createPythonModel(model()),
+    (error) => error.code === "INVALID_PROFILE" && /BigQuery Python models require gcs_bucket/.test(error.message),
+  );
+  assert.ok(adapter.statements[0].startsWith("CREATE SCHEMA"));
 });
 
 test("submits Databricks commands and destroys contexts on success and failure", async (t) => {
@@ -137,6 +150,11 @@ test("submits Databricks commands and destroys contexts on success and failure",
   );
   assert.equal(calls[0].body.clusterId, "cluster");
   assert.match(calls[2].body.command, /orders_tmp/);
+  const { outputRelation: _outputRelation, ...withoutStaging } = model();
+  calls.length = 0;
+  await adapter.createPythonModel(withoutStaging);
+  assert.match(calls[2].body.command, /orders/);
+  assert.doesNotMatch(calls[2].body.command, /orders_tmp/);
   fail = true;
   calls.length = 0;
   await assert.rejects(adapter.createPythonModel(model()), { code: "DATABRICKS_PYTHON_MODEL_FAILED" });
@@ -180,6 +198,13 @@ test("routes Databricks notebook and job submissions through the workspace API",
     assert.ok(submitted, method);
     if (method === "job_cluster") assert.equal(submitted.body.tasks[0].new_cluster.num_workers, 1);
   }
+  const { outputRelation: _outputRelation, ...withoutStaging } = model({ submission_method: "serverless_cluster" });
+  requests.length = 0;
+  await adapter.createPythonModel(withoutStaging);
+  const notebook = requests.find((request) => request.endpoint === "/api/2.0/workspace/import");
+  const code = Buffer.from(notebook.body.content, "base64").toString("utf8");
+  assert.match(code, /orders/);
+  assert.doesNotMatch(code, /orders_tmp/);
 });
 
 test("reuses paginated workflow jobs and cancels runs at their deadline", async (t) => {
@@ -228,7 +253,12 @@ test("cleans up Databricks contexts after submission errors", async (t) => {
     endpoints.push(endpoint);
     const responses = {
       "/api/1.2/contexts/create": scenario === "missing_context" ? {} : { contextId: "context" },
-      "/api/1.2/contexts/status": scenario === "context_error" ? { status: "Error", error: "unavailable" } : { status: "Running" },
+      "/api/1.2/contexts/status":
+        scenario === "context_error"
+          ? { status: "Error", error: "unavailable" }
+          : scenario === "empty_context_error"
+            ? { status: "Error" }
+            : { status: "Running" },
       "/api/1.2/commands/execute": scenario === "missing_command" ? {} : { commandId: "command" },
       "/api/1.2/commands/status": { status: "Finished", results: { resultType: "error", cause: "model failed" } },
     };
@@ -237,6 +267,7 @@ test("cleans up Databricks contexts after submission errors", async (t) => {
   for (const [name, code, destroyed] of [
     ["missing_context", "DATABRICKS_PYTHON_SUBMISSION_FAILED", false],
     ["context_error", "DATABRICKS_PYTHON_SUBMISSION_FAILED", true],
+    ["empty_context_error", "DATABRICKS_PYTHON_SUBMISSION_FAILED", true],
     ["missing_command", "DATABRICKS_PYTHON_SUBMISSION_FAILED", true],
     ["finished_error", "DATABRICKS_PYTHON_MODEL_FAILED", true],
   ]) {
@@ -309,10 +340,47 @@ test("cancels a Databricks command when its deadline expires", async (t) => {
   assert.deepEqual(calls.slice(-2), ["/api/1.2/commands/cancel", "/api/1.2/contexts/destroy"]);
 });
 
+test("expires Databricks polling when the deadline passes during a wait", async (t) => {
+  const adapter = new RecordingAdapter("databricks");
+  adapter.profile = { target: { host: "workspace.example.test", token: "test-token", cluster_id: "cluster" } };
+  const calls = [];
+  let now = 0;
+  let pending = "context";
+  const schedule = globalThis.setTimeout;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) =>
+    delay === 1000
+      ? schedule(() => {
+          now = 1001;
+          callback(...args);
+        }, 0)
+      : schedule(callback, delay, ...args),
+  );
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const endpoint = new URL(url).pathname;
+    calls.push(endpoint);
+    const responses = {
+      "/api/1.2/contexts/create": { id: "context" },
+      "/api/1.2/contexts/status": { status: pending === "context" ? "Pending" : "Running" },
+      "/api/1.2/commands/execute": { id: "command" },
+      "/api/1.2/commands/status": { status: "Running" },
+    };
+    return Response.json(responses[endpoint] ?? {});
+  });
+  for (pending of ["context", "command"]) {
+    now = 0;
+    calls.length = 0;
+    await assert.rejects(adapter.createPythonModel(model({ timeout: 1 })), { code: "DATABRICKS_PYTHON_TIMEOUT" });
+    assert.equal(calls.at(-1), "/api/1.2/contexts/destroy");
+    assert.equal(calls.includes("/api/1.2/commands/cancel"), pending === "command");
+  }
+});
+
 test("cleans up a completed Databricks command without cancelling it", async (t) => {
   const adapter = new RecordingAdapter("databricks");
   adapter.profile = { target: { host: "workspace.example.test", token: "test-token", cluster: "cluster" } };
   const calls = [];
+  let detail = { cause: "bad model" };
   t.mock.method(globalThis, "fetch", async (url) => {
     const endpoint = new URL(url).pathname;
     calls.push(endpoint);
@@ -320,11 +388,18 @@ test("cleans up a completed Databricks command without cancelling it", async (t)
       "/api/1.2/contexts/create": { contextId: "context" },
       "/api/1.2/contexts/status": { status: "Running" },
       "/api/1.2/commands/execute": { commandId: "command" },
-      "/api/1.2/commands/status": { status: "Finished", results: { resultType: "error", cause: "bad model" } },
+      "/api/1.2/commands/status": { status: "Finished", results: { resultType: "error", ...detail } },
     };
     return Response.json(responses[endpoint] ?? {});
   });
   await assert.rejects(adapter.createPythonModel(model()), (error) => error.code === "DATABRICKS_PYTHON_MODEL_FAILED" && /bad model/.test(error.message));
+  assert.equal(calls.at(-1), "/api/1.2/contexts/destroy");
+  assert.ok(!calls.includes("/api/1.2/commands/cancel"));
+  detail = {};
+  await assert.rejects(
+    adapter.createPythonModel(model()),
+    (error) => error.code === "DATABRICKS_PYTHON_MODEL_FAILED" && /unknown Python error/.test(error.message),
+  );
   assert.equal(calls.at(-1), "/api/1.2/contexts/destroy");
   assert.ok(!calls.includes("/api/1.2/commands/cancel"));
 });

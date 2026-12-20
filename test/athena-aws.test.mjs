@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { mock, test } from "node:test";
 import { AthenaClient, GetWorkGroupCommand } from "@aws-sdk/client-athena";
 import { DeletePartitionCommand, GetPartitionCommand, GetTableCommand, UpdateTableCommand } from "@aws-sdk/client-glue";
 import { AddLFTagsToResourceCommand } from "@aws-sdk/client-lakeformation";
 import { DeleteObjectsCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
 import { AthenaAwsResources } from "../dist/adapter/adbc/athena-aws.js";
+import { AdbcAdapter } from "../dist/adapter/adbc/adbc-adapter.js";
 
 const relation = { databaseName: "analytics", tableName: "orders", catalogId: "catalog-1" };
 
@@ -30,6 +34,76 @@ test("builds credential profiles and validates access-key authentication", () =>
   regional.close();
   const named = new AthenaAwsResources({ profileName: "developer", region: "us-west-2" });
   named.close();
+});
+
+test("uses the configured Athena credentials for catalog and storage requests", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-athena-credentials-"));
+  const variables = ["AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"];
+  const previous = variables.map((name) => process.env[name]);
+  const adapters = [];
+  try {
+    const credentialsFile = path.join(root, "credentials");
+    await writeFile(credentialsFile, "[analytics]\naws_access_key_id = profile-key\naws_secret_access_key = profile-secret\n");
+    process.env.AWS_SHARED_CREDENTIALS_FILE = credentialsFile;
+    process.env.AWS_CONFIG_FILE = path.join(root, "config");
+
+    const disconnected = new AdbcAdapter("athena");
+    assert.throws(() => disconnected.modelMaterialization.athenaAws(), { code: "ADAPTER_NOT_CONNECTED" });
+    assert.throws(() => new AdbcAdapter("snowflake").modelMaterialization.athenaAws(), { code: "INVALID_ADAPTER_OPERATION" });
+
+    for (const [target, expected, region] of [
+      [
+        { aws_access_key_id: "direct-key", aws_secret_access_key: "direct-secret", aws_session_token: "session", aws_region: "us-east-1" },
+        { accessKeyId: "direct-key", secretAccessKey: "direct-secret", sessionToken: "session" },
+        "us-east-1",
+      ],
+      [
+        {
+          adbc_options: {
+            "athena.auth.type": "access_key",
+            "athena.auth.access_key.access_key_id": "option-key",
+            "athena.auth.access_key.secret_access_key": "option-secret",
+            "athena.aws.region": "eu-west-1",
+          },
+        },
+        { accessKeyId: "option-key", secretAccessKey: "option-secret" },
+        "eu-west-1",
+      ],
+      [
+        { adbcOptions: { "athena.auth.type": "profile", "athena.auth.profile.profile_name": "analytics" }, region_name: "us-west-2" },
+        { accessKeyId: "profile-key", secretAccessKey: "profile-secret" },
+        "us-west-2",
+      ],
+      [
+        { aws_profile_name: "analytics", aws_access_key_id: "ignored", aws_secret_access_key: "ignored" },
+        { accessKeyId: "profile-key", secretAccessKey: "profile-secret" },
+        undefined,
+      ],
+    ]) {
+      const adapter = new AdbcAdapter("athena");
+      adapters.push(adapter);
+      adapter.profile = { target };
+      const resources = adapter.modelMaterialization.athenaAws();
+      assert.equal(adapter.modelMaterialization.athenaAws(), resources);
+      for (const client of [resources.athena, resources.glue, resources.s3]) {
+        const actual = await client.config.credentials();
+        for (const [key, value] of Object.entries(expected)) assert.equal(actual[key], value);
+        if (region) assert.equal(await client.config.region(), region);
+      }
+    }
+
+    const incomplete = new AdbcAdapter("athena");
+    adapters.push(incomplete);
+    incomplete.profile = { target: { aws_access_key_id: "only-key" } };
+    assert.throws(() => incomplete.modelMaterialization.athenaAws(), { code: "INVALID_PROFILE" });
+  } finally {
+    await Promise.all(adapters.map((adapter) => adapter.close()));
+    for (const [index, name] of variables.entries()) {
+      if (previous[index] === undefined) delete process.env[name];
+      else process.env[name] = previous[index];
+    }
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("caches Athena workgroup output-location checks and retries failed checks", async () => {

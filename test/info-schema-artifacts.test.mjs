@@ -24,6 +24,7 @@ test("merges catalog columns and retains runtime history across invocations", as
     node.inferredColumns = [
       { name: "id", dataType: "INTEGER" },
       { name: "inferred", dataType: "VARCHAR" },
+      { name: "inferred_only", dataType: "BOOLEAN" },
     ];
     node.columnLineage = [
       { parentNodeUniqueId: "model.analytics.raw_orders", parentColumnName: "order_id", childNodeUniqueId: node.uniqueId, childColumnName: "id" },
@@ -33,8 +34,9 @@ test("merges catalog columns and retains runtime history across invocations", as
         [node.uniqueId]: {
           unique_id: node.uniqueId,
           columns: {
-            id: { name: "id", type: "BIGINT", index: 1, comment: "Order ID" },
+            id: { name: "id", type: "BIGINT", index: 1, comment: "Order ID", quote: true, granularity: "day", classifiers: ["primary_key"] },
             extra: { name: "extra", type: "VARCHAR", index: 2 },
+            inferred: { name: "inferred", type: "UNKNOWN" },
             unindexed: { name: "unindexed", type: "VARCHAR" },
           },
         },
@@ -73,8 +75,13 @@ test("merges catalog columns and retains runtime history across invocations", as
       ["extra", "VARCHAR", null],
       ["id", "BIGINT", "INTEGER"],
       ["inferred", null, "VARCHAR"],
+      ["inferred_only", null, "BOOLEAN"],
       ["unindexed", "VARCHAR", null],
     ]);
+    const inferredOnly = (await read("dbt.node_columns", "column_name, column_index, data_type")).find(([name]) => name === "inferred_only");
+    assert.deepEqual(inferredOnly, ["inferred_only", 5, "BOOLEAN"]);
+    const idMetadata = (await read("dbt.node_columns", "column_name, quote, granularity, classifiers, comment")).find(([name]) => name === "id");
+    assert.deepEqual(idMetadata, ["id", true, "day", ["primary_key"], "Order ID"]);
     const unindexed = (await read("dbt.node_columns", "column_name, column_index")).find(([name]) => name === "unindexed");
     assert.ok(unindexed[1] > 0);
     assert.deepEqual(await read("dbt.column_lineage", "parent_node_unique_id, parent_column_name, child_node_unique_id, child_column_name"), [

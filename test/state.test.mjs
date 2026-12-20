@@ -213,6 +213,24 @@ test("marks resources modified when a transitive macro is removed", () => {
   assert.deepEqual([...buildStateSelectors(current, previous).get("modified.macros")], [resource.unique_id]);
 });
 
+test("tracks newly dispatched macros for each resource adapter", () => {
+  const warehouse = model("warehouse");
+  const postgres = model("postgres");
+  postgres.adapter = "postgres";
+  for (const resource of [warehouse, postgres]) resource.depends_on.macros = ["macro.analytics.wrapper"];
+  const previous = manifest([warehouse, postgres]);
+  previous.macros = {
+    "macro.analytics.wrapper": { name: "wrapper", macro_sql: "{{ adapter.dispatch('calculate')() }}" },
+    "macro.analytics.default__calculate": { name: "default__calculate", macro_sql: "default calculation" },
+  };
+  const current = structuredClone(previous);
+  current.macros["macro.analytics.duckdb__calculate"] = { name: "duckdb__calculate", macro_sql: "DuckDB calculation" };
+
+  const selectors = buildStateSelectors(current, previous);
+  assert.deepEqual([...selectors.get("modified.macros")], [warehouse.unique_id]);
+  assert.deepEqual([...selectors.get("unmodified")], [postgres.unique_id]);
+});
+
 test("validates state result artifacts and ignores invalid freshness timestamps", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-results-"));
   try {
@@ -321,4 +339,34 @@ test("compares unrendered relation settings and normalizes configuration keys", 
   selectors = buildStateSelectors(manifest([current]), manifest([previous]));
   assert.equal(selectors.get("modified.relation").has(previous.unique_id), true);
   assert.equal(selectors.get("modified.configs").has(previous.unique_id), true);
+});
+
+test("compares sparse legacy manifests without metadata or macro sections", () => {
+  const modelId = "model.analytics.orders";
+  const sourceId = "source.analytics.raw.orders";
+  const previous = {
+    nodes: { [modelId]: { unique_id: modelId, resource_type: "model", name: "orders" }, invalid: null },
+    sources: { [sourceId]: { unique_id: sourceId, resource_type: "source", source_description: "Old description" } },
+  };
+  const current = structuredClone(previous);
+  current.sources[sourceId].source_description = "New description";
+  const selectors = buildStateSelectors(current, previous);
+  assert.deepEqual([...selectors.get("unmodified")], [modelId]);
+  assert.deepEqual([...selectors.get("modified.persisted_descriptions")], [sourceId]);
+  assert.deepEqual([...selectors.get("modified")], [sourceId]);
+});
+
+test("preserves absent and explicitly null databases in deferred relations", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-databases-"));
+  try {
+    const file = path.join(root, "manifest.json");
+    const missing = { unique_id: "model.analytics.missing", resource_type: "model", name: "missing" };
+    const explicitNull = { unique_id: "model.analytics.null", resource_type: "model", name: "null", database: null };
+    await writeFile(file, JSON.stringify({ nodes: { [missing.unique_id]: missing, [explicitNull.unique_id]: explicitNull } }));
+    const relations = await loadDeferredRelations(file);
+    assert.deepEqual(relations.get(missing.unique_id).relation, { identifier: "missing" });
+    assert.deepEqual(relations.get(explicitNull.unique_id).relation, { identifier: "null", database: null });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

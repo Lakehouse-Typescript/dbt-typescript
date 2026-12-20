@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -529,3 +529,20 @@ test("discovers projects from the working directory during initialization", asyn
       else process.env.DBT_ENGINE_PROJECT_DIR = originalProjectDirectory;
     }
   }));
+
+test("reports directories in place of gitignore and profile files", async () =>
+  fixture(async ({ project, profiles, args }) => {
+    await mkdir(path.join(project, ".gitignore"), { recursive: true });
+    await assert.rejects(runInitCommand(args(["analytics"], { skipProfileSetup: true }), project), { code: "EISDIR" });
+    await mkdir(path.join(profiles, "profiles.yml"), { recursive: true });
+    await assert.rejects(runInitCommand(args(), project), { code: "EISDIR" });
+  }));
+
+test("reports cyclic project directory links during initialization", { skip: process.platform === "win32" }, async () =>
+  fixture(async ({ root, args }) => {
+    const loop = path.join(root, "loop");
+    await symlink(loop, loop);
+    await assert.rejects(runInitCommand(args(), loop), { code: "ELOOP" });
+    await assert.rejects(runInitCommand(args(["analytics"], { skipProfileSetup: true }), loop), { code: "ELOOP" });
+  }),
+);

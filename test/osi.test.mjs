@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -97,6 +97,31 @@ test("converts parenthesized aggregates and ratios with quoted SQL", async () =>
   });
 });
 
+test("keeps escaped quotes and parentheses inside aggregate expressions", async () => {
+  await withProject(async (project) => {
+    const expressions = [
+      "CASE WHEN status = 'O''Brien )' THEN amount ELSE 0 END",
+      String.raw`CASE WHEN status = 'a\'b)' THEN amount ELSE 0 END`,
+      'COALESCE("amount)", amount)',
+    ];
+    await writeDocument(
+      project.root,
+      "models/osi/quoted.json",
+      sourceDocument({
+        metrics: expressions.map((expression, index) => ({
+          name: `quoted_${index}`,
+          expression: `((SUM(${expression})))`,
+        })),
+      }),
+    );
+    const { metrics } = await discoverOsiResources(project, modelNodes);
+    assert.deepEqual(
+      metrics.map(({ definition }) => definition),
+      expressions.map((expression) => ({ agg: "sum", expr: expression })),
+    );
+  });
+});
+
 test("reports compound expressions that cannot be represented as OSI aggregates", async (t) => {
   const warnings = [];
   t.mock.method(console, "warn", (message) => warnings.push(String(message)));
@@ -164,6 +189,13 @@ test("reports malformed and incomplete dataset identifiers", async () => {
   }
 });
 
+test("propagates OSI directory errors other than missing paths", { skip: process.platform === "win32" }, async () => {
+  await withProject(async (project) => {
+    await symlink("loop", path.join(project.root, "loop"), "dir");
+    await assert.rejects(discoverOsiResources({ ...project, config: { ...project.config, osiPaths: ["loop"] } }, modelNodes), { code: "ELOOP" });
+  });
+});
+
 test("discovers Ossie datasets, keys, relationships, and supported aggregate metrics", async () => {
   await withProject(async (project) => {
     const filePath = await writeDocument(project.root, "models/osi/sales.json", sourceDocument());
@@ -214,6 +246,21 @@ test("discovers Ossie datasets, keys, relationships, and supported aggregate met
   });
 });
 
+test("preserves labels and expressions on Ossie entity fields", async () => {
+  await withProject(async (project) => {
+    const document = sourceDocument({ metrics: [] });
+    const fields = document.semantic_model.datasets[0].fields;
+    Object.assign(fields[0], { expression: "CAST(order_id AS BIGINT)", label: "Order identifier" });
+    Object.assign(fields[1], { description: "Customer reference", label: "Customer" });
+    await writeDocument(project.root, "models/osi/entities.json", document);
+    const { semanticModels } = await discoverOsiResources(project, modelNodes);
+    assert.deepEqual(semanticModels[0].entities, [
+      { name: "order_id", type: "primary", expr: "CAST(order_id AS BIGINT)", description: "Order key", label: "Order identifier" },
+      { name: "customer_id", type: "foreign", description: "Customer reference", label: "Customer" },
+    ]);
+  });
+});
+
 test("accepts version 0.1.0, object or list semantic models, ANSI expressions, and ignored paths", async () => {
   await withProject(async (project) => {
     await writeFile(path.join(project.root, ".dbtignore"), "models/osi/ignored/\n");
@@ -232,12 +279,12 @@ test("accepts version 0.1.0, object or list semantic models, ANSI expressions, a
         },
       },
     ];
-    await writeDocument(project.root, "models/osi/sales.json", document);
+    await writeDocument(project.root, "models/osi/finance/sales.json", document);
     await writeDocument(project.root, "models/osi/ignored/skip.json", sourceDocument());
     await writeDocument(project.root, "models/osi/.hidden/skip.json", sourceDocument());
     await writeDocument(project.root, "models/osi/node_modules/skip.json", sourceDocument());
     const result = await discoverOsiResources(
-      { ...project, config: { ...project.config, osiPaths: ["models/osi", "models/osi/ignored", "missing"] } },
+      { ...project, config: { ...project.config, osiPaths: ["models/osi", "models/osi/finance", "models/osi/ignored", "missing"] } },
       modelNodes,
     );
     assert.deepEqual(
@@ -411,6 +458,13 @@ test("converts semantic manifest fields, entity links, filtered metrics, ratios,
       type_params: { metric_aggregation_params: { agg: "count", semantic_model: "orders", expr: "*" } },
     },
     {
+      name: "distinct_customers",
+      unique_id: "metric.demo.distinct_customers",
+      package_name: "demo",
+      type: "simple",
+      type_params: { metric_aggregation_params: { agg: "count_distinct", semantic_model: "orders", expr: "customer_id" } },
+    },
+    {
       name: "minimum",
       unique_id: "metric.demo.minimum",
       package_name: "demo",
@@ -504,6 +558,7 @@ test("converts semantic manifest fields, entity links, filtered metrics, ratios,
   const converted = new Map(semanticModel.metrics.map((metric) => [metric.name, metric.expression.dialects[0].expression]));
   assert.equal(converted.get("revenue"), "SUM(CASE WHEN ((is_valid = TRUE) AND (amount > 0)) AND (region = 'west') THEN orders.amount END)");
   assert.equal(converted.get("count_rows"), "COUNT(*)");
+  assert.equal(converted.get("distinct_customers"), "COUNT(DISTINCT orders.customer_id)");
   assert.match(converted.get("minimum"), /MIN\(CASE WHEN/);
   assert.match(converted.get("minimum"), /created_at__quarter IS NOT NULL/);
   assert.match(converted.get("minimum"), /orders__customer_id IS NOT NULL/);
@@ -563,5 +618,95 @@ test("reports unsupported Ossie conversions, invalid metric inputs, and missing 
         ],
       }),
     (error) => error.code === "METRIC_CYCLE",
+  );
+});
+
+test("renders filtered row counts and continuous percentiles", () => {
+  const simple = (name, aggregation, filter) => ({
+    name,
+    unique_id: `metric.demo.${name}`,
+    type: "simple",
+    ...(filter ? { filter } : {}),
+    type_params: {
+      metric_aggregation_params: { semantic_model: "orders", ...aggregation },
+    },
+  });
+  const manifest = {
+    semantic_models: [
+      {
+        name: "orders",
+        node_relation: { relation_name: "warehouse.public.orders" },
+      },
+    ],
+    metrics: [
+      simple("paid_count", { agg: "count", expr: "*" }, "status = 'paid'"),
+      simple("active_count", { agg: "sum_boolean", expr: "active" }),
+      simple("p50", {
+        agg: "percentile",
+        expr: "amount",
+        agg_params: { percentile: 50 },
+      }),
+    ],
+  };
+  const metrics = buildOsiDocument(manifest).document.semantic_model[0].metrics;
+  assert.deepEqual(
+    metrics.map((metric) => metric.expression.dialects[0].expression),
+    [
+      "COUNT(CASE WHEN status = 'paid' THEN 1 END)",
+      "SUM(CASE WHEN orders.active THEN 1 ELSE 0 END)",
+      "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount)",
+    ],
+  );
+  for (const percentile of [0, -1, 101, Number.NaN]) {
+    assert.throws(
+      () =>
+        buildOsiDocument({
+          ...manifest,
+          metrics: [
+            simple("invalid", {
+              agg: "percentile",
+              expr: "amount",
+              agg_params: { percentile },
+            }),
+          ],
+        }),
+      {
+        code: "INVALID_OSSIE_METRIC",
+      },
+    );
+  }
+});
+
+test("preserves incomplete filter calls and handles escaped quotes", () => {
+  const filters = ["{{ Dimension('unclosed' }} = 1", "{{ Dimension }} = 1", "{{ Dimension('status', note='o\\'hare') }} = 1"];
+  const manifest = {
+    semantic_models: [
+      {
+        name: "orders",
+        node_relation: { relation_name: "warehouse.public.orders" },
+      },
+    ],
+    metrics: filters.map((filter, index) => ({
+      name: `metric_${index}`,
+      unique_id: `metric.demo.metric_${index}`,
+      type: "simple",
+      filter: { where_filters: [{ where_sql_template: filter }] },
+      type_params: {
+        metric_aggregation_params: {
+          agg: "sum",
+          semantic_model: "orders",
+          expr: "amount",
+        },
+      },
+    })),
+  };
+  const metrics = buildOsiDocument(manifest).document.semantic_model[0].metrics;
+  assert.deepEqual(
+    metrics.map((metric) => metric.expression.dialects[0].expression),
+    [
+      "SUM(CASE WHEN {{ Dimension('unclosed' }} = 1 THEN orders.amount END)",
+      "SUM(CASE WHEN {{ Dimension }} = 1 THEN orders.amount END)",
+      "SUM(CASE WHEN status = 1 THEN orders.amount END)",
+    ],
   );
 });

@@ -205,3 +205,13 @@ test("rejects malformed Unicode escapes, complex numbers, and mapping separators
     assert.equal(parsePythonLiteral(source).parsed, false, source);
   }
 });
+
+test("formats singleton tuples and handles missing or fractional set keys", () => {
+  assert.equal(new PythonTuple(["only"]).toString(), "('only',)");
+  assert.equal(new PythonTuple([new Set(), new PythonBytes([65]), new PythonComplex(2, 3)]).toString(), "(set(), b'A', (2+3j))");
+  const values = new PythonSet([1.25, new PythonComplex(1.25, 0)]);
+  assert.equal(values.size, 1);
+  assert.equal(values.has(1.25), true);
+  assert.equal(values.delete("missing"), false);
+  assert.equal(values.delete(new PythonComplex(1.25, 0)), true);
+});

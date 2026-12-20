@@ -27,6 +27,25 @@ const relation = { schema: "main", identifier: "events" };
 const rows = async (adapter, sql) => (await adapter.execute(sql, { fetch: true })).rows;
 const batch = { id: "day", index: 0, total: 1, eventTime: "event_time", eventTimeStart: "2025-01-01", eventTimeEnd: "2025-01-02" };
 
+test("matches nullable merge keys only when null-safe equality is enabled", () =>
+  fixture(async (adapter) => {
+    const options = { relation, materialized: "incremental", incrementalStrategy: "merge", uniqueKey: "id" };
+    const reset = () => adapter.createModel({ relation, materialized: "table", sql: "select null::integer as id, 'old' as status" });
+    const update = (nullSafeKeyEquality) =>
+      adapter.createModel({
+        ...options,
+        nullSafeKeyEquality,
+        sql: "select null::integer as id, 'new' as status",
+        modelConfig: { merge_update_columns: ["status"] },
+      });
+    await reset();
+    await update(false);
+    assert.deepEqual(await rows(adapter, "select status from events order by status"), [["new"], ["old"]]);
+    await reset();
+    await update(true);
+    assert.deepEqual(await rows(adapter, "select id, status from events"), [[null, "new"]]);
+  }));
+
 test("applies custom incremental SQL with schema changes and cleans up staging", () =>
   fixture(async (adapter) => {
     await adapter.createModel({ relation, materialized: "table", sql: "select 1 as id, 'old' as status" });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +10,27 @@ import { loadProject } from "../dist/config/project.js";
 import { discoverProject } from "../dist/project/discover.js";
 
 const execFile = promisify(execFileCallback);
+
+test("reports a cyclic SQL style configuration path", { skip: process.platform === "win32" }, async () => {
+  await withProject(async (project) => {
+    const config = path.join(project.root, ".sqlfluff");
+    await rm(config);
+    await symlink(".sqlfluff", config);
+    await assert.rejects(runSqlQualityCommand(args("lint"), project), { code: "ELOOP" });
+  });
+});
+
+test("rejects SQL paths that resolve to device files", { skip: process.platform !== "linux" }, async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "device.sql");
+    await symlink("/dev/null", file);
+    await assert.rejects(runSqlQualityCommand(args("format", { positional: [file] }), project), {
+      code: "CLI_USAGE",
+      message: /not a regular file or directory/,
+      filePath: file,
+    });
+  });
+});
 
 async function withProject(run) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-sql-quality-"));
@@ -404,6 +425,29 @@ test("maps symbolic lint results to inactive and nested template branches", asyn
   });
 });
 
+test("maps lint diagnostics from a macro and its calling model to their source files", async () => {
+  await withProject(async ({ root }) => {
+    await writeFile(path.join(root, "dbt_project.yml"), "name: quality\nversion: '1.0'\nconfig-version: 2\n");
+    await writeFile(
+      path.join(root, ".sqlfluff"),
+      "[sqlfluff]\ntemplater = dbt\ndialect = postgres\n[sqlfluff:rules:capitalisation.keywords]\ncapitalisation_policy = upper\n",
+    );
+    await mkdir(path.join(root, "models"));
+    await mkdir(path.join(root, "macros"));
+    const model = path.join(root, "models", "orders.sql");
+    await writeFile(model, "{{ select_order() }}\nfrom orders\n");
+    await writeFile(path.join(root, "macros", "select_order.sql"), "{% macro select_order() %}\nselect 1 as id\n{% endmacro %}");
+    const project = await loadProject(root);
+    const discovered = await discoverProject(project, { partialParse: false });
+    const result = await capture(() =>
+      runSqlQualityCommand(args("lint", { positional: [model], rules: "CP01", output: "json", jinjaRenderMode: "rendered" }), project, discovered),
+    );
+    const diagnostics = JSON.parse(result.logs[0]);
+    assert.ok(diagnostics.some(({ file, line, code }) => file === "macros/select_order.sql" && line === 2 && code === "CP01"));
+    assert.ok(diagnostics.some(({ file, line, code }) => file === "models/orders.sql" && line === 2 && code === "CP01"));
+  });
+});
+
 test("keeps template log and print output out of lint diagnostics", async () => {
   await withProject(async ({ root }) => {
     await writeFile(path.join(root, "dbt_project.yml"), "name: quality\nversion: '1.0'\nconfig-version: 2\n");
@@ -543,6 +587,27 @@ test("handles materialized and dialect-quoted CTE names", async () => {
       assert.deepEqual(
         JSON.parse(result.logs[0]).map(({ code, line }) => [code, line]),
         [["DBT01", 2]],
+        dialect,
+      );
+    }
+  });
+});
+
+test("recognizes non-CTE WITH clauses when checking dbt references", async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "query.sql");
+    for (const [dialect, source] of [
+      ["postgres", "SELECT * FROM generate_series(1, 3) WITH ORDINALITY AS g(value, position) JOIN {{ ref('outside') }} ON true"],
+      ["bigquery", "SELECT * FROM UNNEST([1, 2]) AS item WITH OFFSET AS position JOIN {{ ref('outside') }} ON true"],
+      ["postgres", "SELECT * FROM {{ ref('outside') }} ORDER BY id FETCH FIRST 2 ROWS WITH TIES"],
+    ]) {
+      await writeFile(path.join(project.root, ".sqlfluff"), `[sqlfluff]\ntemplater = dbt\ndialect = ${dialect}\n`);
+      await writeFile(file, source);
+      const result = await capture(() => runSqlQualityCommand(args("lint", { positional: [file], rules: "DBT01", output: "json" }), project));
+      assert.equal(result.value, 1);
+      assert.deepEqual(
+        JSON.parse(result.logs[0]).map(({ code, column }) => [code, column]),
+        [["DBT01", source.indexOf("{{ ref") + 1]],
         dialect,
       );
     }
@@ -937,6 +1002,40 @@ test("resolves literal and conditional branches in turbo lint mode", async () =>
   });
 });
 
+test("limits turbo variants and respects keyword ignore patterns", async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "query.sql");
+    await writeFile(file, "{% if first %}SELECT 1{% elif second %}select 2{% else %}select 3{% endif %}");
+    for (const [limit, expectedColumns] of [
+      [1, []],
+      [2, [40]],
+      [3, [40, 58]],
+    ]) {
+      await writeFile(
+        path.join(project.root, ".sqlfluff"),
+        `[sqlfluff]\ntemplater=dbt\ndialect=postgres\nrender_variant_limit=${limit}\n[sqlfluff:rules:capitalisation.keywords]\ncapitalisation_policy=upper\n`,
+      );
+      const result = await capture(() =>
+        runSqlQualityCommand(args("lint", { positional: [file], rules: "CP01", output: "json", jinjaRenderMode: "turbo" }), project),
+      );
+      assert.deepEqual(
+        JSON.parse(result.logs[0]).map((entry) => entry.column),
+        expectedColumns,
+      );
+    }
+    await writeFile(file, "select id from orders");
+    await writeFile(
+      path.join(project.root, ".sqlfluff"),
+      "[sqlfluff]\ntemplater=dbt\ndialect=postgres\n[sqlfluff:rules:capitalisation.keywords]\ncapitalisation_policy=upper\nignore_words_regex=^select$\n",
+    );
+    const result = await capture(() => runSqlQualityCommand(args("lint", { positional: [file], rules: "CP01", output: "json" }), project));
+    assert.deepEqual(
+      JSON.parse(result.logs[0]).map((entry) => entry.column),
+      [11],
+    );
+  });
+});
+
 test("applies ignore rules in order and keeps generated directories excluded", async () => {
   await withProject(async (project) => {
     for (const directory of ["models", "models/nested", "target"]) await mkdir(path.join(project.root, directory), { recursive: true });
@@ -985,5 +1084,144 @@ test("checks types in nested casts and table definitions without changing litera
     const fixed = await readFile(file, "utf8");
     assert.match(fixed, /INTEGER, amount DECIMAL\(8, 2\), name VARCHAR\(20\)/);
     assert.match(fixed, /as BIGINT\),\s*cast\(id as SMALLINT\),\s*'integer',\s*"varchar"/);
+  });
+});
+
+test("keeps linting when the indentation parser cannot analyze a dialect expression", async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "query.sql");
+    await writeFile(path.join(project.root, ".sqlfluff"), "[sqlfluff]\ntemplater = dbt\ndialect = bigquery\n");
+    await writeFile(file, "select cast(x as array<struct<a int64, b string>>) from t");
+    const result = await capture(() => runSqlQualityCommand(args("lint", { positional: [file], rules: "LT02,LT12", output: "json" }), project));
+    assert.equal(result.value, 1);
+    assert.deepEqual(
+      JSON.parse(result.logs[0]).map(({ code }) => code),
+      ["LT12"],
+    );
+  });
+});
+
+test("reports mixed keyword capitalization under the consistent policy", async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "query.sql");
+    await writeFile(
+      path.join(project.root, ".sqlfluff"),
+      "[sqlfluff]\ntemplater = dbt\ndialect = sql\n[sqlfluff:rules:capitalisation.keywords]\ncapitalisation_policy = consistent\n",
+    );
+    await writeFile(file, "select CASE WHEN x=1 THEN 'a' ELSE 'b' END as result from test\n");
+    const result = await capture(() => runSqlQualityCommand(args("lint", { positional: [file], rules: "CP01", output: "json" }), project));
+    assert.equal(result.value, 1);
+    assert.ok(JSON.parse(result.logs[0]).every(({ code, message }) => code === "CP01" && message.includes("consistent")));
+    assert.ok(JSON.parse(result.logs[0]).length > 0);
+  });
+});
+
+test("checks indentation for recursive CTEs in the generic SQL dialect", async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "query.sql");
+    await writeFile(path.join(project.root, ".sqlfluff"), "[sqlfluff]\ntemplater = dbt\ndialect = sql\n");
+    await writeFile(file, "WITH RECURSIVE a AS (SELECT 1) SELECT * FROM {{ ref('outside') }}\n");
+    const result = await capture(() => runSqlQualityCommand(args("lint", { positional: [file], rules: "LT02", output: "json" }), project));
+    assert.equal(result.value, 0);
+    assert.deepEqual(JSON.parse(result.logs[0]), []);
+  });
+});
+
+test("capitalizes keywords using explicit and inferred casing policies", async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "query.sql");
+    for (const [policy, source, select, from] of [
+      ["capitalise", "select id from orders\n", "Select", "From"],
+      ["consistent", "Select id from orders\n", "Select", "From"],
+      ["consistent", "select id FROM orders\n", "select", "from"],
+      ["consistent", "SELECT id from orders\n", "SELECT", "FROM"],
+      ["consistent", "sElEcT id fRoM orders\n", "SELECT", "FROM"],
+    ]) {
+      await writeFile(
+        path.join(project.root, ".sqlfluff"),
+        "[sqlfluff]\ntemplater = dbt\ndialect = postgres\n[sqlfluff:rules:capitalisation.keywords]\ncapitalisation_policy = " + policy + "\n",
+      );
+      await writeFile(file, source);
+      if (policy === "capitalise") {
+        const linted = await capture(() => runSqlQualityCommand(args("lint", { positional: ["query.sql"], rules: "CP01", output: "json" }), project));
+        assert.equal(linted.value, 1);
+        const diagnostics = JSON.parse(linted.logs[0]);
+        assert.ok(diagnostics.length > 0);
+        assert.ok(diagnostics.every(({ code, message }) => code === "CP01" && message === "SQL keywords must be capitalised."));
+      }
+      const result = await capture(() => runSqlQualityCommand(args("lint", { positional: ["query.sql"], rules: "CP01", output: "json", fix: true }), project));
+      assert.equal(result.value, 0);
+      const fixed = await readFile(file, "utf8");
+      assert.match(fixed, new RegExp("\\b" + select + "\\b"));
+      assert.match(fixed, new RegExp("\\b" + from + "\\b"));
+    }
+  });
+});
+
+test("formats whitespace-only SQL as an empty file", async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "empty.sql");
+    await writeFile(file, " \t\n  \n");
+    const check = await capture(() => runSqlQualityCommand(args("format", { positional: [file], check: true }), project));
+    assert.equal(check.value, 1);
+    assert.equal(await readFile(file, "utf8"), " \t\n  \n");
+    const formatted = await capture(() => runSqlQualityCommand(args("format", { positional: [file] }), project));
+    assert.equal(formatted.value, 0);
+    assert.equal(await readFile(file, "utf8"), "");
+    const recheck = await capture(() => runSqlQualityCommand(args("format", { positional: [file], check: true }), project));
+    assert.equal(recheck.value, 0);
+  });
+});
+
+test("honors type ignore patterns in parsed SQL", async () => {
+  await withProject(async (project) => {
+    const file = path.join(project.root, "query.sql");
+    const source = 'select cast(id as integer), cast(id as varchar(8)), cast(id as bigint), cast(id as "custom_type") from orders\n';
+    await writeFile(
+      path.join(project.root, ".sqlfluff"),
+      "[sqlfluff]\ntemplater = dbt\ndialect = postgres\n[sqlfluff:rules:capitalisation.types]\nextended_capitalisation_policy = upper\nignore_words = integer\nignore_words_regex = ^varchar$\n",
+    );
+    await writeFile(file, source);
+    const lint = await capture(() => runSqlQualityCommand(args("lint", { positional: [file], rules: "CP05", output: "json" }), project));
+    assert.deepEqual(
+      JSON.parse(lint.logs[0]).map(({ column }) => source.slice(column - 1).match(/^\w+/)?.[0]),
+      ["bigint"],
+    );
+    const fixed = await capture(() => runSqlQualityCommand(args("lint", { positional: [file], rules: "CP05", fix: true }), project));
+    assert.equal(fixed.value, 0);
+    const output = await readFile(file, "utf8");
+    assert.match(output, /as integer/);
+    assert.match(output, /as varchar\(8\)/);
+    assert.match(output, /as BIGINT/);
+    assert.match(output, /as "custom_type"/);
+  });
+});
+
+test("excludes lint rules by legacy names and lets command options override the configuration", async () => {
+  await withProject(async (project) => {
+    await writeFile(
+      path.join(project.root, ".sqlfluff"),
+      [
+        "[sqlfluff]",
+        "templater = dbt",
+        "dialect = postgres",
+        "rules = CP01,CP05,LT12",
+        "exclude_rules = L010,L063",
+        "[sqlfluff:rules:capitalisation.keywords]",
+        "capitalisation_policy = upper",
+        "[sqlfluff:rules:capitalisation.types]",
+        "extended_capitalisation_policy = upper",
+      ].join("\n"),
+    );
+    await writeFile(path.join(project.root, "query.sql"), "select cast(id as integer) from orders");
+    for (const [excludeRules, expected] of [
+      [undefined, ["LT12"]],
+      ["L009", ["CP01", "CP05"]],
+    ]) {
+      const result = await capture(() =>
+        runSqlQualityCommand(args("lint", { positional: ["query.sql"], output: "json", ...(excludeRules ? { excludeRules } : {}) }), project),
+      );
+      assert.deepEqual([...new Set(JSON.parse(result.logs[0]).map(({ code }) => code))].sort(), expected);
+    }
   });
 });

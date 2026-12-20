@@ -11,6 +11,31 @@ import { loadProject } from "../dist/config/project.js";
 import { discoverProject } from "../dist/project/discover.js";
 import { RunResultsCollector } from "../dist/project/run-results.js";
 
+test("requires a selected microbatch model when event-time bounds are provided", async (t) => {
+  for (const method of ["log", "warn", "error"]) t.mock.method(console, method, () => {});
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-microbatch-selection-"));
+  try {
+    await mkdir(path.join(root, "models"));
+    await writeFile(path.join(root, "dbt_project.yml"), "name: example\nversion: '1.0'\nconfig-version: 2\n");
+    await writeFile(path.join(root, "models", "ordinary.sql"), "select 1 as id");
+    await writeFile(
+      path.join(root, "models", "daily.sql"),
+      "{{ config(materialized='incremental', incremental_strategy='microbatch', event_time='occurred_at', batch_size='day', begin='2025-01-01') }} select 1 as id, date '2025-01-01' as occurred_at",
+    );
+    const project = await loadProject(root);
+    const profile = { profileName: "example", targetName: "dev", adapterType: "duckdb", schema: "main", threads: 1, target: { type: "duckdb" } };
+    const adapter = new DuckDbAdapter();
+    adapter.connect = adapter.close = async () => {};
+    const args = parseArguments(["run", "--select", "ordinary", "--event-time-start", "2025-01-01", "--event-time-end", "2025-01-03"]);
+    await assert.rejects(executeSelectedModels({ args, project, profile, adapter, discovered: await discoverProject(project, { partialParse: false }) }), {
+      code: "CLI_USAGE",
+      message: /require a selected microbatch incremental model/,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("runs microbatches and records failures in window order", async (t) => {
   const warnings = [];
   for (const method of ["log", "error"]) t.mock.method(console, method, () => {});
@@ -46,6 +71,7 @@ test("runs microbatches and records failures in window order", async (t) => {
       [1, false, [0, 2]],
       [null, false, []],
       [2, true, [2], true],
+      [1, true, [2], true],
     ]) {
       if (renderFailure) {
         await writeFile(

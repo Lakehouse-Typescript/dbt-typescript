@@ -114,6 +114,35 @@ test("builds attachment SQL for named catalogs and validates conflicting options
   }
 });
 
+test("derives attached catalog names from Windows paths, URLs and aliases", async () => {
+  const adapter = new DuckDbAdapter();
+  let attachments;
+  adapter.configureProfile = async (_connection, _repositories, _extensions, _settings, _secrets, configured) => {
+    attachments = configured;
+  };
+  try {
+    await adapter.connect(
+      profile({
+        attach: [
+          { path: "C:\\warehouse\\orders.duckdb" },
+          { path: "s3://warehouse/daily/sales.duckdb?signature=example" },
+          { path: "ducklake:metadata.db" },
+          { path: "s3://warehouse/" },
+          { path: "C:\\warehouse\\archive.duckdb", alias: "history" },
+        ],
+      }),
+    );
+    assert.deepEqual(
+      attachments.map((attachment) => attachment.databaseName),
+      ["orders", "sales", "metadata", "memory", "history"],
+    );
+    assert.equal(attachments[2].isDuckLake, true);
+    assert.match(attachments[4].sql, / AS "history"$/);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("validates S3 filesystem options before loading extensions", async () => {
   const cases = [
     [{ fs: "s3", unsupported: true }, "INVALID_PROFILE"],
@@ -442,7 +471,7 @@ test("retries transient connection and query errors and closes failed connection
     },
   };
   t.mock.method(DuckDBInstance, "create", async () => {
-    if (++creates === 1) throw new Error("IO Error: temporary failure");
+    if (++creates === 1) throw "IO Error: temporary failure";
     return {
       connect: async () => connection,
       closeSync: () => {

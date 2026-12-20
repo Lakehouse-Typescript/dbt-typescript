@@ -112,6 +112,10 @@ for (const contract of warehouseContracts) {
     assert.equal(adapter.supportsModelConstraints, contract.constraints);
     assert.equal(adapter.getModelConstraintSupport("not_null"), contract.notNull);
     assert.equal(adapter.getModelConstraintSupport("primary_key"), contract.primaryKey);
+    const foreignKey = contract.warehouse === "bigquery" ? "unenforced" : contract.warehouse === "exasol" ? "enforced" : "unsupported";
+    assert.equal(adapter.getModelConstraintSupport("foreign_key"), foreignKey);
+    assert.equal(adapter.getModelConstraintSupport("check"), "unsupported");
+    assert.equal(adapter.getModelConstraintSupport("custom"), "unsupported");
     assert.equal(adapter.supportsMicrobatchConcurrency, contract.microbatch);
     assert.equal(adapter.renderRelation({ database: "warehouse", schema: "analytics", identifier: "orders" }), contract.relation);
     assert.equal(adapter.quote('x`"y'), contract.quotedIdentifier);
@@ -133,4 +137,12 @@ test("removes STREAM markers from Databricks streaming table contract queries", 
     "SELECT * FROM source JOIN other ON source.id = other.id",
   );
   assert.equal(adapter.getModelContractQuery("table", "SELECT * FROM STREAM source"), "SELECT * FROM STREAM source");
+});
+
+test("extracts ClickHouse materialized view queries for contract validation", () => {
+  const adapter = new AdbcAdapter("clickhouse");
+  const query = "SELECT id FROM events";
+  assert.equal(adapter.getModelContractQuery("table", query), query);
+  assert.equal(adapter.getModelContractQuery("materialized_view", query), query);
+  assert.equal(adapter.getModelContractQuery("materialized_view", "-- materialization_target_table: analytics.orders\n" + query), query);
 });

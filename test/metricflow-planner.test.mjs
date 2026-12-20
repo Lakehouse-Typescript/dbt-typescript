@@ -125,6 +125,8 @@ test("combines metrics from several models with nullable dimension keys", async 
       ["open", 10, null, 6],
       [null, 2, 3, null],
     ]);
+    const filtered = planMetricFlowQuery({ ...request, where: ["{{ Dimension('status') }} = 'open'"] }, discovered, adapter);
+    assert.deepEqual((await connection.runAndReadAll(filtered.sql)).getRowsJS(), [["open", 10, null, 6]]);
     const scalar = planMetricFlowQuery({ ...request, groupBy: [], orderBy: [] }, discovered, adapter);
     assert.match(scalar.sql, /CROSS JOIN/);
     assert.deepEqual((await connection.runAndReadAll(scalar.sql)).getRowsJS(), [[12, 7, 11]]);
@@ -387,6 +389,24 @@ test("validates semi additive dimensions and time spine options", () => {
   delete metric.definition.non_additive_dimension;
   metric.definition.join_to_timespine = "yes";
   assert.throws(() => planMetricFlowQuery(request, discovered, adapter), { code: "INVALID_METRIC" });
+});
+
+test("validates limits for semi-additive metrics", () => {
+  const { discovered, adapter, metric } = fixture();
+  metric.definition.non_additive_dimension = {
+    name: "ordered_at",
+    window_choice: "max",
+  };
+  const request = {
+    metrics: ["revenue"],
+    groupBy: ["status"],
+    where: [],
+    orderBy: [],
+  };
+  assert.match(planMetricFlowQuery({ ...request, limit: 0 }, discovered, adapter).sql, /LIMIT 0$/);
+  for (const limit of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => planMetricFlowQuery({ ...request, limit }, discovered, adapter), { code: "CLI_USAGE" });
+  }
 });
 
 test("plans derived metrics with aliases and filtered inputs", () => {
@@ -740,6 +760,53 @@ test("rejects ambiguous and unsafe semantic join paths", () => {
     addJoinModel(discovered, semanticModel, "countries", [{ name: "country", type: "primary" }], [{ name: "region", type: "categorical" }]);
     assert.throws(() => planMetricFlowQuery(request, discovered, adapter), { code: "AMBIGUOUS_SEMANTIC_JOIN" });
   }
+});
+
+test("skips unnamed entities and limits semantic joins to two hops", () => {
+  const { discovered, adapter, semanticModel } = fixture();
+  semanticModel.entities = [
+    { type: "foreign", expr: "legacy_id" },
+    { name: "customer", type: "foreign", expr: "customer_id" },
+  ];
+  addJoinModel(
+    discovered,
+    semanticModel,
+    "customers",
+    [
+      { name: "customer", type: "primary", expr: "id" },
+      { name: "country", type: "foreign", expr: "country_id" },
+    ],
+    [],
+  );
+  addJoinModel(
+    discovered,
+    semanticModel,
+    "countries",
+    [
+      { name: "country", type: "primary", expr: "id" },
+      { name: "continent", type: "foreign", expr: "continent_id" },
+    ],
+    [{ name: "country_name", type: "categorical", expr: "name" }],
+  );
+  addJoinModel(
+    discovered,
+    semanticModel,
+    "continents",
+    [{ name: "continent", type: "primary", expr: "id" }],
+    [{ name: "continent_name", type: "categorical", expr: "name" }],
+  );
+  const request = {
+    metrics: ["revenue"],
+    groupBy: ["country_name"],
+    where: [],
+    orderBy: [],
+  };
+  const sql = planMetricFlowQuery(request, discovered, adapter).sql;
+  assert.equal((sql.match(/LEFT JOIN/g) ?? []).length, 2);
+  assert.match(sql, /"countries"/);
+  assert.throws(() => planMetricFlowQuery({ ...request, groupBy: ["continent_name"] }, discovered, adapter), {
+    code: "DIMENSION_JOIN_NOT_AVAILABLE",
+  });
 });
 
 test("rejects equally reachable dimensions and missing joined model sources", () => {
@@ -1135,6 +1202,53 @@ function addTimeSpine(discovered, semanticModel) {
   });
 }
 
+test("renders time-spine boundaries in BigQuery queries", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  adapter.type = "bigquery";
+  metric.definition.type_params.join_to_timespine = true;
+  const plan = planMetricFlowQuery(
+    { metrics: ["revenue"], groupBy: ["metric_time"], where: [], orderBy: [], startTime: "2025-01-01", endTime: "2025-02-01" },
+    discovered,
+    adapter,
+  );
+  assert.match(plan.sql, /date_day" >= DATE_TRUNC\('2025-01-01', DAY\)/);
+  assert.match(plan.sql, /date_day" <= DATE_TRUNC\('2025-02-01', DAY\)/);
+});
+
+test("reports time filters finer than the configured spine", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  semanticModel.dimensions[1].time_granularity = "hour";
+  metric.definition.type_params.join_to_timespine = true;
+  assert.throws(
+    () =>
+      planMetricFlowQuery(
+        { metrics: ["revenue"], groupBy: ["metric_time"], where: ["{{ Dimension('ordered_at') }} >= '2025-01-02'"], orderBy: [] },
+        discovered,
+        adapter,
+      ),
+    { code: "TIME_SPINE_GRAIN_UNAVAILABLE", message: /hour.*finer/ },
+  );
+});
+
+test("reports unsupported custom grains for cumulative and shifted metrics", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  addMetric(discovered, metric, "rolling", "cumulative", { input_metric: "revenue", window: "7 days" });
+  addMetric(discovered, metric, "previous", "derived", {
+    expr: "prior",
+    input_metrics: [{ name: "revenue", alias: "prior", offset_window: "1 day" }],
+  });
+  for (const name of ["rolling", "previous"]) {
+    assert.throws(
+      () => planMetricFlowQuery({ metrics: [name], groupBy: ["metric_time__fiscal_week"], where: [], orderBy: [] }, discovered, adapter),
+      { code: "TIME_SPINE_GRAIN_UNAVAILABLE", message: /fiscal_week.*finer/ },
+      name,
+    );
+  }
+});
+
 test("fills cumulative values across time and dimension combinations", () => {
   const { discovered, adapter, metric, semanticModel } = fixture();
   addTimeSpine(discovered, semanticModel);
@@ -1329,6 +1443,14 @@ test("validates custom time grains for ordinary metric queries", () => {
   const plan = planMetricFlowQuery(request, valid.discovered, valid.adapter);
   assert.match(plan.sql, /LEFT JOIN .*time_spine/);
   assert.match(plan.sql, /week_start/);
+  valid.adapter.type = "bigquery";
+  const timeColumn = valid.discovered.nodes[0].columns.find((column) => column.name === "ordered_at");
+  timeColumn.dataType = "DATE";
+  const declared = planMetricFlowQuery(request, valid.discovered, valid.adapter).sql;
+  assert.match(declared, /DATE_TRUNC\([^\n]+, DAY\)/);
+  valid.discovered.nodes[0].inferredColumns = [timeColumn];
+  valid.discovered.nodes[0].columns = valid.discovered.nodes[0].columns.filter((column) => column !== timeColumn);
+  assert.equal(planMetricFlowQuery(request, valid.discovered, valid.adapter).sql, declared);
   for (const [change, code] of [
     [({ spine }) => (spine.timeSpine.customGranularities = []), "TIME_SPINE_CUSTOM_GRANULARITY_REQUIRED"],
     [({ discovered, spine }) => discovered.nodes.push({ ...spine, uniqueId: "model.analytics.other_spine" }), "TIME_SPINE_CUSTOM_GRANULARITY_AMBIGUOUS"],
@@ -2675,6 +2797,40 @@ test("keeps quoted and nested predicates intact when splitting time filters", ()
   assert.match(escaped.sql, /a\\'and\\'b/);
 });
 
+test("splits parenthesized time predicates around escaped SQL strings", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  addMetric(discovered, metric, "rolling", "cumulative", {
+    input_metric: "revenue",
+    window: "7 days",
+  });
+  addMetric(discovered, metric, "prior", "derived", {
+    expr: "previous",
+    input_metrics: [{ name: "revenue", alias: "previous", offset_window: "1 day" }],
+  });
+  const where = [
+    "({{ TimeDimension('metric_time', 'day') }} >= '2025-01-01') AND ({{ Dimension('status') }} = 'rock ''and'' roll')",
+    "(({{ Dimension('status') }} = 'a\\'and\\'b') AND ({{ TimeDimension('metric_time', 'day') }} < '2025-02-01'))",
+  ];
+  for (const name of ["rolling", "prior"]) {
+    const { sql } = planMetricFlowQuery(
+      {
+        metrics: [name],
+        groupBy: ["metric_time__day", "status"],
+        where,
+        orderBy: [],
+      },
+      discovered,
+      adapter,
+    );
+    assert.match(sql, /rock ''and'' roll/);
+    assert.match(sql, /a\\'and\\'b/);
+    assert.match(sql, /2025-01-01/);
+    assert.match(sql, /2025-02-01/);
+    assert.doesNotMatch(sql, /\{\{|\}\}/);
+  }
+});
+
 test("resolves cumulative and derived inputs from each supported definition field", () => {
   const { discovered, adapter, metric, semanticModel } = fixture();
   addTimeSpine(discovered, semanticModel);
@@ -3260,4 +3416,607 @@ test("combines input and metric filters in derived, cumulative, and conversion q
     connection.disconnectSync();
     database.closeSync();
   }
+});
+
+test("executes conversions with calculated time dimensions and optional fills", async () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  delete discovered.nodes[0].database;
+  semanticModel.dimensions.find((dimension) => dimension.name === "ordered_at").expr = "date_trunc('day', ordered_at)";
+  semanticModel.dimensions.push({
+    name: "event_type",
+    type: "categorical",
+    expr: "event_type",
+  });
+  semanticModel.entities.push({
+    name: "customer",
+    type: "primary",
+    expr: "customer_id",
+  });
+  semanticModel.measures.push({ name: "converted", agg: "count", expr: "id" });
+  metric.definition.filter = "{{ Dimension('event_type') }} = 'base'";
+  const converted = addMetric(discovered, metric, "converted", "simple", {
+    type_params: { measure: "converted" },
+    filter: "{{ Dimension('event_type') }} = 'conversion'",
+  });
+  const conversion = addMetric(discovered, metric, "conversions", "conversion", {
+    base_metric: "revenue",
+    conversion_metric: "converted",
+    entity: "customer",
+    calculation: "conversions",
+  });
+  const database = await DuckDBInstance.create(":memory:");
+  const connection = await database.connect();
+  try {
+    await connection.run(`create table orders(id integer, customer_id integer, status varchar, event_type varchar, net_amount double, ordered_at timestamp);
+      insert into orders values (1, 1, 'open', 'base', 1, '2025-01-01 10:00:00'),
+      (2, 2, 'closed', 'base', 1, '2025-01-02 10:00:00'), (3, 1, 'open', 'conversion', 0, '2025-01-03 10:00:00')`);
+    const request = {
+      metrics: ["conversions"],
+      groupBy: ["status"],
+      where: [],
+      orderBy: ["status"],
+    };
+    const withoutFill = planMetricFlowQuery(request, discovered, adapter);
+    assert.match(withoutFill.sql, /date_trunc\('day', "mf_.*"\."ordered_at"\)/i);
+    const values = async (plan) =>
+      (await connection.runAndReadAll(plan.sql)).getRowsJS().map(([status, value]) => [status, value === null ? null : Number(value)]);
+    assert.deepEqual(await values(withoutFill), [
+      ["closed", null],
+      ["open", 1],
+    ]);
+    conversion.definition.fill_nulls_with = 0;
+    assert.deepEqual(await values(planMetricFlowQuery(request, discovered, adapter)), [
+      ["closed", 0],
+      ["open", 1],
+    ]);
+    delete conversion.definition.fill_nulls_with;
+    metric.definition.type_params.measure = {
+      name: "net_amount",
+      fill_nulls_with: 4,
+    };
+    for (const fill of [null, 7]) {
+      converted.definition.type_params.measure = {
+        name: "converted",
+        fill_nulls_with: fill,
+      };
+      const plan = planMetricFlowQuery(request, discovered, adapter);
+      assert.match(plan.sql, /COALESCE\(SUM\([^\n]+, 4\)/);
+      assert.deepEqual(await values(plan), [
+        ["closed", fill],
+        ["open", 1],
+      ]);
+    }
+    conversion.definition.type_params = { fill_nulls_with: null };
+    const nullFill = planMetricFlowQuery(request, discovered, adapter);
+    assert.match(nullFill.sql, /COALESCE\(COALESCE\([^\n]+, 7\), NULL\)/);
+    assert.deepEqual(await values(nullFill), [
+      ["closed", 7],
+      ["open", 1],
+    ]);
+  } finally {
+    connection.disconnectSync();
+    database.closeSync();
+  }
+});
+
+test("resolves dimension qualifiers from model and entity metadata", () => {
+  const request = { metrics: ["revenue"], where: [], orderBy: [] };
+  for (const entity of ["customer", { name: "customer" }]) {
+    const { discovered, adapter, semanticModel } = fixture();
+    semanticModel.primaryEntity = "order";
+    semanticModel.dimensions[0].entity = entity;
+    for (const prefix of ["orders", "analytics", "order", "customer"]) {
+      const plan = planMetricFlowQuery({ ...request, groupBy: [`${prefix}__status`] }, discovered, adapter);
+      assert.match(plan.sql, /"mf_source"\."status"/, prefix);
+    }
+    assert.throws(() => planMetricFlowQuery({ ...request, groupBy: ["supplier__status"] }, discovered, adapter), {
+      code: "DIMENSION_NOT_FOUND",
+    });
+  }
+});
+
+test("combines legacy percentile approximation and discrete settings", () => {
+  const request = { metrics: ["revenue"], groupBy: [], where: [], orderBy: [] };
+  for (const [approximate, discrete, type] of [
+    [false, false, "continuous"],
+    [false, true, "discrete"],
+    [true, false, "approximate_continuous"],
+    [true, true, "approximate_discrete"],
+  ]) {
+    const { discovered, adapter, semanticModel } = fixture();
+    adapter.type = type === "approximate_discrete" ? "spark" : "duckdb";
+    Object.assign(semanticModel.measures[0], {
+      agg: "percentile",
+      agg_params: {
+        percentile: 0.95,
+        use_approximate_percentile: approximate,
+        use_discrete_percentile: discrete,
+      },
+    });
+    const legacy = planMetricFlowQuery(request, discovered, adapter).sql;
+    const explicit = fixture();
+    explicit.adapter.type = adapter.type;
+    explicit.semanticModel.measures[0].agg = "percentile";
+    Object.assign(explicit.metric.definition.type_params, {
+      percentile: 95,
+      percentile_type: type,
+    });
+    assert.equal(legacy, planMetricFlowQuery(request, explicit.discovered, explicit.adapter).sql, type);
+  }
+});
+
+test("executes unqualified time filters for cumulative, shifted, and spine-joined metrics", async () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  delete discovered.nodes[0].database;
+  addTimeSpine(discovered, semanticModel);
+  addMetric(discovered, metric, "rolling", "cumulative", {
+    input_metric: "revenue",
+    window: "7 days",
+    join_to_timespine: true,
+  });
+  addMetric(discovered, metric, "previous", "derived", {
+    expr: "a",
+    input_metrics: [{ name: "revenue", alias: "a", offset_window: "1 day" }],
+  });
+  addMetric(discovered, metric, "filled", "simple", {
+    type_params: {
+      measure: "net_amount",
+      join_to_timespine: true,
+      fill_nulls_with: 0,
+    },
+  });
+  const request = {
+    groupBy: ["metric_time__day"],
+    orderBy: ["metric_time__day"],
+  };
+  const database = await DuckDBInstance.create(":memory:");
+  const connection = await database.connect();
+  try {
+    await connection.run(
+      "create table orders(status varchar, net_amount double, ordered_at timestamp);" +
+        "insert into orders values ('open', 10, '2025-01-01'), ('open', 20, '2025-01-02'), ('closed', 5, '2025-01-03');" +
+        "create table time_spine as select cast(day as date) as date_day from generate_series(date '2025-01-01', date '2025-01-03', interval 1 day) as dates(day)",
+    );
+    for (const [name, filter, expected] of [
+      ["rolling", "{{ TimeDimension('metric_time') }} >= '2025-01-02'", [30, 35]],
+      ["previous", "{{ TimeDimension('metric_time') }} >= '2025-01-02'", [10, 20]],
+      ["filled", "{{ Dimension('ordered_at__day') }} >= '2025-01-02'", [20, 5]],
+    ]) {
+      const plan = planMetricFlowQuery({ ...request, metrics: [name], where: [filter] }, discovered, adapter);
+      const rows = (await connection.runAndReadAll(`select "${name}" from (${plan.sql}) order by metric_time__day`)).getRowsJS();
+      assert.deepEqual(
+        rows.map(([value]) => Number(value)),
+        expected,
+        name,
+      );
+    }
+    assert.throws(
+      () =>
+        planMetricFlowQuery(
+          {
+            ...request,
+            metrics: ["rolling"],
+            where: ["{{ TimeDimension('metric_time', 'fortnight') }} >= '2025-01-02'"],
+          },
+          discovered,
+          adapter,
+        ),
+      { code: "INVALID_TIME_GRAIN" },
+    );
+  } finally {
+    connection.disconnectSync();
+    database.closeSync();
+  }
+});
+
+test("aligns offset-to-grain metrics to the configured time spine", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  addMetric(discovered, metric, "month_aligned", "derived", {
+    expr: "prior",
+    input_metrics: [{ name: "revenue", alias: "prior", offset_to_grain: "month" }],
+  });
+  const request = {
+    metrics: ["month_aligned"],
+    groupBy: ["metric_time__day"],
+    where: [],
+    orderBy: ["metric_time__day"],
+  };
+  for (const type of ["duckdb", "bigquery", "trino"]) {
+    const plan = planMetricFlowQuery(request, discovered, { ...adapter, type });
+    assert.match(plan.sql, /mf_offset_time_spine/);
+    assert.match(plan.sql, /DATE_TRUNC\([^\n]*month/i);
+    assert.match(plan.sql, /ORDER BY "metric_time__day" ASC$/);
+  }
+});
+
+test("groups semi-additive conversion inputs by unqualified metric time", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  semanticModel.entities.push({
+    name: "customer",
+    type: "primary",
+    expr: "customer_id",
+  });
+  semanticModel.measures.push({
+    name: "order_count",
+    agg: "count",
+    expr: "id",
+  });
+  metric.definition.non_additive_dimension = {
+    name: "ordered_at",
+    window_choice: "min",
+    window_groupings: ["customer"],
+  };
+  addMetric(discovered, metric, "count_orders", "simple", {
+    type_params: { measure: "order_count" },
+  });
+  addMetric(discovered, metric, "conversion_rate", "conversion", {
+    base_metric: "revenue",
+    conversion_metric: "count_orders",
+    entity: "customer",
+    calculation: "conversion_rate",
+  });
+  const plan = planMetricFlowQuery(
+    {
+      metrics: ["conversion_rate"],
+      groupBy: ["metric_time__month", "status"],
+      where: ["{{ Dimension('status') }} = 'open'"],
+      orderBy: [],
+    },
+    discovered,
+    adapter,
+  );
+  assert.match(plan.sql, /MIN\(/);
+  assert.match(plan.sql, /__mf_base_window_group_0/);
+  assert.match(plan.sql, /metric_time__month/);
+  assert.match(plan.sql, /NULLIF\(/);
+});
+
+test("groups both semi-additive conversion events by metric time", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  semanticModel.entities.push({ name: "customer", type: "primary", expr: "customer_id" });
+  metric.definition.non_additive_dimension = { name: "ordered_at", window_choice: "max", window_groupings: ["customer"] };
+  addMetric(discovered, metric, "conversion", "conversion", {
+    base_metric: "revenue",
+    conversion_metric: "revenue",
+    entity: "customer",
+    calculation: "conversion_rate",
+    window: "7 days",
+  });
+  const plan = planMetricFlowQuery({ metrics: ["conversion"], groupBy: ["metric_time"], where: [], orderBy: [] }, discovered, adapter);
+  assert.match(plan.sql, /__mf_base_window_group_0/);
+  assert.match(plan.sql, /__mf_conversion_window_group_0/);
+  assert.match(plan.sql, /MAX\(/);
+  assert.match(plan.sql, /DATE_TRUNC\('day', .*ordered_at/);
+  assert.match(plan.sql, /AS "metric_time"/);
+});
+
+test("combines scalar ratio inputs with time-spine and semi-additive settings", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  metric.definition.non_additive_dimension = {
+    name: "ordered_at",
+    window_choice: "min",
+  };
+  metric.definition.type_params.join_to_timespine = true;
+  semanticModel.measures.push({
+    name: "order_count",
+    agg: "count",
+    expr: "id",
+  });
+  addMetric(discovered, metric, "count_orders", "simple", {
+    type_params: { measure: "order_count" },
+  });
+  addMetric(discovered, metric, "average_order", "ratio", {
+    numerator: "revenue",
+    denominator: "count_orders",
+  });
+  const plan = planMetricFlowQuery(
+    {
+      metrics: ["average_order"],
+      groupBy: [],
+      where: ["{{ Dimension('status') }} = 'open'"],
+      orderBy: [],
+    },
+    discovered,
+    adapter,
+  );
+  assert.match(plan.sql, /CROSS JOIN/);
+  assert.match(plan.sql, /MIN\(/);
+  assert.match(plan.sql, /NULLIF\(/);
+});
+
+test("executes bounded offsets with unqualified metric time", async () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  delete discovered.nodes[0].database;
+  addTimeSpine(discovered, semanticModel);
+  addMetric(discovered, metric, "previous", "derived", {
+    expr: "prior",
+    input_metrics: [{ name: "revenue", alias: "prior", offset_window: "1 day" }],
+  });
+  const database = await DuckDBInstance.create(":memory:");
+  const connection = await database.connect();
+  try {
+    await connection.run(
+      "create table orders(status varchar, net_amount double, ordered_at timestamp);" +
+        "insert into orders values ('open', 10, '2025-01-01'), ('open', 20, '2025-01-02'), ('open', 30, '2025-01-03');" +
+        "create table time_spine as select cast(day as date) as date_day from generate_series(date '2025-01-01', date '2025-01-04', interval 1 day) as days(day)",
+    );
+    for (const nonAdditive of [false, true]) {
+      if (nonAdditive)
+        metric.definition.non_additive_dimension = {
+          name: "ordered_at",
+          window_choice: "max",
+        };
+      const plan = planMetricFlowQuery(
+        {
+          metrics: ["previous"],
+          groupBy: ["metric_time"],
+          where: [],
+          orderBy: ["metric_time"],
+          startTime: "2025-01-02",
+          endTime: "2025-01-03",
+        },
+        discovered,
+        adapter,
+      );
+      const rows = (await connection.runAndReadAll(`select previous from (${plan.sql}) order by metric_time`)).getRowsJS();
+      assert.deepEqual(
+        rows.map(([value]) => Number(value)),
+        [10, 20],
+      );
+    }
+  } finally {
+    connection.disconnectSync();
+    database.closeSync();
+  }
+});
+
+test("resolves conversion properties that refer to entities", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  semanticModel.entities.push({
+    name: "customer",
+    type: "primary",
+    expr: "customer_id",
+  });
+  semanticModel.measures.push({ name: "converted", agg: "count", expr: "id" });
+  addMetric(discovered, metric, "conversion", "conversion", {
+    base_measure: "net_amount",
+    conversion_measure: "converted",
+    entity: "customer",
+    constant_properties: { customer: "customer", status: "status" },
+  });
+  const plan = planMetricFlowQuery({ metrics: ["conversion"], groupBy: [], where: [], orderBy: [] }, discovered, adapter);
+  assert.match(plan.sql, /"customer_id" AS "__mf_constant_0_base"/);
+  assert.match(plan.sql, /"customer_id" AS "__mf_constant_0_conversion"/);
+  assert.match(plan.sql, /"status" AS "__mf_constant_1_base"/);
+  assert.match(plan.sql, /"status" AS "__mf_constant_1_conversion"/);
+});
+
+test("uses column and nested dimension grains when joining the time spine", () => {
+  for (const nested of [false, true]) {
+    const { discovered, adapter, metric, semanticModel } = fixture();
+    addTimeSpine(discovered, semanticModel);
+    delete semanticModel.dimensions[1].time_granularity;
+    if (nested) {
+      semanticModel.dimensions[1].type_params = { time_granularity: "day" };
+      discovered.nodes[0].columns[2].granularity = "month";
+    }
+    metric.definition.type_params.join_to_timespine = true;
+    const plan = planMetricFlowQuery(
+      {
+        metrics: ["revenue"],
+        groupBy: ["metric_time__day"],
+        where: ["{{ TimeDimension('ordered_at', 'month') }} = '2025-01-01'"],
+        orderBy: [],
+      },
+      discovered,
+      adapter,
+    );
+    assert.match(plan.sql, /DATE_TRUNC\('month', .*date_day/);
+    assert.match(plan.sql, /"metric_time__day"/);
+  }
+});
+
+test("groups scalar semi-additive cumulative metrics by the source time dimension", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  semanticModel.entities.push({
+    name: "customer",
+    type: "primary",
+    expr: "customer_id",
+  });
+  metric.definition.non_additive_dimension = {
+    name: "ordered_at",
+    window_choice: "max",
+    window_groupings: ["customer"],
+  };
+  addMetric(discovered, metric, "total", "cumulative", {
+    input_metric: "revenue",
+  });
+  const request = {
+    metrics: ["total"],
+    groupBy: ["ordered_at", "status"],
+    where: [],
+    orderBy: [],
+  };
+  const plan = planMetricFlowQuery(request, discovered, adapter);
+  assert.match(plan.sql, /mf_cumulative_scalar_non_additive_latest/);
+  assert.match(plan.sql, /"ordered_at" AS "ordered_at"/);
+  assert.match(plan.sql, /__mf_window_key_1/);
+  assert.throws(() => planMetricFlowQuery({ ...request, limit: -1 }, discovered, adapter), { code: "CLI_USAGE" });
+});
+
+test("validates custom grains for shifted cumulative metrics", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  addMetric(discovered, metric, "rolling", "cumulative", {
+    input_metric: "revenue",
+    window: "7 days",
+  });
+  addMetric(discovered, metric, "previous", "derived", {
+    expr: "prior * 2",
+    input_metrics: [{ name: "rolling", alias: "prior", offset_window: "1 month" }],
+  });
+  const request = {
+    metrics: ["previous"],
+    groupBy: ["metric_time", "status"],
+    where: [],
+    orderBy: [],
+  };
+  assert.match(planMetricFlowQuery(request, discovered, adapter).sql, /"metric_time__day"/);
+  assert.throws(() => planMetricFlowQuery({ ...request, groupBy: ["metric_time__fiscal_week", "status"] }, discovered, adapter), {
+    code: "INVALID_TIME_GRAIN",
+  });
+});
+
+test("ignores time spines whose standard column is missing", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  const spine = discovered.nodes.at(-1);
+  const validSpine = {
+    ...spine,
+    name: "valid_spine",
+    uniqueId: "model.analytics.valid_spine",
+    alias: "valid_spine",
+  };
+  spine.timeSpine = {
+    ...spine.timeSpine,
+    standardGranularityColumn: "missing",
+  };
+  metric.definition.type_params.join_to_timespine = true;
+  const request = {
+    metrics: ["revenue"],
+    groupBy: ["metric_time__day"],
+    where: [],
+    orderBy: [],
+  };
+  assert.throws(() => planMetricFlowQuery(request, discovered, adapter), {
+    code: "TIME_SPINE_REQUIRED",
+  });
+  discovered.nodes.push(validSpine);
+  assert.match(planMetricFlowQuery(request, discovered, adapter).sql, /valid_spine/);
+});
+
+test("ignores incomplete time spines for cumulative and offset metrics", () => {
+  for (const metricType of ["cumulative", "offset"]) {
+    const { discovered, adapter, metric, semanticModel } = fixture();
+    addTimeSpine(discovered, semanticModel);
+    const spine = discovered.nodes.at(-1);
+    const validSpine = {
+      ...spine,
+      name: "valid_spine",
+      uniqueId: "model.analytics.valid_spine",
+      alias: "valid_spine",
+    };
+    spine.timeSpine = {
+      ...spine.timeSpine,
+      standardGranularityColumn: "missing",
+    };
+    if (metricType === "cumulative") {
+      addMetric(discovered, metric, "derived", "cumulative", {
+        input_metric: "revenue",
+        window: "7 days",
+      });
+    } else {
+      addMetric(discovered, metric, "derived", "derived", {
+        expr: "prior",
+        input_metrics: [{ name: "revenue", alias: "prior", offset_window: "1 day" }],
+      });
+    }
+    const request = {
+      metrics: ["derived"],
+      groupBy: ["metric_time__day"],
+      where: [],
+      orderBy: [],
+    };
+    assert.throws(() => planMetricFlowQuery(request, discovered, adapter), { code: "TIME_SPINE_REQUIRED" }, metricType);
+    discovered.nodes.push(validSpine);
+    assert.match(planMetricFlowQuery(request, discovered, adapter).sql, /valid_spine/, metricType);
+  }
+});
+
+test("reports unsupported source time grains for time-spine joins", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  semanticModel.dimensions[1].time_granularity = "invalid";
+  metric.definition.type_params.join_to_timespine = true;
+  assert.throws(
+    () =>
+      planMetricFlowQuery(
+        {
+          metrics: ["revenue"],
+          groupBy: ["ordered_at"],
+          where: [],
+          orderBy: [],
+        },
+        discovered,
+        adapter,
+      ),
+    {
+      code: "INVALID_TIME_GRAIN",
+    },
+  );
+});
+
+test("uses the model column grain when cumulative dimensions omit it", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  addTimeSpine(discovered, semanticModel);
+  delete semanticModel.dimensions[1].time_granularity;
+  addMetric(discovered, metric, "rolling", "cumulative", {
+    input_metric: "revenue",
+    window: "3 days",
+  });
+  const request = {
+    metrics: ["rolling"],
+    groupBy: ["metric_time"],
+    where: [],
+    orderBy: [],
+  };
+  assert.match(planMetricFlowQuery(request, discovered, adapter).sql, /date_day/);
+  discovered.nodes.at(-1).columns[0].granularity = "month";
+  assert.throws(() => planMetricFlowQuery(request, discovered, adapter), {
+    code: "TIME_SPINE_GRAIN_UNAVAILABLE",
+  });
+  delete discovered.nodes[0].columns[2].granularity;
+  assert.match(planMetricFlowQuery(request, discovered, adapter).sql, /date_day/);
+});
+
+test("plans unqualified metric time for shifted and cumulative semi-additive metrics", () => {
+  const { discovered, adapter, metric, semanticModel } = fixture();
+  const request = {
+    metrics: ["previous"],
+    groupBy: ["metric_time"],
+    where: [],
+    orderBy: [],
+  };
+  addMetric(discovered, metric, "previous", "derived", {
+    expr: "prior",
+    input_metrics: [{ name: "revenue", alias: "prior", offset_window: "1 day" }],
+  });
+  assert.throws(() => planMetricFlowQuery(request, discovered, adapter), {
+    code: "TIME_SPINE_REQUIRED",
+  });
+
+  addTimeSpine(discovered, semanticModel);
+  metric.definition.non_additive_dimension = {
+    name: "ordered_at",
+    window_choice: "max",
+  };
+  addMetric(discovered, metric, "monthly_prior", "derived", {
+    expr: "prior",
+    input_metrics: [{ name: "revenue", alias: "prior", offset_to_grain: "month" }],
+  });
+  addMetric(discovered, metric, "rolling", "cumulative", {
+    input_metric: "revenue",
+    window: "7 days",
+  });
+  const shifted = planMetricFlowQuery({ ...request, metrics: ["monthly_prior"] }, discovered, adapter).sql;
+  const cumulative = planMetricFlowQuery({ ...request, metrics: ["rolling"] }, discovered, adapter).sql;
+  assert.match(shifted, /mf_offset_non_additive_latest/);
+  assert.match(shifted, /DATE_TRUNC\('month',/);
+  assert.match(cumulative, /mf_cumulative_non_additive_latest/);
+  assert.match(cumulative, /MAX\(/);
+  assert.match(cumulative, /AS "metric_time"/);
 });

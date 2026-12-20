@@ -1,9 +1,50 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import os from "node:os";
 import path from "node:path";
 import { DuckDbAdapter } from "../dist/adapter/duckdb/duckdb-adapter.js";
+
+test("handles incomplete DuckDB metadata rows", async (t) => {
+  const adapter = new DuckDbAdapter();
+  const connection = {
+    async runAndReadAll(sql) {
+      let rows;
+      if (sql.includes("information_schema.tables")) {
+        rows = [
+          [null, "orphan", "BASE TABLE"],
+          ["main", null, "BASE TABLE"],
+          ["main", "orders", null],
+          ["main", "recent", "VIEW"],
+        ];
+      } else if (sql.includes("duckdb_functions()")) {
+        rows = [
+          [null, "orphan"],
+          ["main", null],
+          ["main", "series"],
+        ];
+      } else if (sql.includes("information_schema.columns") || sql.startsWith("DESCRIBE")) {
+        rows = [["id", null], [null, "INTEGER"], []];
+      } else {
+        assert.fail(`Unexpected metadata query: ${sql}`);
+      }
+      return { getRowsJS: () => rows };
+    },
+  };
+  t.mock.method(adapter, "requireConnection", () => connection);
+  assert.deepEqual(await adapter.listRelationsInSchema({ schema: "main" }), [
+    { database: null, schema: "main", identifier: "orders", type: "table" },
+    { database: null, schema: "main", identifier: "recent", type: "view" },
+    { database: null, schema: "main", identifier: "series", type: "table_function" },
+  ]);
+  const columns = [
+    { name: "id", type: "" },
+    { name: "", type: "INTEGER" },
+    { name: "", type: "" },
+  ];
+  assert.deepEqual(await adapter.getColumnsInRelation({ schema: "main", identifier: "orders" }), columns);
+  assert.deepEqual(await adapter.getColumnsInQuery("select 1"), columns);
+});
 
 function duckdbProfile() {
   return {
@@ -53,6 +94,65 @@ test("exposes transaction and constraint capabilities for the active catalog", a
     } finally {
       await adapter.close();
     }
+  }
+});
+
+test("enforces DuckLake nullability while skipping unsupported constraints and transactions", async () => {
+  const adapter = new DuckDbAdapter();
+  const profile = duckdbProfile();
+  Object.assign(profile.target, { is_ducklake: true, capabilities: { supports_transactions: false } });
+  const relation = { database: "memory", schema: "main", identifier: "lake_orders" };
+  try {
+    await adapter.connect(profile);
+    assert.equal(adapter.getModelConstraintSupport("not_null"), "enforced");
+    assert.equal(adapter.getModelConstraintSupport("primary_key"), "unsupported");
+    await adapter.beginTransaction();
+    await adapter.commitTransaction();
+    await adapter.rollbackTransaction();
+    await adapter.beginTransactionForRelation(relation);
+    await adapter.commitTransactionForRelation(relation);
+    await adapter.rollbackTransactionForRelation(relation);
+    await adapter.createModel({
+      relation,
+      materialized: "table",
+      sql: "select 1 as id",
+      contract: {
+        aliasTypes: true,
+        columns: [{ name: "id", dataType: "integer", constraints: [{ type: "not_null" }, { type: "primary_key", warn_unsupported: false }] }],
+      },
+    });
+    assert.deepEqual((await adapter.execute("select id from lake_orders", { fetch: true })).rows, [[1]]);
+    await assert.rejects(adapter.execute("insert into lake_orders values (null)"), /NOT NULL/i);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("limits Iceberg models to tables and skips unsupported contract constraints", async (t) => {
+  const adapter = new DuckDbAdapter();
+  const profile = duckdbProfile();
+  profile.target.attach = [{ path: "warehouse", alias: "lake", type: "iceberg" }];
+  const relation = { database: "lake", schema: "main", identifier: "orders" };
+  const statements = [];
+  t.mock.method(adapter, "configureProfile", async () => {});
+  try {
+    await adapter.connect(profile);
+    t.mock.method(adapter, "requireConnection", () => ({ run: async (sql) => statements.push(sql) }));
+    t.mock.method(adapter, "createSchema", async () => {});
+    t.mock.method(adapter, "dropRelation", async () => {});
+    t.mock.method(adapter, "ensureDuckDbIndexes", async () => {});
+    await assert.rejects(adapter.createModel({ relation, materialized: "view", sql: "select 1 as id" }), { code: "UNSUPPORTED_MATERIALIZATION" });
+    await adapter.createModel({
+      relation,
+      materialized: "table",
+      sql: "select 1 as id",
+      contract: { aliasTypes: true, columns: [{ name: "id", dataType: "integer", constraints: [{ type: "not_null", warn_unsupported: false }] }] },
+    });
+    const create = statements.find((sql) => sql.startsWith("CREATE TABLE"));
+    assert.ok(create);
+    assert.doesNotMatch(create, /NOT NULL/);
+  } finally {
+    await adapter.close();
   }
 });
 
@@ -188,7 +288,7 @@ test("synchronizes incremental columns and removes staging after failures", asyn
 
 test("updates snapshots and records deletions in DuckDB", async () => {
   const adapter = new DuckDbAdapter();
-  const relation = { schema: "main", identifier: "orders_snapshot" };
+  const relation = { identifier: "orders_snapshot" };
   try {
     await adapter.connect(duckdbProfile());
     await adapter.execute(
@@ -290,6 +390,33 @@ test("validates DuckDB profile options before opening a connection", async () =>
   }
 });
 
+test("reports invalid extension repositories and secret settings", async () => {
+  const cases = [
+    [{ extension_repositories: "community" }, /extension_repositories must be a list/],
+    [{ extension_repositories: [{ name: "private", publicKey: "key" }] }, /public_key requires prefix/],
+    [{ use_credential_provider: "azure" }, /use_credential_provider only supports aws/],
+    [{ secrets: [{ type: "s3 storage" }] }, /type must be a SQL keyword value/],
+    [{ secrets: [{ type: "s3", persistent: "true" }] }, /persistent must be a boolean/],
+    [{ secrets: [{ type: "s3", scope: ["s3://bucket", 1] }] }, /scope must be a string or list of strings/],
+    [{ secrets: [{ type: "s3", provider: "credential chain" }] }, /provider must be a SQL keyword value/],
+    [{ secrets: [{ type: "s3", "bad-key": "value" }] }, /invalid option name/],
+    [{ secrets: [{ type: "s3", region_list: ["west", null] }] }, /must contain scalar values/],
+  ];
+  for (const [target, message] of cases) {
+    const adapter = new DuckDbAdapter();
+    const profile = duckdbProfile();
+    try {
+      await assert.rejects(adapter.connect({ ...profile, target: { ...profile.target, ...target } }), (error) => {
+        assert.equal(error.code, "INVALID_PROFILE");
+        assert.match(error.message, message);
+        return true;
+      });
+    } finally {
+      await adapter.close();
+    }
+  }
+});
+
 test("creates indexes and validates their configuration", async () => {
   const adapter = new DuckDbAdapter();
   const relation = { schema: "main", identifier: "indexed" };
@@ -380,6 +507,104 @@ test("writes and replaces local external models including empty results", async 
     assert.deepEqual((await adapter.execute("select * from exports", { fetch: true })).rows, [[3n, "new"]]);
     assert.deepEqual(await adapter.getRelationMetadata(relation), { type: "view" });
   } finally {
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cleans up an external model when DuckDB reports no columns", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-external-columns-"));
+  const adapter = new DuckDbAdapter();
+  const relation = { schema: "main", identifier: "orders" };
+  try {
+    await adapter.connect(duckdbProfile());
+    await adapter.createModel({ relation, materialized: "table", sql: "select 1 as id" });
+    const connection = adapter.requireConnection();
+    const read = connection.runAndReadAll.bind(connection);
+    const run = connection.run.bind(connection);
+    const dropped = [];
+    t.mock.method(connection, "runAndReadAll", async (sql, ...args) =>
+      sql.startsWith('DESCRIBE "__dbt_external_') ? { getRowsJS: () => [] } : read(sql, ...args),
+    );
+    t.mock.method(connection, "run", async (sql, ...args) => {
+      if (sql.startsWith('DROP TABLE IF EXISTS "__dbt_external_')) dropped.push(sql);
+      return run(sql, ...args);
+    });
+    await assert.rejects(
+      adapter.createModel({ relation, materialized: "external", sql: "select 2 as id", modelConfig: { location: path.join(root, "orders.parquet") } }),
+      { code: "EMPTY_MODEL_COLUMNS" },
+    );
+    assert.equal(dropped.length, 1);
+    assert.deepEqual(await readdir(root), []);
+    assert.deepEqual((await adapter.execute("select * from orders", { fetch: true })).rows, [[1]]);
+  } finally {
+    t.mock.restoreAll();
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("replaces partitioned external models without retaining old files", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-external-partitions-"));
+  const adapter = new DuckDbAdapter();
+  try {
+    await adapter.connect(duckdbProfile());
+    for (const format of ["parquet", "csv", "json"]) {
+      const relation = { identifier: `exports_${format}` };
+      const location = path.join(root, format);
+      const create = (sql) =>
+        adapter.createModel({ relation, materialized: "external", sql, modelConfig: { format, location, options: { partition_by: ["region"] } } });
+      const rows = async () =>
+        (await adapter.execute(`select id, region from ${relation.identifier} order by id`, { fetch: true })).rows.map(([id, region]) => [Number(id), region]);
+
+      await create("select 1 as id, 'us' as region union all select 2, 'eu'");
+      assert.deepEqual(await rows(), [
+        [1, "us"],
+        [2, "eu"],
+      ]);
+      assert.deepEqual((await readdir(location)).sort(), ["region=eu", "region=us"]);
+
+      await create("select 3 as id, 'uk' as region");
+      assert.deepEqual(await rows(), [[3, "uk"]]);
+      assert.deepEqual(await readdir(location), ["region=uk"]);
+
+      await create("select 4 as id, 'us' as region where false");
+      assert.deepEqual(await rows(), []);
+      assert.equal((await readdir(location)).includes("region=uk"), false);
+    }
+  } finally {
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("replaces remote external views when the catalog cannot rename relations", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-external-remote-"));
+  const adapter = new DuckDbAdapter();
+  const relation = { schema: "main", identifier: "exports" };
+  const remote = "s3://warehouse/exports.csv";
+  const local = path.join(root, "exports.csv");
+  const statements = [];
+  try {
+    await adapter.connect(duckdbProfile());
+    const connection = adapter.requireConnection();
+    const run = connection.run.bind(connection);
+    const capabilities = adapter.capabilitiesFor.bind(adapter);
+    t.mock.method(adapter, "capabilitiesFor", (parts) => ({ ...capabilities(parts), supportsRename: false, supportsTransactions: false }));
+    t.mock.method(connection, "run", (sql, ...args) => {
+      statements.push(sql);
+      return run(sql.replaceAll(remote, local), ...args);
+    });
+    const create = (sql) => adapter.createModel({ relation, materialized: "external", sql, modelConfig: { location: remote } });
+    await create("select 1 as id, 'open' as status");
+    assert.deepEqual((await adapter.execute("select * from exports", { fetch: true })).rows, [[1n, "open"]]);
+    await create("select 2 as id, 'closed' as status where false");
+    assert.deepEqual((await adapter.execute("select * from exports", { fetch: true })).rows, []);
+    assert.equal(statements.filter((sql) => sql.startsWith("COPY ") && sql.includes(remote)).length, 2);
+    assert.equal(statements.filter((sql) => sql.startsWith("CREATE VIEW ") && sql.includes(remote)).length, 2);
+    assert.ok(statements.every((sql) => !sql.startsWith("ALTER VIEW ")));
+  } finally {
+    t.mock.restoreAll();
     await adapter.close();
     await rm(root, { recursive: true, force: true });
   }
@@ -521,6 +746,37 @@ test("runs DuckDB relation, metadata, query, and lifecycle operations against an
   }
 });
 
+test("uses the default schema for unqualified relations and table functions", async () => {
+  const adapter = new DuckDbAdapter();
+  try {
+    await adapter.connect(duckdbProfile());
+    const orders = { identifier: "orders" };
+    const renamed = { schema: "main", identifier: "renamed_orders" };
+    const tableFunction = { identifier: "constant_rows" };
+    await adapter.createModel({ relation: orders, materialized: "table", sql: "select 1::INTEGER as id" });
+    await adapter.createModel({ relation: tableFunction, materialized: "table_function", sql: "select 2::VARCHAR as label" });
+    for (const relation of [orders, { database: "memory", ...orders }]) {
+      assert.deepEqual(await adapter.getRelationMetadata(relation), { type: "table" });
+      assert.deepEqual(await adapter.getColumnsInRelation(relation), [{ name: "id", type: "INTEGER" }]);
+    }
+    assert.deepEqual(await adapter.getRelationMetadata(tableFunction), { type: "table_function" });
+    assert.deepEqual(await adapter.getColumnsInRelation(tableFunction), [{ name: "label", type: "VARCHAR" }]);
+    for (const schema of [{}, { database: "memory" }]) {
+      const relations = await adapter.listRelationsInSchema(schema);
+      assert.ok(relations.some((entry) => entry.identifier === "orders" && entry.schema === "main"));
+      assert.ok(relations.some((entry) => entry.identifier === "constant_rows" && entry.type === "table_function"));
+    }
+    await adapter.renameRelation(orders, renamed);
+    assert.equal(await adapter.relationExists(orders), false);
+    assert.equal(await adapter.relationExists(renamed), true);
+    await adapter.dropRelation(renamed);
+    await adapter.dropRelation(tableFunction);
+    assert.equal(await adapter.relationExists(tableFunction), false);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("expands decimal columns and commits or rolls back relation transactions", async () => {
   const adapter = new DuckDbAdapter();
   const source = { schema: "main", identifier: "incoming" };
@@ -582,8 +838,8 @@ test("loads custom-delimited seeds with trailing columns and without headers", a
   try {
     const withHeader = path.join(root, "with_header.csv");
     const withoutHeader = path.join(root, "without_header.csv");
-    await writeFile(withHeader, "id;name;\r\n1;'Ada; Lovelace';\r\n2;'O\\'Brien';\r\n");
-    await writeFile(withoutHeader, "3;Grace\n4;Lin\n");
+    await writeFile(withHeader, "id;name;\r\n1;'User01; Lovelace';\r\n2;'O\\'Brien';\r\n");
+    await writeFile(withoutHeader, "3;User14\n4;User17\n");
     await adapter.connect(duckdbProfile());
     await adapter.loadSeed({
       relation: { schema: "main", identifier: "custom_seed" },
@@ -592,7 +848,7 @@ test("loads custom-delimited seeds with trailing columns and without headers", a
     });
     const loaded = await adapter.execute("select * from custom_seed order by id", { fetch: true });
     assert.deepEqual(loaded.rows, [
-      [1n, "Ada; Lovelace"],
+      [1n, "User01; Lovelace"],
       [2n, "O'Brien"],
     ]);
     await adapter.loadSeed({
@@ -604,8 +860,8 @@ test("loads custom-delimited seeds with trailing columns and without headers", a
     assert.deepEqual(
       headerless.rows.map(([id, name]) => [Number(id), name]),
       [
-        [3, "Grace"],
-        [4, "Lin"],
+        [3, "User14"],
+        [4, "User17"],
       ],
     );
   } finally {

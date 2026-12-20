@@ -28,11 +28,15 @@ test("uses lexical linting and fixes when the SQL parser fails", async (t) => {
     await writeFile(file, "select CustomerId as OrderId, cast(amount as decimal(8, 2)), id::integer from Orders\n");
     const logs = [];
     t.mock.method(console, "log", (message) => logs.push(message));
-    const args = { command: "lint", positional: ["query.sql"], rules: "CP02,CP05", output: "json" };
+    const args = { command: "lint", positional: ["query.sql"], rules: "LT02,CP02,CP05", output: "json" };
     assert.equal(await runSqlQualityCommand(args, project), 1);
     const diagnostics = JSON.parse(logs[0]);
     assert.ok(diagnostics.some((entry) => entry.code === "CP02"));
     assert.equal(diagnostics.filter((entry) => entry.code === "CP05").length, 2);
+    assert.equal(
+      diagnostics.some((entry) => entry.code === "LT02"),
+      false,
+    );
     await runSqlQualityCommand({ ...args, fix: true }, project);
     const fixed = await readFile(file, "utf8");
     assert.match(fixed, /customerid as orderid/);

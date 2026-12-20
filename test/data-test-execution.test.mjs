@@ -3,9 +3,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runDataTests } from "../dist/cli/model-execution.js";
+import { DuckDbAdapter } from "../dist/adapter/duckdb/duckdb-adapter.js";
+import { parseArguments } from "../dist/cli/arguments.js";
+import { executeSelectedModels, runDataTests } from "../dist/cli/model-execution.js";
+import { TemplateRenderer } from "../dist/compiler/renderer.js";
 import { loadProject } from "../dist/config/project.js";
 import { discoverProject } from "../dist/project/discover.js";
+import { RunResultsCollector } from "../dist/project/run-results.js";
 
 async function fixture(run) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-data-tests-"));
@@ -231,6 +235,53 @@ test("reports incomplete and invalid batch summaries for every member", async (t
       assert.ok(execution.results.every((entry) => entry.status === "error" && /did not return|invalid result row/.test(entry.message)));
       assert.equal(execution.events.filter((event) => event.includes("__dbt_batch_test_")).length, 1);
       assert.equal(execution.events.at(-1), "close");
+    }
+  });
+});
+
+test("runs the remaining batch member individually when another fails to compile", async (t) => {
+  for (const method of ["log", "warn", "error"]) t.mock.method(console, method, () => {});
+  t.mock.method(process.stderr, "write", () => true);
+  const renderExecuting = TemplateRenderer.prototype.renderExecuting;
+  await fixture(async ({ project, discovered: initialDiscovery }) => {
+    const tests = initialDiscovery.nodes.filter((node) => node.testType === "generic");
+    assert.equal(tests.length, 2);
+    t.mock.method(TemplateRenderer.prototype, "renderExecuting", async function (node, ...args) {
+      if (node.uniqueId === tests[0].uniqueId) throw new Error("test compilation failed");
+      return renderExecuting.call(this, node, ...args);
+    });
+    const profile = { adapterType: "duckdb", schema: "main", threads: 1, target: {} };
+    for (const queryFails of [false, true]) {
+      const discovered = await discoverProject(project, { partialParse: false });
+      const adapter = new DuckDbAdapter();
+      const queries = [];
+      adapter.execute = async (sql) => {
+        queries.push(sql);
+        if (queryFails) throw new Error("warehouse unavailable");
+        return { columns: ["failures", "should_error", "should_warn"], rows: [[0, false, false]], rowCount: 1 };
+      };
+      const runResults = new RunResultsCollector(project, "build", {}, false, "duckdb");
+      const result = await executeSelectedModels({
+        args: parseArguments(["build", "--select", tests.map((node) => node.name).join(" "), "--batch-tests"]),
+        project,
+        profile,
+        adapter,
+        discovered,
+        runResults,
+        preparsed: true,
+      });
+      assert.deepEqual(result.testResult, { passed: queryFails ? 0 : 1, warned: 0, failed: queryFails ? 2 : 1 });
+      assert.equal(queries.length, 1);
+      assert.ok(queries[0].includes("__dbt_test_result"));
+      assert.deepEqual(
+        runResults.results.map(({ unique_id, status }) => [unique_id, status]).sort(),
+        [
+          [tests[0].uniqueId, "error"],
+          [tests[1].uniqueId, queryFails ? "error" : "pass"],
+        ].sort(),
+      );
+      assert.match(runResults.results.find((entry) => entry.unique_id === tests[0].uniqueId).message, /test compilation failed/);
+      if (queryFails) assert.match(runResults.results.find((entry) => entry.unique_id === tests[1].uniqueId).message, /warehouse unavailable/);
     }
   });
 });

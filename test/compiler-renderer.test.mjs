@@ -240,6 +240,10 @@ test("keeps quoted SQL and statement boundaries intact when inserting CTEs", () 
     "select $tag$with recursive$tag$ as value",
     "select $$with recursive$$ as value",
     "select $parameter as value",
+    "select 'unterminated with",
+    'select "unterminated with',
+    "select [unterminated with",
+    "select $tag$unterminated with",
     "select within_value from example",
     "select (select 1) as value; with later as (select 1) select * from later",
   ]) {
@@ -281,7 +285,7 @@ test("renders text and numeric filters with their options", async () => {
     const model = discovered.nodes.find((node) => node.resourceType === "model");
     const renderer = new TemplateRenderer({
       discovered,
-      variables: { lines: "one\ntwo\n\nthree", labels: [{ name: "Ada" }, { name: "Lin" }], numbers: [2, 4, 6] },
+      variables: { lines: "one\ntwo\n\nthree", labels: [{ name: "User01" }, { name: "User17" }], numbers: [2, 4, 6] },
     });
     const cases = [
       ["'hello world again' | truncate(10, true, '!', 0)", "hello wor!"],
@@ -291,7 +295,7 @@ test("renders text and numeric filters with their options", async () => {
       ["'a-a-a' | replace('a', 'b', 2)", "b-b-a"],
       ["'ab' | replace('', '-', 2)", "-a-b"],
       ["var('lines') | indent('>', true, true)", ">one\n>two\n>\n>three"],
-      ["var('labels') | join(', ', attribute='name')", "Ada, Lin"],
+      ["var('labels') | join(', ', attribute='name')", "User01, User17"],
       ["var('numbers') | sum(start=3)", "15"],
       ["var('numbers') | min", "2"],
       ["var('numbers') | max", "6"],
@@ -302,7 +306,7 @@ test("renders text and numeric filters with their options", async () => {
       ["1024 | filesizeformat(true)", "1.0 KiB"],
       ["1 | filesizeformat", "1 Byte"],
       ["{'title': 'a&b', 'hidden': none} | xmlattr", ' title="a&amp;b"'],
-      ["var('labels') | first | pprint", "{'name': 'Ada'}"],
+      ["var('labels') | first | pprint", "{'name': 'User01'}"],
       ["'abc' | first", "a"],
       ["'abc' | last", "c"],
       ["'--hello--' | trim('-')", "hello"],

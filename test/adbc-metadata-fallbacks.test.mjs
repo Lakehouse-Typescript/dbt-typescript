@@ -21,6 +21,25 @@ class MetadataAdapter extends AdbcAdapter {
   }
 }
 
+test("skips incomplete Snowflake relation and interactive table metadata", async () => {
+  const adapter = new MetadataAdapter("snowflake");
+  adapter.responses.push(
+    result(
+      ["schema", "name", "type"],
+      [
+        ["sales", null, null],
+        [null, "orders", null],
+        ["sales", "recent", "VIEW"],
+      ],
+    ),
+    result(["name"], [[null], ["orders"]]),
+  );
+  assert.deepEqual(await adapter.listRelationsInSchema({ database: "warehouse", schema: "sales" }), [
+    { database: "warehouse", schema: "sales", identifier: "orders", type: "interactive_table" },
+    { database: "warehouse", schema: "sales", identifier: "recent", type: "view" },
+  ]);
+});
+
 test("preserves Snowflake metadata when interactive table discovery is unavailable", async () => {
   for (const dynamic of [false, true]) {
     const adapter = new MetadataAdapter("snowflake");
@@ -97,4 +116,34 @@ test("returns no BigQuery freshness timestamp without a configured profile", asy
   const adapter = new MetadataAdapter("bigquery");
   assert.equal(await adapter.getRelationLastModifiedAt(relation), null);
   assert.deepEqual(adapter.statements, []);
+});
+
+test("uses quoting policy and escaped names in freshness lookups", async () => {
+  for (const type of ["snowflake", "exasol"]) {
+    for (const quoted of [false, true]) {
+      const adapter = new MetadataAdapter(type);
+      adapter.profile = { database: "Warehouse", schema: "fallback", target: {} };
+      adapter.setProjectQuotingPolicy({ database: quoted, schema: quoted, identifier: quoted });
+      adapter.responses.push(result(["modified"], [["2025-01-02"]]), result(["modified"], [[false]]));
+      const target = { schema: "Sales'2025", identifier: "Order'Rows" };
+      assert.equal(await adapter.getRelationLastModifiedAt(target), "2025-01-02");
+      const sql = adapter.statements[0];
+      const columns = type === "snowflake" ? ["table_schema", "table_name"] : ["root_name", "object_name"];
+      for (const [index, value] of ["Sales''2025", "Order''Rows"].entries()) {
+        const column = columns[index];
+        const predicate = quoted ? `${column} = '${value}'` : `UPPER(${column}) = UPPER('${value}')`;
+        assert.ok(sql.includes(predicate), sql);
+      }
+      if (type === "snowflake") assert.ok(sql.includes(quoted ? '"Warehouse".INFORMATION_SCHEMA' : "Warehouse.INFORMATION_SCHEMA"));
+      assert.equal(await adapter.getRelationLastModifiedAt(target), null);
+    }
+  }
+});
+
+test("returns no freshness timestamp when the catalog is unavailable", async () => {
+  for (const type of ["snowflake", "redshift", "trino"]) {
+    const adapter = new MetadataAdapter(type);
+    assert.equal(await adapter.getRelationLastModifiedAt({ schema: "sales", identifier: "orders" }), null);
+    assert.deepEqual(adapter.statements, []);
+  }
 });

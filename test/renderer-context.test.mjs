@@ -215,6 +215,7 @@ test("replaces macro calls without changing quoted text or longer names", async 
     );
     assert.equal(rendered.sql, "42|paid|true|true|a,b|answer(1)");
     assert.equal(renderer.render(node, "{{ 'answer' }}").sql, "answer");
+    assert.equal(renderer.render(node, `{{ answer('it\\'s )', nested(1, "(x)")) }}`).sql, "42");
     assert.throws(() => renderer.render(node, "{{ answer(1 }}"), { code: "TEMPLATE_RENDER_ERROR" });
   });
 });
@@ -848,6 +849,26 @@ test("preserves native YAML values with anchors", async () => {
     );
     assert.deepEqual(parse(rendered), { value: [1, 2], copy: [1, 2] });
     assert.match(rendered, /retained/);
+    const separated = yaml.renderSchema("values:\n  - {{ 1 }}\n\n  - {{ 2 }}\n", path.join(root, "models/properties.yml"), "context_fixture");
+    assert.deepEqual(parse(separated), { values: [1, 2] });
+    assert.match(separated, /- 1\n\n\s*- 2/);
+  });
+});
+
+test("renders YAML when all native expressions are in inactive branches", async () => {
+  await fixture(({ root, discovered }) => {
+    const yaml = new ProjectYamlRenderer({
+      project: discovered.project,
+      resourceProjects: discovered.resourceProjects,
+      macroFiles: discovered.macroFiles,
+      docs: discovered.docs,
+    });
+    const rendered = yaml.renderSchema(
+      "{% if false %}hidden: {{ var('missing') }}{% endif %}\nname: visible\n",
+      path.join(root, "models/properties.yml"),
+      "context_fixture",
+    );
+    assert.deepEqual(parse(rendered), { name: "visible" });
   });
 });
 
@@ -1017,6 +1038,42 @@ test("runs statements with transaction boundaries and reuses results", async () 
   });
 });
 
+test("uses relation-specific transaction methods when rendering statements", async () => {
+  await fixture(async ({ discovered, node }) => {
+    const calls = [];
+    const record = (action) => async (relation) => calls.push([action, relation]);
+    const adapter = {
+      type: "duckdb",
+      quote: (name) => `"${name}"`,
+      renderRelation: ({ identifier }) => identifier,
+      autoBeginTransactionsForRelation: (relation) => relation.identifier === node.alias,
+      beginTransactionForRelation: record("begin"),
+      commitTransactionForRelation: record("commit"),
+      rollbackTransactionForRelation: record("rollback"),
+      beginTransaction: async () => assert.fail("unexpected generic begin"),
+      commitTransaction: async () => assert.fail("unexpected generic commit"),
+      rollbackTransaction: async () => assert.fail("unexpected generic rollback"),
+      execute: async (sql) => {
+        calls.push(["query", sql]);
+        return { columns: [], rows: [], rowCount: 0 };
+      },
+    };
+    const renderer = new TemplateRenderer({ discovered, adapter, execute: true });
+    await renderer.renderExecuting(
+      node,
+      "{% call statement('main') %}select 1{% endcall %}{{ adapter.commit() }}{{ adapter.begin() }}{{ adapter.rollback() }}",
+    );
+    const relation = { database: node.database ?? null, schema: node.schema || "main", identifier: node.alias };
+    assert.deepEqual(calls, [
+      ["begin", relation],
+      ["query", "select 1"],
+      ["commit", relation],
+      ["begin", relation],
+      ["rollback", relation],
+    ]);
+  });
+});
+
 test("writes scoped debug snapshots and redacts sensitive values", async () => {
   const previous = process.env.DBT_ENGINE_MACRO_DEBUGGING;
   try {
@@ -1037,6 +1094,12 @@ test("writes scoped debug snapshots and redacts sensitive values", async () => {
       assert.match(sql, /2025-01-01T00:00:00.000Z/);
       assert.match(sql, /12n/);
       assert.match(sql, /"item": "scoped"/);
+      const nested = renderer.render(node, "{% for item in ['nested'] %}{{ debug(dict(count=range(3) | list), [1, 2]) }}{% endfor %}").sql;
+      assert.match(nested, /"item": "nested"/);
+      const custom = renderer.render(node, "{{ debug(dict(count=range(3) | list), [1, 2]) }}", {
+        debug: (...args) => JSON.stringify(args),
+      }).sql;
+      assert.equal(custom, '[{"count":[0,1,2]},[1,2]]');
     });
   } finally {
     if (previous === undefined) delete process.env.DBT_ENGINE_MACRO_DEBUGGING;
@@ -1166,6 +1229,33 @@ test("serializes remaining debug value types and truncates oversized collections
       assert.equal(json.nested.child.grandchild, "[Object]");
       assert.equal(json.manyValues.__truncated_keys__, 1);
       assert.equal(json.manyItems.length, 100);
+    });
+  } finally {
+    if (previous === undefined) delete process.env.DBT_ENGINE_MACRO_DEBUGGING;
+    else process.env.DBT_ENGINE_MACRO_DEBUGGING = previous;
+  }
+});
+
+test("limits the total number of values in debug snapshots", async () => {
+  const previous = process.env.DBT_ENGINE_MACRO_DEBUGGING;
+  try {
+    process.env.DBT_ENGINE_MACRO_DEBUGGING = "write";
+    await fixture(({ discovered, node }) => {
+      let debug;
+      new TemplateRenderer({ discovered }).render(node, "{{ capture(debug) }}", {
+        capture: (callback) => {
+          debug = callback;
+          return "";
+        },
+      });
+      const values = Array.from({ length: 80 }, () => Array.from({ length: 80 }, (_, index) => index));
+      const snapshot = debug.call({ ctx: { values, token: "private-value" } });
+      const json = JSON.parse(snapshot.slice("/* dbt debug context:\n".length, -2));
+      assert.equal(json.values[0][0], 0);
+      assert.equal(json.values.findLast(Array.isArray).at(-1), "[truncated]");
+      assert.equal(json.values.at(-1), "[truncated]");
+      assert.equal(json.token, "*****");
+      assert.doesNotMatch(snapshot, /private-value/);
     });
   } finally {
     if (previous === undefined) delete process.env.DBT_ENGINE_MACRO_DEBUGGING;
@@ -1504,6 +1594,27 @@ test("validates query result slug options and truncates names at word boundaries
       render("table.rename(column_names=['ééé test', 'other'], slug_columns=true, allow_unicode=true, max_length=2).column_names | join(',')"),
       "éé,ot",
     );
+    assert.equal(render("table.rename(slug_columns=true, max_length=30).column_names | join(',')"), "name,other");
+    assert.equal(
+      render("table.rename(column_names=['alpha beta', 'red blue'], slug_columns=true, max_length=8, replacements=[['-', '--']]).column_names | join(',')"),
+      "alpha__b,red__blu",
+    );
+    assert.equal(
+      render(
+        "table.rename(column_names=['alpha beta', 'red blue'], slug_columns=true, max_length=8, word_boundary=true, replacements=[['-', '--']]).column_names | join(',')",
+      ),
+      "alpha,red_blue",
+    );
+    assert.deepEqual(
+      table.rename({
+        __keywords: true,
+        column_names: new Map([
+          ["name", true],
+          ["other", new Date("2025-01-01T00:00:00Z")],
+        ]),
+      }).column_names,
+      ["True", "2025-01-01T00:00:00.000Z"],
+    );
     for (const option of [
       "separator=1",
       "lowercase=1",
@@ -1703,6 +1814,8 @@ test("renders symbolic introspection and reports disabled compile queries", asyn
     ].join("\n");
     const symbolic = new TemplateRenderer({ discovered, symbolicIntrospection: true }).render(node, source);
     assert.match(symbolic.sql, /orders\|your_columns\s*\|your_column/);
+    const offline = new TemplateRenderer({ discovered });
+    assert.equal(offline.render(node, "{{ run_query('select 1') is none }}").sql, "true");
     const disabled = new TemplateRenderer({ discovered, execute: true, which: "compile", runtimeFlags: { INTROSPECT: false } });
     assert.throws(() => disabled.render(node, "{{ run_query('select 1') }}"), {
       code: "TEMPLATE_RENDER_ERROR",
@@ -1769,6 +1882,70 @@ test("renders empty and sampled references with their SQL aliases", async () => 
     }).render(node, source);
     assert.match(sampled.sql, /"ordered_at" >= '2025-01-01'/);
     assert.match(sampled.sql, /"ordered_at" < '2025-01-06'/);
+  });
+});
+
+test("keeps sampled references available to queries while rendering empty SQL", async () => {
+  await fixture(async ({ discovered, node }) => {
+    const orders = discovered.nodes.find((entry) => entry.name === "orders");
+    orders.config.eventTime = "ordered_at";
+    const source = [
+      "{% set query %}select * from {{ ref('orders') }}{% endset %}",
+      "{% set result = run_query(query) %}{{ result.rows[0].value }}",
+      "{{ query }}",
+    ].join("\n");
+    for (const rewrite of [false, true]) {
+      discovered.project.config.raw.flags = { use_v2_empty_sql_rewrite: rewrite };
+      const queries = [];
+      const adapter = {
+        type: "duckdb",
+        quote: (identifier) => `"${identifier}"`,
+        renderRelation: ({ schema, identifier }) => `"${schema}"."${identifier}"`,
+        execute: async (sql) => {
+          queries.push(sql);
+          return { columns: ["value"], rows: [[7]], rowCount: 1 };
+        },
+      };
+      const renderer = new TemplateRenderer({
+        discovered,
+        adapter,
+        execute: true,
+        empty: true,
+        sample: { eventTimeStart: "2025-01-01", eventTimeEnd: "2025-02-01" },
+        microbatch: { id: "batch", index: 0, total: 1, eventTime: "ordered_at", eventTimeStart: "2025-01-05", eventTimeEnd: "2025-01-06" },
+      });
+      const rendered = await renderer.renderExecuting(node, source);
+      assert.equal(queries.length, 1);
+      assert.match(queries[0], /"ordered_at" >= '2025-01-01'/);
+      assert.match(queries[0], /"ordered_at" < '2025-01-06'/);
+      assert.doesNotMatch(queries[0], /LIMIT 0|__dbt_empty_/);
+      assert.match(rendered.sql, /^7\n/);
+      assert.match(rendered.sql, /LIMIT 0/);
+      assert.doesNotMatch(rendered.sql, /__dbt_empty_/);
+    }
+  });
+});
+
+test("preserves explicit microbatch time zones and defaults missing zones to UTC", async () => {
+  await fixture(({ discovered, node }) => {
+    for (const [start, expected] of [
+      ["2025-01-05 03:00:00", "2025-01-05T03:00:00+00:00"],
+      ["2025-01-05T03:00:00Z", "2025-01-05T03:00:00+00:00"],
+      ["2025-01-05T03:00:00+03:00", "2025-01-05T03:00:00+03:00"],
+    ]) {
+      const renderer = new TemplateRenderer({
+        discovered,
+        microbatch: {
+          id: "batch",
+          index: 0,
+          total: 1,
+          eventTime: "ordered_at",
+          eventTimeStart: start,
+          eventTimeEnd: "2025-01-06T03:00:00Z",
+        },
+      });
+      assert.equal(renderer.render(node, "{{ model.batch.event_time_start.isoformat() }}").sql, expected);
+    }
   });
 });
 
@@ -2363,15 +2540,24 @@ test("exposes runtime results, serialization and adapter transactions to templat
   });
 });
 
-test("renders collection globals and filtered test relations", async () => {
+test("renders collection globals and filtered test relations", async (t) => {
   await fixture(({ discovered, node }) => {
     let renderer = new TemplateRenderer({ discovered });
     const render = (source) => renderer.render(node, source).sql;
     assert.equal(render("{{ zip([1,2], ['a']) | first | join(',') }}"), "1,a");
     assert.equal(render("{{ zip_strict([1,2], ['a']) | length }}"), "1");
+    assert.equal(render("{{ zip_strict() | length }}"), "0");
+    t.mock.method(console, "warn", () => {});
+    const previous = setDbtWarningPolicy({ warnError: false });
+    try {
+      assert.equal(render("{{ return(7) }}"), "7");
+    } finally {
+      setDbtWarningPolicy(previous);
+    }
     assert.equal(render("{{ zip() | length }}|{{ set_strict([1,1,2]) | join(',') }}"), "0|1,2");
     assert.equal(render("{{ zip(none, default='fallback') }}"), "fallback");
     assert.equal(render("{{ get_where_subquery('main.orders') }}"), "main.orders");
+    assert.equal(render("{{ get_where_subquery(this) }}"), render("{{ this }}"));
     node.config.where = "status = 'open'";
     node.unrenderedConfig = { ...node.unrenderedConfig, where: node.config.where };
     renderer = new TemplateRenderer({ discovered });
@@ -2483,6 +2669,28 @@ test("uses dispatched schema names and project overrides for version aliases", a
   });
 });
 
+test("renders top-level returns and restores missing schema configuration", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  await fixture(async ({ root }) => {
+    await mkdir(path.join(root, "macros"));
+    const macroFile = path.join(root, "macros", "names.sql");
+    for (const [body, expected] of [
+      ["{{ return('custom_' ~ custom) }}", "custom_finance"],
+      ["{{ exceptions.raise_compiler_error('schema failed') }}", "TEMPLATE_RENDER_ERROR"],
+    ]) {
+      await writeFile(macroFile, `{% macro generate_schema_name(custom, node) %}${body}{% endmacro %}`);
+      const discovered = await discoverProject(await loadProject(root), { partialParse: false });
+      const node = discovered.nodes.find((entry) => entry.name === "report");
+      delete node.unrenderedConfig;
+      const renderer = new TemplateRenderer({ discovered });
+      assert.equal(renderer.render(node, "{{ return(7) }}").sql, "7");
+      if (expected === "custom_finance") assert.equal(renderer.renderSchemaName(node, "finance", "main"), expected);
+      else assert.throws(() => renderer.renderSchemaName(node, "finance", "main"), { code: expected });
+      assert.equal(Object.hasOwn(node, "unrenderedConfig"), false);
+    }
+  });
+});
+
 test("honors configured dispatch order when generating schemas", async () => {
   await fixture(({ discovered, node, root }) => {
     for (const [packageName, schema] of [
@@ -2503,6 +2711,26 @@ test("honors configured dispatch order when generating schemas", async () => {
     ];
     const renderer = new TemplateRenderer({ discovered, profile: { adapterType: "duckdb" } });
     assert.equal(renderer.renderSchemaName(node, "finance", "main"), "second_finance");
+  });
+});
+
+test("resolves unqualified macros from another installed package", async () => {
+  await fixture(({ discovered, node, root }) => {
+    for (const [packageName, source] of [
+      ["library", "{% macro greeting() %}hello{% endmacro %}"],
+      ["consumer", "{% macro welcome() %}{{ greeting() }}{% endmacro %}"],
+    ]) {
+      discovered.macroFiles.push({
+        packageName,
+        source,
+        absolutePath: path.join(root, packageName, "macros.sql"),
+        relativePath: "macros.sql",
+        projectRoot: root,
+      });
+    }
+    const renderer = new TemplateRenderer({ discovered });
+    const consumer = { ...node, packageName: "consumer" };
+    assert.equal(renderer.render(consumer, "{{ welcome() }}|{{ greeting() }}|{{ library.greeting() }}").sql, "hello|hello|hello");
   });
 });
 
@@ -3131,11 +3359,28 @@ test("reports invalid namespace and filter arguments and strips complete HTML co
   await fixture(({ discovered, node }) => {
     const renderer = new TemplateRenderer({ discovered });
     const render = (expression) => renderer.render(node, "{{ " + expression + " }}").sql;
-    for (const expression of ["namespace({}, {})", "namespace(1)", "'abc' | replace('a')", "['a', 'b'] | join(',', d=';')"]) {
+    for (const expression of [
+      "namespace({}, {})",
+      "namespace(1)",
+      "namespace(none)",
+      "namespace([])",
+      "'abc' | replace('a')",
+      "['a', 'b'] | join(',', d=';')",
+    ]) {
       assert.throws(() => render(expression), { code: "TEMPLATE_RENDER_ERROR" }, expression);
     }
     assert.equal(render("'a<!-- one -->b<!-- two -->c' | striptags"), "abc");
     assert.equal(render("'a<!-- unfinished' | striptags"), "a<!-- unfinished");
+  });
+});
+
+test("uses empty relation introspection when rendering SQL for linting", async () => {
+  await fixture(({ discovered, node }) => {
+    const template = "{{ adapter.get_relation(this) is none }}|{{ adapter.get_relation(none, 'main', 'orders') is none }}";
+    const normal = new TemplateRenderer({ discovered });
+    const empty = new TemplateRenderer({ discovered, emptyIntrospection: true });
+    assert.equal(normal.render(node, template).sql, "false|false");
+    assert.equal(empty.render(node, template).sql, "true|true");
   });
 });
 
@@ -3266,7 +3511,7 @@ test("preserves quoted aliases and handles SQL trivia in empty rewrites", async 
         assert.doesNotMatch(sql, /__dbt_empty_alias/);
       }
     }
-    for (const suffix of ["", " where true", " -- comment\n where true", " join other on true"]) {
+    for (const suffix of ["", " where true", " -- comment\n where true", " join other on true", " -- trailing comment", " /* unfinished comment"]) {
       const sql = renderer.render(node, "select * from {{ ref('orders') }}" + suffix).sql;
       assert.match(sql, /AS "orders"/);
     }
@@ -3327,13 +3572,16 @@ test("captures YAML expressions around quoted braces, raw blocks and comments", 
       'literal: "{% raw %}{{ literal }}{% endraw %}"',
       'hash: "a # {{ 3 }}"',
       "trailing: {{ true }} # ordinary comment",
+      "trimmed_start: \"{{- 'value' }}\"",
       "trimmed: {{ 4 -}}",
+      "{# An unfinished expression is ignored here: {{ #}",
     ].join("\n");
     const rendered = yaml.renderSchema(source, path.join(root, "models/properties.yml"), "context_fixture");
     assert.deepEqual(parse(rendered), {
       nested: { outer: { value: [1, 2] } },
       quoted: "a}}b",
       trimmed: 4,
+      trimmed_start: "value",
       literal: "{{ literal }}",
       hash: "a # 3",
       trailing: true,
@@ -3713,9 +3961,9 @@ test("supports map and set selections and preserves row names through query tabl
       execute: async () => ({
         columns: ["Full Name", "Status"],
         rows: [
-          ["Ada", "open"],
-          ["Ada", "open"],
-          ["Grace", null],
+          ["User01", "open"],
+          ["User01", "open"],
+          ["User14", null],
         ],
         rowNames: ["First Row", null, "Last Row"],
         rowCount: 3,
@@ -3812,6 +4060,9 @@ test("renders statement results during symbolic and nonexecuting compilation", a
   await fixture(({ discovered, node }) => {
     const source = "{% call statement('result', fetch_result=true) %}select 1{% endcall %}" + "{{ load_result('result').table is none }}";
     assert.equal(new TemplateRenderer({ discovered }).render(node, source).sql, "true");
+    const renderer = new TemplateRenderer({ discovered });
+    assert.equal(renderer.render(node, "{{ statement() }}{{ load_result('statement').table is none }}").sql, "true");
+    assert.equal(renderer.render(node, "{{ statement(7) }}{{ load_result('statement').response | length }}").sql, "0");
     const symbolic = new TemplateRenderer({ discovered, symbolicIntrospection: true });
     const sql = symbolic.render(node, source.replace("table is none", "table.rows[0].your_column")).sql;
     assert.equal(sql, "your_value");
@@ -4557,11 +4808,15 @@ test("renders collection values consistently in text filters", async () => {
       ["mapping | replace('A', 'x')", "{'b': 2, 'x': 1}"],
       ["items | urlize", "[&#39;a&#39;, &#39;B&#39;, None, True]"],
       ["nested | string", "[{'id': 1}, ['X', False]]"],
+      ["mapped | string", "{'x': [1, True]}"],
+      ["uniqueValues | string", "{'a', 'b'}"],
       ["mapped | safe", "{'x': [1, True]}"],
       ["uniqueValues | safe", "{'a', 'b'}"],
     ]) {
       assert.equal(renderer.render(node, `X{{ ${expression} }}X`, context).sql, `X${expected}X`, expression);
     }
+    assert.equal(renderer.render(node, "{{ value | string }}", { value: new Set() }).sql, "set()");
+    assert.equal(renderer.render(node, "{{ value | string }}", { value: [undefined, null] }).sql, "[Undefined, None]");
   });
 });
 
@@ -4656,5 +4911,174 @@ test("resolves sequence attributes and orders mixed numeric values in templates"
     for (const expression of ["[nan, big] | sort", "[big, nan] | sort"]) {
       assert.throws(() => render(expression), { code: "TEMPLATE_RENDER_ERROR" }, expression);
     }
+  });
+});
+
+test("formats mappings in key order and handles scalar collection filters", async () => {
+  await fixture(({ discovered, node }) => {
+    const renderer = new TemplateRenderer({ discovered });
+    const render = (expression, context = {}) => renderer.render(node, `X{{ ${expression} }}X`, context).sql;
+    assert.equal(render("value | pprint", { value: { zebra: 2, apple: 1 } }), "X{'apple': 1, 'zebra': 2}X");
+    assert.equal(
+      render("value | pprint", {
+        value: new Map([
+          ["zebra", 2],
+          ["apple", 1],
+        ]),
+      }),
+      "X{'apple': 1, 'zebra': 2}X",
+    );
+    for (const value of [null, false, 42]) assert.equal(render("value | length", { value }), "X0X");
+    assert.equal(render("value | first", { value: [] }), "XX");
+    assert.equal(render("value | attr('name')", { value: null }), "XX");
+    assert.equal(render("value | attr('name')", { value: { name: "order" } }), "XX");
+  });
+});
+
+test("preserves row names and fills missing column types in query result transformations", async () => {
+  await fixture(async ({ discovered, node }) => {
+    const adapter = {
+      type: "duckdb",
+      execute: async (sql) =>
+        sql === "left"
+          ? {
+              columns: ["id", "name"],
+              rows: [
+                [1, "A"],
+                [2, "B"],
+                [3, "C"],
+              ],
+              rowCount: 3,
+            }
+          : { columns: ["key", "name"], columnTypes: ["INTEGER"], rows: [[1, "X"]], rowCount: 1 },
+    };
+    const renderer = new TemplateRenderer({ discovered, adapter, execute: true });
+    let tables;
+    await renderer.renderExecuting(node, "{{ capture(run_query('left'), run_query('right')) }}", {
+      capture: (left, right) => {
+        tables = { left, right };
+        return "";
+      },
+    });
+    const options = (values) => ({ __keywords: true, ...values });
+    const named = tables.left.rename(options({ row_names: ["First Row", "Second Row"] }));
+    assert.deepEqual(named.row_names, ["First Row", "Second Row", null]);
+    const renamed = named.rename(options({ row_names: { "First Row": "New Name", missing: "Ignored" } }));
+    assert.deepEqual(renamed.row_names, ["New Name", "Second Row", null]);
+    assert.deepEqual(renamed.select(["name"]).row_names, ["New Name", "Second Row", null]);
+    assert.throws(() => renamed.rename(options({ slug_rows: true })), { code: "INVALID_QUERY_RESULT_RENAME" });
+    assert.deepEqual(renamed.limit(2).rename(options({ slug_rows: true })).row_names, ["new_name", "second_row"]);
+    const joined = tables.left.join(tables.right, options({ left_key: "id", right_key: "key", full_outer: true }));
+    assert.deepEqual(joined.column_names, ["id", "name", "key", "name2"]);
+    assert.deepEqual(joined.column_types(), ["unknown", "unknown", "INTEGER", "unknown"]);
+    assert.deepEqual(
+      joined.rows.map((row) => [...row]),
+      [
+        [1, "A", 1, "X"],
+        [2, "B", null, null],
+        [3, "C", null, null],
+      ],
+    );
+  });
+});
+
+test("uses project and node defaults without a warehouse profile", async () => {
+  await fixture(({ discovered, node }) => {
+    node.schema = "development";
+    const renderer = new TemplateRenderer({ discovered });
+    assert.equal(renderer.render(node, "{{ var('project_value') }}|{{ var.has_var('project_value') }}|{{ var.has_var('absent') }}").sql, "7|true|false");
+    assert.equal(
+      renderer.render(node, "{{ generate_schema_name(none) }}|{{ generate_schema_name(' sales ') }}|{{ generate_schema_name_for_env('sales') }}").sql,
+      "development|development_sales|development",
+    );
+    assert.equal(renderer.render(node, "{{ adapter.get_relation(none, 'sales', 'orders').identifier }}").sql, "orders");
+    assert.throws(() => renderer.render(node, "{{ info_schema('tables') }}"), {
+      code: "TEMPLATE_RENDER_ERROR",
+      message: /Information Schema view.*not available/,
+    });
+  });
+});
+
+test("uses default filter options for empty and ordered values", async () => {
+  await fixture(({ discovered, node }) => {
+    const renderer = new TemplateRenderer({ discovered });
+    const mapping = new Map([
+      ["alpha", 1],
+      ["beta", 2],
+    ]);
+    assert.equal(renderer.render(node, "{{ value | pprint }}", { value: mapping }).sql, "{'alpha': 1, 'beta': 2}");
+    assert.equal(renderer.render(node, "{{ value | pprint }}", { value: { alpha: 1, beta: 2, aardvark: 3 } }).sql, "{'aardvark': 3, 'alpha': 1, 'beta': 2}");
+    assert.equal(renderer.render(node, "[{{ value | map | list | length }}]", { value: "" }).sql, "[0]");
+    assert.equal(renderer.render(node, "{{ value | truncate }}", { value: "short text" }).sql, "short text");
+    assert.equal(renderer.render(node, "{{ value | indent }}", { value: "first\nsecond" }).sql, "first\n    second");
+    assert.throws(() => renderer.render(node, "{{ value | sort(true, true, 'name') }}", { value: undefined }), {
+      code: "TEMPLATE_RENDER_ERROR",
+    });
+  });
+});
+
+test("executes identical run_query calls once per render", async () => {
+  await fixture(async ({ discovered, node }) => {
+    const queries = [];
+    const adapter = {
+      type: "duckdb",
+      execute: async (sql) => {
+        queries.push(sql);
+        return { columns: ["value"], rows: [[7]], rowCount: 1 };
+      },
+    };
+    const renderer = new TemplateRenderer({ discovered, adapter, execute: true });
+    const rendered = await renderer.renderExecuting(node, "{{ run_query('select 7').rows[0][0] }}|{{ run_query(' select 7 ').rows[0][0] }}");
+    assert.equal(rendered.sql, "7|7");
+    assert.deepEqual(queries, ["select 7"]);
+    assert.deepEqual(rendered.runQueries, ["select 7"]);
+  });
+});
+
+test("returns a fallback statement code for SQL beginning with a comment", async () => {
+  await fixture(async ({ discovered, node }) => {
+    const queries = [];
+    const adapter = {
+      type: "duckdb",
+      execute: async (sql) => {
+        queries.push(sql);
+        return { columns: ["value"], rows: [[7]], rowCount: 1 };
+      },
+    };
+    const renderer = new TemplateRenderer({ discovered, adapter, execute: true });
+    const source = [
+      "{% call statement('commented', fetch_result=true, auto_begin=false) %}-- explanation\nselect 7{% endcall %}",
+      "{{ load_result('commented').response.code }}|{{ load_result('commented').response.rows_affected }}",
+      "|{{ load_result('commented').table.rows[0].value }}",
+    ].join("");
+    const rendered = await renderer.renderExecuting(node, source);
+    assert.equal(rendered.sql, "OK|1|7");
+    assert.deepEqual(queries, ["-- explanation\nselect 7"]);
+  });
+});
+
+test("keeps generic test configuration ahead of inline configuration", async () => {
+  await fixture(async ({ root }) => {
+    await writeFile(
+      path.join(root, "models", "properties.yml"),
+      [
+        "version: 2",
+        "models:",
+        "  - name: report",
+        "    columns:",
+        "      - name: id",
+        "        data_tests:",
+        "          - not_null:",
+        "              config:",
+        "                severity: warn",
+        "                where: id > 0",
+      ].join("\n"),
+    );
+    const discovered = await discoverProject(await loadProject(root), { partialParse: false });
+    const node = discovered.nodes.find((entry) => entry.testType === "generic");
+    assert.ok(node);
+    const renderer = new TemplateRenderer({ discovered });
+    const source = "{{ config(severity='error', where='id < 0') }}{{ config.get('severity') }}|{{ config.require('where') }}";
+    assert.equal(renderer.render(node, source).sql, "warn|id > 0");
   });
 });

@@ -59,6 +59,18 @@ test("uses declared output types when inference is unavailable", () => {
   assert.deepEqual(analyzeStaticQuery({ ...options, mode: "baseline", adapterType: "unknown" }), { columns: [], failures: [] });
 });
 
+test("reports columns whose schema type is unknown", () => {
+  const result = analyzeStaticQuery({
+    sql: "select value from events",
+    mode: "strict",
+    adapterType: "duckdb",
+    schemaMapping: { events: { value: "unknown" } },
+    resourceId: "model.shop.events",
+  });
+  assert.deepEqual(result.columns, [{ name: "value" }]);
+  assert.deepEqual(result.failures, ['output column "value" has no statically known data type']);
+});
+
 test("infers seed types and respects local, remote, and ephemeral schemas", () => {
   const seed = resource("seed", {
     resourceType: "seed",
@@ -102,6 +114,22 @@ test("propagates strict analysis and column lineage through model dependencies",
   });
 });
 
+test("reports unknown output types for rendered models and accepts declared types", () => {
+  const model = resource("payload", { compiledCode: "select null as payload" });
+  const options = { nodes: [model], allNodes: [model], sources: [], adapterType: "duckdb" };
+  assert.throws(
+    () => analyzeRenderedModels(options),
+    (error) => {
+      assert.equal(error.code, "STATIC_ANALYSIS_FAILED");
+      assert.match(error.message, /output column "payload" has no statically known data type/);
+      return true;
+    },
+  );
+  model.columns = [{ name: "payload", dataType: "VARCHAR" }];
+  analyzeRenderedModels(options);
+  assert.deepEqual(model.inferredColumns, []);
+});
+
 test("limits downstream analysis to the least strict upstream mode", (t) => {
   const info = t.mock.method(console, "info", () => {});
   const orders = resource("orders", { config: { staticAnalysis: "off" }, compiledCode: "select 1 as id" });
@@ -125,7 +153,7 @@ test("infers strict ancestor seeds and reports invalid seed data", () => {
       return true;
     },
   );
-  seed.rawCode = "id,name\n1,Ada\n2,Grace";
+  seed.rawCode = "id,name\n1,User01\n2,User14";
   analyzeRenderedModels(options);
   assert.equal(seed.inferredColumns[0].name, "id");
   assert.equal(model.inferredColumns[0].name, "id");
@@ -358,4 +386,38 @@ test("treats remote source metadata as authoritative only when present", () => {
       .raw_orders,
     { warehouse_id: "BIGINT" },
   );
+});
+
+test("analyzes warehouse aliases with the corresponding SQL dialect", () => {
+  for (const [alias, dialect, sql] of [
+    ["starburst", "trino", "select id from orders union all select id from orders"],
+    ["lakecompute", "duckdb", "select * exclude status from orders"],
+  ]) {
+    const options = { sql, mode: "strict", resourceId: "model.shop.orders", schemaMapping };
+    const result = analyzeStaticQuery({ ...options, adapterType: alias });
+    assert.deepEqual(result, analyzeStaticQuery({ ...options, adapterType: dialect }));
+    assert.deepEqual(result.failures, []);
+    assert.equal(result.columns[0].name, "id");
+  }
+});
+
+test("reports unsupported multi-statement SQL in queries and rendered models", () => {
+  const sql = "select 1 as id; select 2 as id";
+  const expected = 'SQL construct "multi-statement" is not supported by strict analysis';
+  assert.deepEqual(analyze(sql), { columns: [], failures: [expected] });
+  const model = resource("orders", { compiledCode: sql });
+  assert.throws(
+    () => analyzeRenderedModels({ nodes: [model], allNodes: [model], sources: [], adapterType: "duckdb" }),
+    (error) => error.code === "STATIC_ANALYSIS_FAILED" && error.message.includes(expected),
+  );
+});
+
+test("defaults rendered models to baseline analysis when no mode is configured", () => {
+  const model = resource("orders", { config: { materialized: "table" }, compiledCode: "select missing" });
+  const options = { nodes: [model], allNodes: [model], sources: [], adapterType: "duckdb" };
+  assert.doesNotThrow(() => analyzeRenderedModels(options));
+  assert.throws(() => analyzeRenderedModels({ ...options, modeOverride: "strict" }), {
+    code: "STATIC_ANALYSIS_FAILED",
+    message: /Unknown column/,
+  });
 });

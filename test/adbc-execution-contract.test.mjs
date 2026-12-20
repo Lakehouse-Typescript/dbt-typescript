@@ -108,6 +108,15 @@ test("emits ClickHouse database DDL and relation rename SQL", async () => {
   );
 });
 
+test("drops schemas with cascade on warehouses that support it", async () => {
+  for (const type of ["snowflake", "redshift", "databricks", "bigquery", "spark"]) {
+    const adapter = new RecordingAdbcAdapter(type);
+    await adapter.dropSchema("analytics");
+    assert.equal(adapter.statements.length, 1, type);
+    assert.match(adapter.statements[0].sql, /^DROP SCHEMA IF EXISTS .+ CASCADE$/, type);
+  }
+});
+
 test("handles Exasol rename object types and BigQuery schema creation permissions", async () => {
   for (const [metadata, expected] of [
     [{ type: "view" }, "RENAME VIEW"],
@@ -131,6 +140,13 @@ test("handles Exasol rename object types and BigQuery schema creation permission
   const denied = new RecordingAdbcAdapter("bigquery");
   denied.responses.push(new Error("transport unavailable"));
   await assert.rejects(denied.createSchema("analytics"), /transport unavailable/);
+});
+
+test("renames standard warehouse tables within their schema", async () => {
+  const adapter = new RecordingAdbcAdapter("trino");
+  adapter.profile = { database: "warehouse", schema: "sales", target: {} };
+  await adapter.renameRelation({ identifier: "orders" }, { identifier: "orders_next" });
+  assert.equal(adapter.statements[0].sql, 'ALTER TABLE "warehouse"."sales"."orders" RENAME TO "orders_next"');
 });
 
 test("tries a table drop after a warehouse rejects the view drop form", async () => {
@@ -267,6 +283,36 @@ test("drops relation categories with their warehouse-specific object names", asy
   clickhouse.modelMaterialization.clickhouseOnClusterClause = async () => " ON CLUSTER cluster";
   await clickhouse.dropRelation(relation);
   assert.match(clickhouse.statements[0].sql, / ON CLUSTER cluster$/);
+});
+
+test("cleans Athena table storage only for non-native Glue drops", async () => {
+  const relation = { database: "AwsDataCatalog", schema: "sales", identifier: "orders" };
+  for (const [catalog, type, config, location, expected] of [
+    ["AwsDataCatalog", "table", {}, "s3://bucket/orders/", ["lookup", "delete"]],
+    ["AwsDataCatalog", "table", { native_drop: true }, "s3://bucket/orders/", []],
+    ["external", "table", {}, "s3://bucket/orders/", []],
+    ["AwsDataCatalog", "view", {}, "s3://bucket/orders/", []],
+    ["AwsDataCatalog", "table", {}, undefined, ["lookup"]],
+  ]) {
+    const adapter = new RecordingAdbcAdapter("athena");
+    adapter.profile = { database: catalog, schema: "sales", target: { catalog } };
+    adapter.getRelationMetadata = async () => ({ type });
+    const calls = [];
+    adapter.athenaAwsResources = {
+      getTableLocation: async (table) => {
+        assert.deepEqual(table, { databaseName: "sales", tableName: "orders" });
+        calls.push("lookup");
+        return location;
+      },
+      deleteS3Prefix: async (prefix) => {
+        assert.equal(prefix, location);
+        calls.push("delete");
+      },
+    };
+    await adapter.dropRelation({ ...relation, database: catalog }, config);
+    assert.deepEqual(calls, expected, `${catalog} ${type} ${JSON.stringify(config)}`);
+    assert.match(adapter.statements[0].sql, new RegExp(`^DROP ${type.toUpperCase()} IF EXISTS`));
+  }
 });
 
 test("drops materialized views first and rejects cross schema renames", async () => {

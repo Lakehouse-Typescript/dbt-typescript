@@ -173,6 +173,9 @@ test("validates structured log entries and run configuration requirements", asyn
     const filePath = path.join(root, "structured.jsonl");
     for (const records of [
       [{ entry_type: "run_start", run_config: {} }],
+      [{ entry_type: "node", node_unique_id: "model.a.x", node_info: {} }],
+      [{ entry_type: "node", node_name: "x", node_info: {} }],
+      [{ entry_type: "node", node_unique_id: "model.a.x", node_name: "x", node_info: [] }],
       [{ entry_type: "node", node_unique_id: "model.a.x", node_name: "x", node_info: {} }],
       [{ entry_type: "execution_confirmed", node_unique_id: "model.a.x" }],
       [{ entry_type: "unknown" }],

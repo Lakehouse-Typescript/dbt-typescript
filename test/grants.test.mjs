@@ -150,9 +150,9 @@ test("formats BigQuery, Redshift, and grouped warehouse grantees correctly", asy
   assert.match(redshift.calls[1].sql, /TO PUBLIC, GROUP "analytics", ROLE "reader", "ordinary_user"$/);
 
   const spark = adapter("spark", { columns: ["objectType", "actionType", "principal"], rows: [] });
-  await applyResourceGrants({ adapter: spark, profile, node: node({ SELECT: ["alice", "bob"] }), relation });
-  assert.match(spark.calls[1].sql, /TO "alice"$/);
-  assert.match(spark.calls[2].sql, /TO "bob"$/);
+  await applyResourceGrants({ adapter: spark, profile, node: node({ SELECT: ["user03", "user06"] }), relation });
+  assert.match(spark.calls[1].sql, /TO "user03"$/);
+  assert.match(spark.calls[2].sql, /TO "user06"$/);
 });
 
 test("validates warehouse-specific relation lookup requirements", async () => {
@@ -236,4 +236,22 @@ test("uses view grants and profile catalog fallbacks across warehouse adapters",
   await applyResourceGrants({ adapter: databricks, profile, node: node({ SELECT: ["reader"] }), relation });
   assert.match(databricks.calls[0].sql, /SHOW GRANTS ON VIEW/);
   assert.match(databricks.calls[1].sql, /GRANT SELECT ON VIEW/);
+});
+
+test("ignores unrelated and duplicate Databricks grants when reconciling a relation", async () => {
+  const warehouse = adapter("databricks", {
+    columns: ["objectKey", "actionType", "principal"],
+    rows: [
+      [null, "SELECT", "unrelated"],
+      ["warehouse.analytics.other", "SELECT", "unrelated"],
+      ["`WAREHOUSE`.`ANALYTICS`.`ORDERS`", "SELECT", "reader"],
+      ["analytics.orders", "SELECT", "old_reader"],
+      ["orders", "SELECT", "old_reader"],
+      ["orders", null, "ignored"],
+    ],
+  });
+  await applyResourceGrants({ adapter: warehouse, profile, node: node({ SELECT: ["reader", "new_reader"] }), relation });
+  assert.equal(warehouse.calls.length, 3);
+  assert.match(warehouse.calls[1].sql, /^REVOKE SELECT ON TABLE .* FROM "old_reader"$/);
+  assert.match(warehouse.calls[2].sql, /^GRANT SELECT ON TABLE .* TO "new_reader"$/);
 });

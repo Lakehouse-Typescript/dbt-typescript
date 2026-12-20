@@ -341,6 +341,26 @@ test("falls back to metadata tokens and reports unavailable or invalid credentia
   });
 });
 
+test("uses metadata when inline credentials do not contain a usable identity", async (t) => {
+  t.mock.method(os, "hostname", () => "incomplete-inline-credentials");
+  await withEnvironment({}, async () => {
+    const requests = [];
+    await withFetch(
+      async (url) => {
+        requests.push(String(url));
+        return tokenResponse("metadata-fallback");
+      },
+      async () => {
+        for (const credentials of ["null", "[]", {}, { client_email: "service@example.com" }, { refresh_token: "incomplete" }]) {
+          assert.equal(await googleCloudAccessToken(profile({ credentials_json: credentials })), "metadata-fallback");
+        }
+      },
+    );
+    assert.equal(requests.length, 1);
+    assert.match(requests[0], /metadata\.google\.internal.*\/token$/);
+  });
+});
+
 test("resolves notebook service-account identities before user identity lookup", async () => {
   await withEnvironment({}, async () => {
     assert.deepEqual(await googleCloudNotebookIdentity(profile({ impersonate_service_account: "runner@example.com" })), {
@@ -531,6 +551,95 @@ test("returns a token when cache cleanup also fails", async (t) => {
   });
 });
 
+test("removes incomplete cache files when writing fails", async (t) => {
+  for (const suffix of [".lock", ".tmp"]) {
+    await withEnvironment({}, async ({ cache }) => {
+      const credentials = { refresh_token: `refresh-${Math.random()}`, client_id: "client", client_secret: "secret" };
+      const originalOpen = fsPromises.open;
+      let failedWrites = 0;
+      let closedHandles = 0;
+      const open = t.mock.method(fsPromises, "open", async (file, ...args) => {
+        const handle = await originalOpen(file, ...args);
+        if (!String(file).startsWith(cache) || !String(file).endsWith(suffix)) return handle;
+        return {
+          writeFile: async () => {
+            failedWrites++;
+            throw Object.assign(new Error("cache write failed"), { code: "EIO" });
+          },
+          sync: () => handle.sync(),
+          close: async () => {
+            await handle.close();
+            closedHandles++;
+            if (suffix === ".tmp") throw new Error("cache close failed");
+          },
+        };
+      });
+      syncBuiltinESMExports();
+      try {
+        await withFetch(
+          async () => tokenResponse("uncached"),
+          async () => assert.equal(await googleCloudAccessToken(profile({ credentials_json: credentials })), "uncached"),
+        );
+        assert.equal(failedWrites, 1);
+        assert.equal(closedHandles, 1);
+        assert.deepEqual(await readdir(cache), []);
+      } finally {
+        open.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  }
+});
+
+test("continues when another process removes a token lock during cleanup", async (t) => {
+  for (const failure of ["stale lock", "lock write"]) {
+    await withEnvironment({}, async ({ cache }) => {
+      const credentials = { refresh_token: `refresh-${Math.random()}`, client_id: "client", client_secret: "secret" };
+      await mkdir(cache, { mode: 0o700 });
+      const lock = path.join(cache, authorizedUserCacheKey(credentials) + ".json.lock");
+      if (failure === "stale lock") {
+        await writeFile(lock, "{");
+        const old = new Date(Date.now() - 300_000);
+        await utimes(lock, old, old);
+      }
+
+      const originalOpen = fsPromises.open;
+      const originalUnlink = fsPromises.unlink;
+      let raced = false;
+      const open = t.mock.method(fsPromises, "open", async (file, ...args) => {
+        const handle = await originalOpen(file, ...args);
+        if (failure !== "lock write" || file !== lock) return handle;
+        return {
+          writeFile: async () => {
+            throw Object.assign(new Error("lock write failed"), { code: "EIO" });
+          },
+          close: () => handle.close(),
+        };
+      });
+      const unlink = t.mock.method(fsPromises, "unlink", async (file) => {
+        await originalUnlink(file);
+        if (file === lock && !raced) {
+          raced = true;
+          throw Object.assign(new Error("lock already removed"), { code: "ENOENT" });
+        }
+      });
+      syncBuiltinESMExports();
+      try {
+        await withFetch(
+          async () => tokenResponse("recovered"),
+          async () => assert.equal(await googleCloudAccessToken(profile({ credentials_json: credentials })), "recovered"),
+        );
+        assert.equal(raced, true, failure);
+        await assert.rejects(stat(lock), { code: "ENOENT" });
+      } finally {
+        open.mock.restore();
+        unlink.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  }
+});
+
 test("resolves a notebook service account from the metadata service", async () => {
   await withEnvironment({}, async () => {
     await withFetch(
@@ -590,5 +699,62 @@ test("falls back from metadata identity to the token owner", async (t) => {
       async () => assert.deepEqual(await googleCloudNotebookIdentity(profile()), { executionUser: "owner@example.com" }),
     );
     assert.equal(requests.length, 3);
+  });
+});
+
+test("loads direct OAuth credentials and expands home-relative keyfiles", async (t) => {
+  await withEnvironment({}, async ({ home }) => {
+    t.mock.method(os, "homedir", () => home);
+    const direct = { refresh_token: `direct-${Math.random()}`, client_id: "client", client_secret: "secret" };
+    const keyfile = { refresh_token: `file-${Math.random()}`, client_id: "client", client_secret: "secret" };
+    await writeFile(path.join(home, "credentials.json"), JSON.stringify(keyfile));
+    const refreshed = [];
+    await withFetch(
+      async (_url, init) => {
+        const refreshToken = init.body.get("refresh_token");
+        refreshed.push(refreshToken);
+        return tokenResponse(refreshToken === direct.refresh_token ? "direct-token" : "file-token");
+      },
+      async () => {
+        assert.equal(await googleCloudAccessToken(profile(direct)), "direct-token");
+        assert.equal(await googleCloudAccessToken(profile({ keyfile_path: "~/credentials.json" })), "file-token");
+      },
+    );
+    assert.deepEqual(refreshed, [direct.refresh_token, keyfile.refresh_token]);
+  });
+});
+
+test("uses the default gcloud directory when CLOUDSDK_CONFIG is unset", async (t) => {
+  await withEnvironment({ CLOUDSDK_CONFIG: undefined }, async ({ home }) => {
+    t.mock.method(os, "homedir", () => home);
+    const directory = path.join(home, ".config", "gcloud");
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      path.join(directory, "application_default_credentials.json"),
+      JSON.stringify({ refresh_token: `adc-${Math.random()}`, client_id: "client", client_secret: "secret" }),
+    );
+    await withFetch(
+      async () => tokenResponse("default-adc-token"),
+      async () => assert.equal(await googleCloudAccessToken(profile()), "default-adc-token"),
+    );
+  });
+});
+
+test("rejects malformed metadata and userinfo responses", async (t) => {
+  t.mock.method(os, "hostname", () => `malformed-metadata-${Math.random()}`);
+  await withEnvironment({}, async () => {
+    await withFetch(
+      async () => new Response("not json", { status: 200 }),
+      async () => assert.rejects(googleCloudAccessToken(profile()), { code: "GOOGLE_AUTH_FAILED" }),
+    );
+  });
+  await withEnvironment({}, async () => {
+    await withFetch(
+      async (url) => {
+        assert.equal(String(url), "https://www.googleapis.com/oauth2/v2/userinfo");
+        return new Response("not json", { status: 200 });
+      },
+      async () => assert.rejects(googleCloudNotebookIdentity(profile({ access_token: "direct-token" })), { code: "GOOGLE_AUTH_FAILED" }),
+    );
   });
 });

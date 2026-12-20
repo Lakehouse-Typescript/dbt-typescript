@@ -280,8 +280,8 @@ test("handles Trino protocol, headers, authentication, certificates, and validat
       verify: "no",
       client_tags: ["dbt", 3, "nightly"],
       http_headers: { "X-Run": "nightly" },
-      impersonation_user: "alice",
-      session_user: "bob",
+      impersonation_user: "user03",
+      session_user: "user06",
     }),
     "trino",
   );
@@ -290,8 +290,8 @@ test("handles Trino protocol, headers, authentication, certificates, and validat
     /^trino:\/\/trino\.test:8080\/default_database\/default_schema\?SSL=false&SSLVerification=NONE&clientTags=dbt%2Cnightly$/,
   );
   assert.equal(none.databaseOptions["trino.http_header.X-Run"], "nightly");
-  assert.equal(none.databaseOptions["trino.impersonation_user"], "alice");
-  assert.equal(none.databaseOptions["trino.session_user"], "bob");
+  assert.equal(none.databaseOptions["trino.impersonation_user"], "user03");
+  assert.equal(none.databaseOptions["trino.session_user"], "user06");
   assert.match(
     baseAdbcConnectOptions(profile({ host: "trino.test", http_scheme: "http" }), "trino").databaseOptions.uri,
     /:8080\/default_database\/default_schema\?SSL=false$/,
@@ -304,7 +304,7 @@ test("handles Trino protocol, headers, authentication, certificates, and validat
     baseAdbcConnectOptions(profile({ host: "trino.test", method: "ldap", user: "a b", password: "p@ss" }), "trino").databaseOptions.uri,
     /^trino:\/\/a%20b:p%40ss@/,
   );
-  assert.match(baseAdbcConnectOptions(profile({ host: "trino.test", method: "none", user: "alice" }), "trino").databaseOptions.uri, /^trino:\/\/alice@/);
+  assert.match(baseAdbcConnectOptions(profile({ host: "trino.test", method: "none", user: "user03" }), "trino").databaseOptions.uri, /^trino:\/\/user03@/);
   assert.equal(baseAdbcConnectOptions(profile({ host: "trino.test", method: "oauth" }), "trino").databaseOptions["trino.external_authentication"], "true");
   assert.equal(
     baseAdbcConnectOptions(profile({ host: "trino.test", method: "oauth_console" }), "trino").databaseOptions["trino.external_authentication"],
@@ -346,9 +346,9 @@ test("maps Snowflake authenticator aliases and ClickHouse defaults", () => {
     ["custom", "custom"],
   ];
   for (const [authenticator, expected] of authCases) {
-    const result = baseAdbcConnectOptions(profile({ account: "account", user: "alice", authenticator }), "snowflake");
+    const result = baseAdbcConnectOptions(profile({ account: "account", user: "user03", authenticator }), "snowflake");
     assert.equal(result.databaseOptions["adbc.snowflake.sql.auth_type"], expected);
-    assert.equal(result.databaseOptions.username, "alice");
+    assert.equal(result.databaseOptions.username, "user03");
   }
   assert.equal(
     baseAdbcConnectOptions(profile({ account: "account", adbc_options: { "adbc.snowflake.sql.auth_type": "custom" }, authenticator: "oauth" }), "snowflake")
@@ -361,8 +361,8 @@ test("maps Snowflake authenticator aliases and ClickHouse defaults", () => {
     databaseOptions: { uri: "http://clickhouse.test:8123/analytics" },
   });
   assert.match(
-    baseAdbcConnectOptions(profile({ host: "clickhouse.test", user: "alice", password: "secret" }), "clickhouse").databaseOptions.uri,
-    /^http:\/\/alice:secret@/,
+    baseAdbcConnectOptions(profile({ host: "clickhouse.test", user: "user03", password: "secret" }), "clickhouse").databaseOptions.uri,
+    /^http:\/\/user03:secret@/,
   );
   assert.deepEqual(baseAdbcConnectOptions(profile({ host: "clickhouse.test", secure: true, user: "user name" }, { database: "schema name" }), "clickhouse"), {
     driver: "clickhouse",

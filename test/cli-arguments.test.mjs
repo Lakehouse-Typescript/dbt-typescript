@@ -339,6 +339,16 @@ test("parses state-management flags and reports missing timing values", () => {
   assert.deepEqual(parseArguments(["man", "--schema"]).schema, []);
 });
 
+test("guides users from removed model selectors to select", () => {
+  for (const option of ["--models", "--model", "-m"]) {
+    assert.throws(
+      () => parseArguments(["run", option, "orders"]),
+      (error) => error.code === "CLI_USAGE" && error.message.includes(option) && error.message.includes("--select"),
+    );
+  }
+  assert.equal(parseArguments(["run", "-s", "orders"]).select, "orders");
+});
+
 test("renders inferred command help and collects repeated man schema values", () => {
   assert.match(commandHelpText("build"), /Usage: dbt-typescript build/);
   assert.match(commandHelpText("build"), /Build selected models and execute their data tests/);

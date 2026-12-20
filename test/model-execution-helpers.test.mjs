@@ -44,6 +44,8 @@ test("uses profile fallbacks for concurrency, project flags, and local ClickHous
   assert.ok(execution.executionThreadLimit(noThreads, { maxConcurrentNodeLimit: -1 }) >= 1);
   assert.equal(execution.executionConcurrencyCeiling(profile, { maxConcurrentNodes: 2 }), 2);
   assert.equal(execution.executionConcurrency(noThreads, { maxConcurrentNodes: 0 }), execution.executionThreadLimit(noThreads));
+  assert.equal(execution.executionConcurrency(profile, { maxConcurrentNodes: -1 }), profile.threads);
+  assert.equal(execution.executionConcurrency(profile, { maxConcurrentNodes: 1.5 }), profile.threads);
   assert.equal(execution.microbatchConcurrency(profile, { supportsMicrobatchConcurrency: true }), 1);
   assert.equal(
     execution.microbatchConcurrency(profile, { supportsMicrobatchConcurrency: true, withMicrobatchExecutionContext() {}, maxConcurrentMicrobatches: 0 }),
@@ -113,6 +115,11 @@ test("resolves project flags with command and environment precedence", (t) => {
   });
   delete process.env.DBT_ENGINE_FAIL_FAST;
   delete process.env.DBT_ENGINE_BATCH_TESTS;
+  const userSettingsFlags = { fail_fast: true, batch_tests: true };
+  assert.equal(execution.shouldFailFast({ userSettingsFlags }, project(undefined)), true);
+  assert.equal(execution.shouldBatchTests({ userSettingsFlags }, project(undefined)), true);
+  assert.equal(execution.shouldFailFast({ userSettingsFlags }, project({ fail_fast: false })), false);
+  assert.equal(execution.shouldBatchTests({ userSettingsFlags }, project({ batch_tests: false })), false);
   const config = project({ fail_fast: true, batch_tests: true, enable_truthy_nulls_equals_macro: true });
   assert.equal(execution.shouldFailFast({}, config), true);
   assert.equal(execution.shouldBatchTests({}, config), true);

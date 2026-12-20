@@ -153,6 +153,14 @@ test("measures freshness with fields or queries and records threshold outcomes",
       measurement: { loaded_at_query: "SELECT MAX(loaded_at) FROM main.events" },
     },
     {
+      name: "minute-scale measurement warns",
+      ageHours: 0.25,
+      warnAfter: { count: 1, period: "minute" },
+      status: "Warn",
+      exitCode: 0,
+      measurement: { loaded_at_field: "loaded_at" },
+    },
+    {
       name: "field measurement errors",
       ageHours: 4,
       status: "Error",
@@ -166,6 +174,7 @@ test("measures freshness with fields or queries and records threshold outcomes",
       const loadedAt = new Date(Date.now() - scenario.ageHours * 60 * 60 * 1000).toISOString();
       const project = await createFreshnessProject({
         loadedAt,
+        ...(scenario.warnAfter ? { warnAfter: scenario.warnAfter } : {}),
         ...(scenario.measurement.loaded_at_field ? { loadedAtField: scenario.measurement.loaded_at_field } : {}),
         ...(scenario.measurement.loaded_at_query ? { loadedAtQuery: scenario.measurement.loaded_at_query } : {}),
       });
@@ -327,6 +336,35 @@ test("reports invalid freshness thresholds in both artifacts", async (t) => {
         await project.close();
       }
     });
+  }
+});
+
+test("records omitted freshness thresholds as null", async () => {
+  const project = await createFreshnessProject({ loadedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() });
+  const sourcesPath = path.join(project.projectDirectory, "models", "sources.yml");
+  try {
+    const sources = await readFile(sourcesPath, "utf8");
+    for (const [omitted, status] of [
+      ["warn_after", "Pass"],
+      ["error_after", "Warn"],
+    ]) {
+      await writeFile(
+        sourcesPath,
+        sources
+          .split("\n")
+          .filter((line) => !line.trimStart().startsWith(omitted))
+          .join("\n"),
+      );
+      const result = await project.runner.invoke(["freshness"], project.options);
+      assert.equal(result.exitCode, 0, result.exception?.message);
+      const freshness = await readArtifact(project.projectDirectory, "freshness.json");
+      const sourcesArtifact = await readArtifact(project.projectDirectory, "sources.json");
+      assert.equal(freshness.results[0].status, status);
+      assert.deepEqual(freshness.results[0].criteria[omitted], { count: null, period: null });
+      assert.deepEqual(sourcesArtifact.results[0].criteria[omitted], { count: null, period: null });
+    }
+  } finally {
+    await project.close();
   }
 });
 

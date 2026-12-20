@@ -84,6 +84,15 @@ test("submits labeled BigQuery jobs and reads paginated results", async (t) => {
 test("resolves dataset locations once and submits metadata in the matching region", async (t) => {
   const adapter = connected({ location: "US" });
   let lookups = 0;
+  const tracked = [];
+  adapter.setQueryCommentRuntime({
+    decorate: (sql) => "/* query */ " + sql,
+    jobLabelEnabled: true,
+    trackAdapterQuery: async (sql, execute) => {
+      tracked.push(sql);
+      return execute();
+    },
+  });
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const parsed = new URL(url);
     if (parsed.pathname.includes("/datasets/")) {
@@ -104,6 +113,8 @@ test("resolves dataset locations once and submits metadata in the matching regio
   assert.equal(await adapter.getRelationLastModifiedAt(relation), "2025-01-01");
   assert.equal(await adapter.getRelationLastModifiedAt(relation), "2025-01-01");
   assert.equal(lookups, 1);
+  assert.equal(tracked.length, 2);
+  assert.ok(tracked.every((sql) => sql.includes("region-eu.INFORMATION_SCHEMA.TABLE_STORAGE")));
 });
 
 test("reports BigQuery API and job failures", async (t) => {
@@ -203,6 +214,22 @@ test("classifies BigQuery API errors by their reported reasons", async (t) => {
   }
 });
 
+test("reports missing BigQuery projects and non-JSON API failures", async (t) => {
+  const adapter = connected({ job_retries: 0 });
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response("upstream unavailable", { status: 503 }));
+  delete adapter.profile.database;
+  await assert.rejects(adapter.execute("SELECT 1"), { code: "INVALID_PROFILE", message: /requires a project ID/ });
+  assert.equal(fetch.mock.callCount(), 0);
+
+  adapter.profile.database = "project";
+  await assert.rejects(adapter.execute("SELECT 1"), {
+    code: "BIGQUERY_QUERY_FAILED",
+    message: /HTTP 503.*upstream unavailable/,
+  });
+  fetch.mock.mockImplementation(async () => new Response(null, { status: 500 }));
+  await assert.rejects(adapter.execute("SELECT 1"), { code: "BIGQUERY_QUERY_FAILED", message: /HTTP 500.*HTTP 500/ });
+});
+
 test("limits job labels and handles jobs without optional result metadata", async (t) => {
   const adapter = connected({ maximum_bytes_billed: "unlimited", job_execution_timeout_seconds: 0 });
   adapter.profile.schema = undefined;
@@ -281,4 +308,15 @@ test("inspects query and relation columns through labeled BigQuery jobs", async 
   assert.deepEqual(await adapter.getColumnsInRelation({ database: "project", schema: "sales", identifier: "orders" }), expected);
   assert.match(queries[0], /SELECT \* FROM \(SELECT id, status FROM orders\) AS __dbt_columns LIMIT 0/);
   assert.match(queries[1], /SELECT \* FROM .*orders.* LIMIT 0/);
+});
+
+test("defaults missing BigQuery column types when inspecting query and relation results", async () => {
+  const adapter = connected();
+  adapter.execute = async () => ({ columns: ["id", "status"], columnTypes: ["INT64"], rows: [], rowCount: 0 });
+  const expected = [
+    { name: "id", type: "INT64" },
+    { name: "status", type: "STRING" },
+  ];
+  assert.deepEqual(await adapter.getColumnsInQuery("SELECT id, status FROM orders"), expected);
+  assert.deepEqual(await adapter.getColumnsInRelation({ database: "project", schema: "sales", identifier: "orders" }), expected);
 });

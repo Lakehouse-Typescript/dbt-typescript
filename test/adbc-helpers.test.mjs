@@ -92,6 +92,7 @@ test("normalizes BigQuery schema metadata, permission errors, and intervals", ()
   assert.equal(bigQueryIntervalSignature("INTERVAL '3:04.5' MINUTE TO SECOND"), "0/0/184.5");
   assert.equal(bigQueryIntervalSignature("INTERVAL .5 SECOND"), "0/0/0.5");
   assert.throws(() => bigQueryIntervalSignature(`INTERVAL ${"9".repeat(400)} SECOND`), errorCode("INVALID_MODEL_CONFIG"));
+  assert.throws(() => bigQueryIntervalSignature(`INTERVAL ${"9".repeat(308)} YEAR`), errorCode("INVALID_MODEL_CONFIG"));
   assert.throws(() => bigQueryIntervalSignature("one hour"), errorCode("INVALID_MODEL_CONFIG"));
   assert.throws(() => bigQueryIntervalSignature("INTERVAL '1' YEAR TO DAY"), errorCode("INVALID_MODEL_CONFIG"));
   assert.throws(() => bigQueryIntervalSignature("INTERVAL '1-2-3' YEAR TO MONTH"), errorCode("INVALID_MODEL_CONFIG"));
@@ -123,18 +124,18 @@ test("normalizes BigQuery schema metadata, permission errors, and intervals", ()
 });
 
 test("parses seed CSV and infers warehouse-specific seed types", () => {
-  assert.deepEqual(parseSeedCsv("id,name\n1,Ada\n2,Lin", {}), {
+  assert.deepEqual(parseSeedCsv("id,name\n1,User01\n2,User17", {}), {
     columns: ["id", "name"],
     rows: [
-      ["1", "Ada"],
-      ["2", "Lin"],
+      ["1", "User01"],
+      ["2", "User17"],
     ],
   });
-  assert.deepEqual(parseSeedCsv("1|Ada\n2|Lin", { delimiter: "|", header: false }), {
+  assert.deepEqual(parseSeedCsv("1|User01\n2|User17", { delimiter: "|", header: false }), {
     columns: ["column1", "column2"],
     rows: [
-      ["1", "Ada"],
-      ["2", "Lin"],
+      ["1", "User01"],
+      ["2", "User17"],
     ],
   });
   assert.deepEqual(parseSeedCsv('"a";"b"\n"x";"y"', { delimiter: ";" }), { columns: ["a", "b"], rows: [["x", "y"]] });
@@ -267,6 +268,22 @@ test("maps Arrow, BigQuery, and SQL values across warehouse types", () => {
   assert.equal(withSqlHeader("set x=1;", "select 1"), "set x=1;|SEPARATEMEPLEASE|\nselect 1");
 });
 
+test("maps date and floating-point columns using warehouse types", () => {
+  for (const [warehouse, floatType, timestampType, textType] of [
+    ["bigquery", "FLOAT64", "TIMESTAMP", "STRING"],
+    ["snowflake", "FLOAT", "TIMESTAMP_NTZ", "VARCHAR"],
+    ["clickhouse", "Float64", "DateTime64(6)", "String"],
+    ["redshift", "DOUBLE", "TIMESTAMP", "VARCHAR(65535)"],
+  ]) {
+    assert.equal(arrowSqlType("float32", warehouse), floatType, warehouse);
+    assert.equal(arrowSqlType("date32", warehouse), "DATE", warehouse);
+    assert.equal(arrowSqlType("timestamp[us]", warehouse), timestampType, warehouse);
+    assert.equal(arrowSqlType("utf8", warehouse), textType, warehouse);
+  }
+  assert.equal(bigQueryApiFieldSqlType({}), "STRING");
+  assert.equal(bigQueryFieldValue({}, "unknown"), "unknown");
+});
+
 test("validates Snowflake identifiers and canonicalizes expressions", () => {
   const quote = (name) => `"${name.replaceAll('"', '""')}"`;
   assert.equal(snowflakeIdentifierReference("db.schema.table", quote, "relation", 3), "db.schema.table");
@@ -279,6 +296,7 @@ test("validates Snowflake identifiers and canonicalizes expressions", () => {
   assert.equal(snowflakeTargetLag("DOWNSTREAM"), "DOWNSTREAM");
   assert.equal(snowflakeTargetLag("2 MINUTES"), "2 minutes");
   assert.equal(snowflakeTargetLag(undefined), undefined);
+  assert.throws(() => snowflakeTargetLag(""), errorCode("INVALID_MODEL_CONFIG"));
   assert.throws(() => snowflakeTargetLag("30 seconds"), errorCode("INVALID_MODEL_CONFIG"));
   assert.throws(() => snowflakeTargetLag("0 days"), errorCode("INVALID_MODEL_CONFIG"));
   assert.throws(() => snowflakeTargetLag("9007199254740992 seconds"), errorCode("INVALID_MODEL_CONFIG"));
@@ -452,6 +470,7 @@ test("normalizes Databricks Lakeflow config, schedules, and SQL metadata", () =>
 });
 
 test("converts Arrow and BigQuery query rows into dbt results", () => {
+  assert.deepEqual(arrowTableResult(tableFromArrays({ id: [] }), "duckdb").rows, []);
   const table = tableFromArrays({ id: [1, 2], label: ["a", "b"] });
   assert.deepEqual(arrowTableResult(table, "duckdb"), {
     columns: ["id", "label"],

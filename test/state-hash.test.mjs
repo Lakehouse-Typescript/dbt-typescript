@@ -188,3 +188,93 @@ test("hashes incomplete models and resources without a source file", () =>
     assert.equal(seedData.node_body_hash, undefined);
     assert.equal(seedData.node_hash, "");
   }));
+
+test("hashes transitive macro changes once across cycles and ignores unrelated macros", () =>
+  withProject(async ({ discovered }) => {
+    const model = discovered.nodes.find((node) => node.resourceType === "model");
+    const file = discovered.macroFiles[0];
+    const definitions = [
+      "{% macro double_value(value) %}{{ add_one(value) }}{% endmacro %}",
+      "{% macro add_one(value) %}{{ double_value(value) + 1 }}{% endmacro %}",
+      "{% macro unused(value) %}{{ value + 10 }}{% endmacro %}",
+    ];
+    const read = async () => (await buildStateSelectorNodeData(discovered, new Set([model.uniqueId])))[0];
+    file.source = definitions.join("\n");
+    const initial = await read();
+    assert.match(initial.node_macros_hash, /^[a-f0-9]{32}$/);
+
+    file.source = [definitions[1], definitions[0], definitions[2].replace("10", "20")].join("\n");
+    assert.equal((await read()).node_macros_hash, initial.node_macros_hash);
+
+    file.source = [definitions[0], definitions[1].replace("+ 1", "+ 2"), definitions[2]].join("\n");
+    const changed = await read();
+    assert.notEqual(changed.node_macros_hash, initial.node_macros_hash);
+    assert.notEqual(changed.node_hash, initial.node_hash);
+    assert.equal(changed.node_body_hash, initial.node_body_hash);
+
+    model.rawCode = "select 1 as id";
+    assert.equal((await read()).node_macros_hash, undefined);
+  }));
+
+test("selects adapter-dispatched macros when hashing state", () =>
+  withProject(async ({ discovered }) => {
+    const model = discovered.nodes.find((node) => node.resourceType === "model");
+    const file = discovered.macroFiles[0];
+    model.rawCode = "select {{ adapter.dispatch('value', 'dbt')() }} as id";
+    const definitions = [
+      "{% macro duckdb__value() %}1{% endmacro %}",
+      "{% macro postgres__value() %}2{% endmacro %}",
+      "{% macro default__value() %}3{% endmacro %}",
+    ];
+    file.source = definitions.join("\n");
+    const read = async (adapterType) => (await buildStateSelectorNodeData(discovered, new Set([model.uniqueId]), { adapterType }))[0];
+    const duckdb = await read("duckdb");
+    const postgres = await read("postgres");
+    const fallback = await read("snowflake");
+    assert.notEqual(duckdb.node_macros_hash, postgres.node_macros_hash);
+    assert.notEqual(postgres.node_macros_hash, fallback.node_macros_hash);
+
+    file.source = [definitions[0], definitions[1].replace("%}2", "%}4"), definitions[2]].join("\n");
+    assert.equal((await read("duckdb")).node_macros_hash, duckdb.node_macros_hash);
+    assert.notEqual((await read("postgres")).node_macros_hash, postgres.node_macros_hash);
+    assert.equal((await read("snowflake")).node_macros_hash, fallback.node_macros_hash);
+  }));
+
+test("hashes snapshots and generic and singular tests according to their resource types", () =>
+  withProject(async ({ root }) => {
+    await mkdir(path.join(root, "snapshots"));
+    await mkdir(path.join(root, "tests"));
+    await writeFile(
+      path.join(root, "snapshots", "order_history.sql"),
+      "{% snapshot order_history %}{{ config(unique_key='id', strategy='check', check_cols='all') }} select 1 as id {% endsnapshot %}",
+    );
+    await writeFile(path.join(root, "tests", "check_orders.sql"), "select * from {{ ref('orders') }} where id is null");
+    await writeFile(
+      path.join(root, "models", "schema.yml"),
+      "version: 2\nmodels:\n  - name: orders\n    columns:\n      - name: id\n        data_tests: [not_null]\n",
+    );
+    const discovered = await discoverProject(await loadProject(root), { partialParse: false });
+    const snapshot = discovered.nodes.find((node) => node.resourceType === "snapshot");
+    const generic = discovered.nodes.find((node) => node.resourceType === "test" && node.testMetadata);
+    const singular = discovered.nodes.find((node) => node.resourceType === "test" && !node.testMetadata);
+    assert.ok(snapshot);
+    assert.ok(generic);
+    assert.ok(singular);
+    const read = async (node) => (await buildStateSelectorNodeData(discovered, new Set([node.uniqueId])))[0];
+    const [snapshotHash, genericHash, singularHash] = await Promise.all([read(snapshot), read(generic), read(singular)]);
+    assert.equal(snapshotHash.node_contract_hash, undefined);
+    assert.ok(genericHash.node_configs_hash);
+    assert.ok(singularHash.node_body_hash);
+
+    generic.rawCode += "\n-- changed generated SQL";
+    const changedGeneric = await read(generic);
+    assert.notEqual(changedGeneric.node_body_hash, genericHash.node_body_hash);
+    assert.equal(changedGeneric.node_hash, genericHash.node_hash);
+    singular.rawCode += "\n-- changed SQL";
+    assert.notEqual((await read(singular)).node_hash, singularHash.node_hash);
+
+    snapshot.unrenderedConfig = { ...snapshot.unrenderedConfig, tags: ["daily"] };
+    assert.equal((await read(snapshot)).node_hash, snapshotHash.node_hash);
+    snapshot.rawCode += "\n-- changed snapshot";
+    assert.notEqual((await read(snapshot)).node_hash, snapshotHash.node_hash);
+  }));

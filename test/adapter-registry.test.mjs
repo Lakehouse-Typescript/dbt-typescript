@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -131,6 +133,88 @@ test("reports broken adapter dependencies and invalid adapter identities", async
     registerAdapter("wrongidentity", () => adapter("different"));
     await assert.rejects(createAdapterForProfile(profile("wrongidentity")), { code: "INVALID_ADAPTER" });
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("accepts a default adapter export and rejects modules without a factory", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-adapter-exports-"));
+  try {
+    for (const [type, source, valid] of [
+      [
+        "wrapped",
+        `export default { createAdapter: () => ({ type: "wrapped", ...Object.fromEntries(${JSON.stringify(methods)}.map(name => [name, () => {}])) }) };`,
+        true,
+      ],
+      ["namedonly", "export const version = 1;", false],
+      ["nulldefault", "export default null;", false],
+    ]) {
+      const packageName = `dbt-ts-adapter-${type}`;
+      const directory = path.join(root, "node_modules", packageName);
+      await mkdir(directory, { recursive: true });
+      await writeFile(path.join(directory, "package.json"), JSON.stringify({ name: packageName, type: "module", main: "index.mjs" }));
+      await writeFile(path.join(directory, "index.mjs"), source);
+      const result = createAdapterForProfile(profile(type, { adapter_package: packageName }), { baseDirectory: root });
+      if (valid) assert.equal((await result).type, type);
+      else await assert.rejects(result, { code: "INVALID_ADAPTER_PACKAGE" });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("resolves self-registering adapters and propagates profile template access errors", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-adapter-registration-"));
+  const previous = process.env.DBT_ADAPTER_PACKAGE;
+  delete process.env.DBT_ADAPTER_PACKAGE;
+  try {
+    const packageDir = path.join(root, "node_modules", "dbt-ts-adapter-selfregistered");
+    await mkdir(path.join(packageDir, "lib"), { recursive: true });
+    await writeFile(path.join(packageDir, "package.json"), JSON.stringify({ name: "dbt-ts-adapter-selfregistered", main: "lib/index.mjs" }));
+    const registry = new URL("../dist/adapter/registry.js", import.meta.url).href;
+    const factory = "({type:'selfregistered', ...Object.fromEntries(" + JSON.stringify(methods) + ".map(name => [name, () => {}]))})";
+    await writeFile(
+      path.join(packageDir, "lib", "index.mjs"),
+      `import { registerAdapter } from ${JSON.stringify(registry)};\nregisterAdapter("selfregistered", () => ${factory});\n`,
+    );
+    assert.equal((await createAdapterForProfile(profile("selfregistered"), { baseDirectory: root })).type, "selfregistered");
+
+    const access = fsPromises.access;
+    const failure = Object.assign(new Error("profile template access denied"), { code: "EACCES" });
+    t.mock.method(fsPromises, "access", async (file, ...options) => {
+      if (file === path.join(packageDir, "dbt", "include", "selfregistered", "profile_template.yml")) throw failure;
+      return access(file, ...options);
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(findAdapterProfileTemplateFile("selfregistered", root), (error) => error === failure);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if (previous === undefined) delete process.env.DBT_ADAPTER_PACKAGE;
+    else process.env.DBT_ADAPTER_PACKAGE = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("handles mismatched package names and restricted template exports", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-adapter-template-"));
+  const previous = process.env.DBT_ADAPTER_PACKAGE;
+  delete process.env.DBT_ADAPTER_PACKAGE;
+  try {
+    for (const [name, manifest] of [
+      ["alias", { name: "different-package", main: "lib/index.cjs" }],
+      ["restricted", { name: "dbt-ts-adapter-restricted", exports: { "./other": "./lib/index.cjs" } }],
+    ]) {
+      const directory = path.join(root, "node_modules", "dbt-ts-adapter-" + name);
+      await mkdir(path.join(directory, "lib"), { recursive: true });
+      await writeFile(path.join(directory, "package.json"), JSON.stringify(manifest));
+      await writeFile(path.join(directory, "lib", "index.cjs"), "module.exports = {};");
+    }
+    assert.equal(await findAdapterProfileTemplateFile("alias", root), undefined);
+    await assert.rejects(findAdapterProfileTemplateFile("restricted", root), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
+  } finally {
+    if (previous === undefined) delete process.env.DBT_ADAPTER_PACKAGE;
+    else process.env.DBT_ADAPTER_PACKAGE = previous;
     await rm(root, { recursive: true, force: true });
   }
 });

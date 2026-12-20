@@ -212,8 +212,14 @@ test("lists only dimensions and entities shared by selected metrics", async (t) 
 
 test("compiles and executes queries and exports CSV", async (t) => {
   const logs = [];
+  const tables = [];
   for (const method of ["log", "warn", "error"]) t.mock.method(console, method, (...args) => logs.push(args.join(" ")));
+  t.mock.method(console, "table", (rows) => tables.push(rows));
   await fixture(async ({ root, options }) => {
+    assert.equal(await runMetricFlowCommand(["query", "--metrics", "order_count", "--group-by", "order__status", ...options]), 0);
+    assert.equal(tables[0].length, 2);
+    assert.equal(await runMetricFlowCommand(["query", "--metrics", "order_count", "--group-by", "order__status", "--where", "1=0", ...options]), 0);
+    assert.ok(logs.includes("(no rows)"));
     assert.equal(await runMetricFlowCommand(["query", "--saved-query", "orders_by_status", "--compile", "--show-sql-descriptions", ...options]), 0);
     assert.ok(logs.some((line) => line.includes("SELECT")));
     assert.equal(await runMetricFlowCommand(["query", "--metrics", "order_count", "--group-by", "order__status", "--show-dataflow-plan", ...options]), 0);

@@ -6,6 +6,58 @@ import path from "node:path";
 import { Client, Pool } from "pg";
 import { PostgresAdapter } from "../dist/adapter/postgres/postgres-adapter.js";
 
+test("reports disconnected PostgreSQL operations and allows idle transaction cleanup", async () => {
+  const adapter = new PostgresAdapter();
+  await assert.rejects(adapter.execute("SELECT 1"), { code: "ADAPTER_NOT_CONNECTED" });
+  await assert.rejects(adapter.createSchema("sales"), { code: "ADAPTER_NOT_CONNECTED" });
+  await assert.rejects(adapter.beginTransaction(), { code: "ADAPTER_NOT_CONNECTED" });
+  await adapter.commitTransaction();
+  await adapter.rollbackTransaction();
+  await adapter.close();
+});
+
+test("renders PostgreSQL relations using the project quoting policy", () => {
+  const adapter = new PostgresAdapter();
+  const relation = { schema: "analytics", identifier: 'order"lines' };
+  assert.equal(adapter.renderRelation(relation), '"analytics"."order""lines"');
+  adapter.setProjectQuotingPolicy({ schema: false, identifier: null });
+  assert.equal(adapter.renderRelation(relation), 'analytics."order""lines"');
+  adapter.setProjectQuotingPolicy({ schema: true, identifier: false });
+  assert.equal(adapter.renderRelation({ schema: "analytics", identifier: "orders" }), '"analytics".orders');
+  assert.equal(adapter.renderRelation({ identifier: "orders" }), "orders");
+  assert.throws(() => adapter.renderRelation({ schema: "", identifier: "" }), { code: "INVALID_RELATION" });
+});
+
+test("returns the final PostgreSQL result for multi-statement queries", async (t) => {
+  const results = [
+    [
+      { fields: [], rows: [], rowCount: 0 },
+      { fields: [{ name: "id", dataTypeID: 23 }], rows: [{ id: 7 }], rowCount: null },
+    ],
+    [],
+    { fields: [{ name: "id", dataTypeID: 23 }], rows: [{ id: 7 }], rowCount: 1 },
+  ];
+  t.mock.method(Pool.prototype, "query", async (sql) => {
+    if (sql === "SELECT 1") return { rows: [] };
+    if (sql === "SHOW server_version_num") return { rows: [{ server_version_num: "160000" }] };
+    return results.shift();
+  });
+  const adapter = new PostgresAdapter();
+  try {
+    await adapter.connect(postgresProfile());
+    assert.deepEqual(await adapter.execute("select 1; select 7 as id", { fetch: true }), {
+      columns: ["id"],
+      columnTypes: ["INTEGER"],
+      rows: [[7]],
+      rowCount: 1,
+    });
+    assert.deepEqual(await adapter.execute(""), { columns: [], rows: [], rowCount: 0 });
+    assert.deepEqual(await adapter.execute("select 7 as id"), { columns: ["id"], columnTypes: ["INTEGER"], rows: [], rowCount: 1 });
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("decorates and tracks PostgreSQL client queries across driver response styles", async (t) => {
   const calls = [];
   const tracked = [];
@@ -186,9 +238,9 @@ test("resolves PostgreSQL connection aliases and timeout defaults", async (t) =>
   });
   const cases = [
     {
-      target: { username: "alice", database: "target_db", connect_timeout: "invalid" },
+      target: { username: "user03", database: "target_db", connect_timeout: "invalid" },
       database: "profile_db",
-      expected: { user: "alice", database: "target_db", connectionTimeoutMillis: 10_000 },
+      expected: { user: "user03", database: "target_db", connectionTimeoutMillis: 10_000 },
     },
     {
       target: { sslmode: "disable", connect_timeout: -1 },
@@ -456,6 +508,21 @@ test("reconciles PostgreSQL model indexes and materialized view configuration ch
     assert.ok(queries.some((sql) => sql.startsWith("REFRESH MATERIALIZED VIEW")));
     assert.ok(!queries.some((sql) => sql.startsWith("CREATE UNIQUE INDEX")));
 
+    queries.length = 0;
+    const partiallyChanged = [original[0], { columns: ["status"], type: "btree" }];
+    await adapter.createModel({ ...model, modelConfig: { indexes: partiallyChanged, on_configuration_change: "apply" } });
+    assert.equal(queries.filter((sql) => sql.startsWith("DROP INDEX")).length, 1);
+    assert.equal(queries.filter((sql) => sql.startsWith("CREATE INDEX")).length, 1);
+    assert.ok(!queries.some((sql) => sql.startsWith("CREATE UNIQUE INDEX")));
+    assert.deepEqual(
+      indexes.map(({ is_unique, method, columns }) => [is_unique, method, columns]),
+      [
+        [true, "btree", ["id"]],
+        [false, "btree", ["status"]],
+      ],
+    );
+    await adapter.createModel({ ...model, modelConfig: { indexes: original, on_configuration_change: "apply" } });
+
     const changed = [{ columns: ["status"], type: "btree" }];
     await assert.rejects(adapter.createModel({ ...model, modelConfig: { indexes: changed, on_configuration_change: "fail" } }), {
       code: "MATERIALIZED_VIEW_CONFIGURATION_CHANGED",
@@ -589,6 +656,16 @@ test("plans PostgreSQL incremental changes and rolls back invalid schemas", asyn
     source = [{ name: "amount", type: "numeric" }];
     await assert.rejects(adapter.createModel(model), { code: "INVALID_INCREMENTAL_CONFIG" });
     await assert.rejects(adapter.createModel({ ...model, onSchemaChange: "unknown" }), { code: "UNSUPPORTED_SCHEMA_CHANGE_MODE" });
+    for (const incrementalStrategy of ["merge", "delete+insert"]) {
+      await assert.rejects(adapter.createModel({ ...model, incrementalStrategy, uniqueKey: undefined }), {
+        code: "INVALID_INCREMENTAL_CONFIG",
+        message: /requires a unique_key/,
+      });
+      await assert.rejects(adapter.createModel({ ...model, incrementalStrategy, uniqueKey: [] }), {
+        code: "INVALID_INCREMENTAL_CONFIG",
+        message: /requires a non-empty unique_key/,
+      });
+    }
   } finally {
     await adapter.close();
   }
@@ -650,7 +727,7 @@ test("loads PostgreSQL seeds with parameterized rows and supports empty seed tab
   });
   const adapter = new PostgresAdapter();
   try {
-    await writeFile(filePath, "id,name\n1,Ada\n2,\n");
+    await writeFile(filePath, "id,name\n1,User01\n2,\n");
     await adapter.connect(postgresProfile());
     await adapter.loadSeed({
       relation: { schema: "staging", identifier: "people" },
@@ -723,7 +800,7 @@ test("infers PostgreSQL seed types and validates CSV before writing", async (t) 
       /"flag" BOOLEAN, "small" INTEGER, "big" BIGINT, "huge" NUMERIC, "decimal" NUMERIC, "date" DATE, "stamp" TIMESTAMP, "text" TEXT, "empty" TEXT/,
     );
     assert.ok(queries.some(({ values }) => values?.at(-1) === null));
-    await writeFile(filePath, "1;Ada\n2;NULL\n");
+    await writeFile(filePath, "1;User01\n2;NULL\n");
     await adapter.loadSeed({ relation: { identifier: "no_header" }, filePath, config: { header: false, delimiter: ";", null_values: ["NULL"] } });
     assert.ok(queries.some(({ sql, values }) => sql.startsWith('INSERT INTO "no_header"') && values?.at(-1) === null));
     for (const [contents, config] of [
@@ -1020,6 +1097,53 @@ test("releases a PostgreSQL client when beginning a transaction fails", async (t
   }
 });
 
+test("preserves materialized view errors when PostgreSQL rollback fails", async (t) => {
+  const statements = [];
+  const failure = new Error("view creation failed");
+  let failRollback = true;
+  let releases = 0;
+  const client = {
+    async query(sql) {
+      statements.push(sql);
+      if (sql.startsWith("CREATE MATERIALIZED VIEW")) throw failure;
+      if (sql === "ROLLBACK" && failRollback) throw new Error("rollback failed");
+      return { rows: [], fields: [], rowCount: 0 };
+    },
+    release() {
+      releases++;
+    },
+  };
+  t.mock.method(Pool.prototype, "query", async () => ({ rows: [{ server_version_num: "160000" }] }));
+  t.mock.method(Pool.prototype, "connect", async () => client);
+  const adapter = new PostgresAdapter();
+  adapter.getRelationMetadata = async () => null;
+  const model = { relation: { schema: "public", identifier: "orders" }, materialized: "materialized_view", sql: "select 1 as id" };
+  try {
+    await adapter.connect(postgresProfile());
+    await assert.rejects(adapter.createModel(model), (error) => error === failure);
+    assert.deepEqual(
+      statements.map((sql) => sql.split(" ")[0]),
+      ["BEGIN", "CREATE", "ROLLBACK"],
+    );
+    assert.equal(releases, 1);
+
+    statements.length = 0;
+    failRollback = false;
+    await adapter.beginTransaction();
+    await assert.rejects(adapter.createModel(model), (error) => error === failure);
+    assert.equal(statements[0], "BEGIN");
+    assert.match(statements.at(-1), /^CREATE MATERIALIZED VIEW/);
+    assert.ok(!statements.includes("ROLLBACK"));
+    assert.ok(!statements.includes("COMMIT"));
+    assert.equal(releases, 1);
+    await adapter.rollbackTransaction();
+    assert.equal(statements.at(-1), "ROLLBACK");
+    assert.equal(releases, 2);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("replaces existing PostgreSQL relations with contracted tables and materialized views", async (t) => {
   const statements = [];
   const client = {
@@ -1054,6 +1178,123 @@ test("replaces existing PostgreSQL relations with contracted tables and material
         assert.equal(statements.at(-1), "COMMIT");
       }
     }
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("renames PostgreSQL materialized views and reuses an active transaction", async (t) => {
+  const statements = [];
+  let kind = "m";
+  const query = async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql === "SHOW server_version_num") return { rows: [{ server_version_num: "160000" }] };
+    if (sql.startsWith("SELECT c.relkind FROM pg_class")) return { rows: kind ? [{ relkind: kind }] : [] };
+    return { rows: [], fields: [], rowCount: 0 };
+  };
+  const client = { query, release() {} };
+  t.mock.method(Pool.prototype, "query", query);
+  t.mock.method(Pool.prototype, "connect", async () => client);
+  const adapter = new PostgresAdapter();
+  const profile = { ...postgresProfile(), schema: "analytics" };
+  try {
+    await adapter.connect(profile);
+    statements.length = 0;
+    await assert.rejects(adapter.renameRelation({ database: "one", identifier: "a" }, { database: "two", identifier: "b" }), {
+      code: "UNSUPPORTED_RELATION_RENAME",
+    });
+    assert.deepEqual(statements, []);
+    await adapter.renameRelation({ identifier: "monthly" }, { schema: "archive", identifier: "old_monthly" });
+    assert.deepEqual(
+      statements.map(({ sql }) => sql).filter((sql) => !sql.startsWith("SELECT")),
+      [
+        "BEGIN",
+        'ALTER MATERIALIZED VIEW "analytics"."monthly" SET SCHEMA "archive"',
+        'ALTER MATERIALIZED VIEW "archive"."monthly" RENAME TO "old_monthly"',
+        "COMMIT",
+      ],
+    );
+    kind = undefined;
+    statements.length = 0;
+    await adapter.renameRelation({ identifier: "missing" }, { identifier: "ignored" });
+    assert.equal(statements.length, 1);
+
+    kind = "r";
+    statements.length = 0;
+    await adapter.withExecutionContext(async () => {
+      await adapter.beginTransaction();
+      await adapter.renameRelation({ schema: "analytics", identifier: "orders" }, { identifier: "renamed" });
+      await adapter.commitTransaction();
+    });
+    assert.deepEqual(
+      statements.map(({ sql }) => sql).filter((sql) => !sql.startsWith("SELECT")),
+      ["BEGIN", 'ALTER TABLE "analytics"."orders" RENAME TO "renamed"', "COMMIT"],
+    );
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("renders PostgreSQL custom incremental strategies with the staging connection", async (t) => {
+  const calls = [];
+  const columns = [
+    { name: "id", type: "integer" },
+    { name: "status", type: "text" },
+  ];
+  const query = async (connection, sql, values) => {
+    calls.push({ connection, sql, values });
+    if (sql === "SHOW server_version_num") return { rows: [{ server_version_num: "160000" }] };
+    if (sql.startsWith("SELECT c.relkind FROM pg_class")) return { rows: [{ relkind: "r" }] };
+    if (sql.startsWith("SELECT a.attname AS name")) return { rows: columns };
+    return { rows: [], fields: [], rowCount: 0 };
+  };
+  t.mock.method(Pool.prototype, "query", (sql, values) => query("pool", sql, values));
+  t.mock.method(Pool.prototype, "connect", async () => ({ query: (sql, values) => query("client", sql, values), release() {} }));
+  const adapter = new PostgresAdapter();
+  const relation = { schema: "public", identifier: "orders" };
+  try {
+    await adapter.connect(postgresProfile());
+    for (const uniqueKey of [undefined, "id", ["id"]]) {
+      calls.length = 0;
+      let rendered;
+      await adapter.createModel({
+        relation,
+        sql: "select id, status from source",
+        materialized: "incremental",
+        incrementalStrategy: "custom",
+        ...(uniqueKey === undefined ? {} : { uniqueKey }),
+        modelConfig: { incremental_predicates: ["id > 0"] },
+        renderIncrementalStrategySql: async (context) => {
+          rendered = context;
+          await adapter.execute("select from_strategy");
+          return "insert into orders select from staging";
+        },
+      });
+      assert.deepEqual(rendered.targetRelation, relation);
+      assert.match(rendered.tempRelation.identifier, /^__dbt_incremental_/);
+      assert.deepEqual(rendered.destColumns, columns);
+      assert.deepEqual(rendered.incrementalPredicates, ["id > 0"]);
+      assert.equal(Object.hasOwn(rendered, "uniqueKey"), uniqueKey !== undefined);
+      assert.deepEqual(rendered.uniqueKey, uniqueKey);
+      const statements = calls.map(({ sql }) => sql);
+      assert.ok(statements.indexOf("select from_strategy") < statements.indexOf("insert into orders select from staging"));
+      assert.equal(calls.find(({ sql }) => sql === "select from_strategy").connection, "client");
+      assert.ok(statements.indexOf("COMMIT") > statements.indexOf("insert into orders select from staging"));
+    }
+    calls.length = 0;
+    await assert.rejects(
+      adapter.createModel({
+        relation,
+        sql: "select id, status from source",
+        materialized: "incremental",
+        incrementalStrategy: "custom",
+        renderIncrementalStrategySql: async () => {
+          throw new Error("strategy failed");
+        },
+      }),
+      /strategy failed/,
+    );
+    assert.ok(calls.some(({ sql }) => sql === "ROLLBACK"));
   } finally {
     await adapter.close();
   }

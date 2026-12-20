@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import fsPromises from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { DBT_CDN_ADBC_CHECKSUMS, DBT_CDN_ADBC_DRIVERS } from "../dist/adapter/adbc/driver-catalog.js";
@@ -39,17 +42,22 @@ function platformArtifact(name) {
 }
 
 async function setup(t) {
-  const cacheRoot = await mkdtemp(join(tmpdir(), "dbt-adbc-driver-"));
+  const root = await mkdtemp(join(tmpdir(), "dbt-adbc-driver-"));
   const previousCache = process.env.XDG_CACHE_HOME;
+  const previousLocalCache = process.env.LOCALAPPDATA;
   const previousFetch = globalThis.fetch;
-  process.env.XDG_CACHE_HOME = cacheRoot;
+  t.mock.method(os, "homedir", () => root);
+  process.env.XDG_CACHE_HOME = root;
+  process.env.LOCALAPPDATA = root;
   t.after(async () => {
     globalThis.fetch = previousFetch;
     if (previousCache === undefined) delete process.env.XDG_CACHE_HOME;
     else process.env.XDG_CACHE_HOME = previousCache;
-    await rm(cacheRoot, { recursive: true, force: true });
+    if (previousLocalCache === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previousLocalCache;
+    await rm(root, { recursive: true, force: true });
   });
-  return cacheRoot;
+  return process.platform === "darwin" ? join(root, "Library", "Caches") : root;
 }
 
 test("lists and validates CDN drivers and resolves unconfigured adapters", async () => {
@@ -176,4 +184,67 @@ test("cleans up checksum failures and wraps decompression and network errors", {
     throw new Error("network offline");
   };
   await assert.rejects(installDbtCdnAdbcDriver("bigquery"), (error) => error?.code === "ADBC_DRIVER_INSTALL_FAILED" && /network offline/.test(error.message));
+});
+
+test("preserves the installation error when temporary-file cleanup fails", { skip: !platformArtifact("bigquery") }, async (t) => {
+  await setup(t);
+  globalThis.fetch = async () => new Response(zstdCompressSync(Buffer.from("invalid driver")), { status: 200 });
+  const remove = t.mock.method(fsPromises, "rm", async (filePath) => {
+    assert.match(String(filePath), /\.download$/);
+    throw new Error("cleanup failed");
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(installDbtCdnAdbcDriver("bigquery"), errorCode("ADBC_DRIVER_CHECKSUM_MISMATCH"));
+    assert.equal(remove.mock.callCount(), 1);
+  } finally {
+    remove.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("installs verified driver archives and handles competing installs", { skip: !platformArtifact("bigquery") }, async (t) => {
+  const cacheRoot = await setup(t);
+  const artifact = platformArtifact("bigquery");
+  const checksumKey = `bigquery|${artifact.platform}|${artifact.arch}`;
+  const original = DBT_CDN_ADBC_CHECKSUMS.get(checksumKey);
+  const driver = Buffer.from("fixture driver library");
+  const archive = zstdCompressSync(driver);
+  const checksum = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const destination = artifact.pathFor(cacheRoot);
+  let downloads = 0;
+  globalThis.fetch = async () => {
+    downloads++;
+    return new Response(archive);
+  };
+  try {
+    DBT_CDN_ADBC_CHECKSUMS.set(checksumKey, { compressed: checksum(archive), decompressed: checksum(driver) });
+    assert.equal(await installDbtCdnAdbcDriver("bigquery"), destination);
+    assert.deepEqual(await readFile(destination), driver);
+    assert.equal(await installDbtCdnAdbcDriver("bigquery"), destination);
+    assert.equal(downloads, 1);
+
+    await rm(destination);
+    DBT_CDN_ADBC_CHECKSUMS.set(checksumKey, { compressed: checksum(archive), decompressed: "0".repeat(64) });
+    await assert.rejects(installDbtCdnAdbcDriver("bigquery"), errorCode("ADBC_DRIVER_CHECKSUM_MISMATCH"));
+    assert.deepEqual(await readdir(join(destination, "..")), []);
+
+    DBT_CDN_ADBC_CHECKSUMS.set(checksumKey, { compressed: checksum(archive), decompressed: checksum(driver) });
+    const rename = t.mock.method(fsPromises, "rename", async (_source, target) => {
+      assert.equal(target, destination);
+      await writeFile(target, driver);
+      throw Object.assign(new Error("another install won the race"), { code: "EEXIST" });
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.equal(await installDbtCdnAdbcDriver("bigquery"), destination);
+      assert.deepEqual(await readFile(destination), driver);
+      assert.deepEqual(await readdir(join(destination, "..")), [basename(destination)]);
+    } finally {
+      rename.mock.restore();
+      syncBuiltinESMExports();
+    }
+  } finally {
+    DBT_CDN_ADBC_CHECKSUMS.set(checksumKey, original);
+  }
 });

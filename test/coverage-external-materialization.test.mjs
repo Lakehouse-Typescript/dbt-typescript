@@ -77,6 +77,45 @@ test("renders CSV column names, empty filters, and each supported external reade
   assert.match(renderDuckDbExternalViewQuery(json, [{ name: "id" }], true), /WHERE "id" IS NOT NULL$/);
 });
 
+test("carries CSV write settings to the reader while honoring read overrides", () => {
+  for (const delimiterKey of ["delimiter", "delim", "sep"]) {
+    const modelConfig = {
+      format: "csv",
+      location: "/tmp/orders.csv",
+      options: { [delimiterKey]: "|", header: " 'OFF' ", quote: '"', dateformat: "%Y-%m-%d", null: "NULL" },
+    };
+    const inherited = resolveDuckDbExternalMaterialization({ modelName: "orders", modelConfig });
+    assert.equal(inherited.csvHeader, false);
+    assert.deepEqual(inherited.readOptions, {
+      auto_detect: true,
+      delim: "|",
+      quote: '"',
+      header: " 'OFF' ",
+      dateformat: "%Y-%m-%d",
+      nullstr: "NULL",
+    });
+    const overridden = resolveDuckDbExternalMaterialization({
+      modelName: "orders",
+      modelConfig: { ...modelConfig, csv_read_options: { sep: ";", header: true, nullstr: "" } },
+    });
+    assert.equal(overridden.readOptions.sep, ";");
+    assert.equal(overridden.readOptions.delim, undefined);
+    assert.equal(overridden.readOptions.header, true);
+    assert.equal(overridden.readOptions.nullstr, "");
+  }
+  for (const [header, expected] of [
+    [true, true],
+    [false, false],
+    [1, true],
+    [0, false],
+    ['"YES"', true],
+    [null, false],
+  ]) {
+    const result = resolveDuckDbExternalMaterialization({ modelName: "orders", modelConfig: { format: "csv", options: { header } } });
+    assert.equal(result.csvHeader, expected);
+  }
+});
+
 test("rejects malformed DuckDB external settings and unsupported option values", () => {
   const invalidConfigs = [
     { options: [] },

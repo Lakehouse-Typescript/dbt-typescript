@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fsPromises, { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -15,10 +16,35 @@ import {
   partialParseNodeSignature,
   partialParseReuseIsSafe,
   preparePartialParseNodeCache,
+  projectInputKey,
   readPartialParseCache,
   saveParsedNodeCache,
   writePartialParseCache,
 } from "../dist/project/partial-parse.js";
+
+test("propagates access errors when fingerprinting project inputs", async (t) => {
+  await withProject(async ({ project }) => {
+    const denied = Object.assign(new Error("access denied"), { code: "EACCES" });
+    const originalReaddir = fsPromises.readdir;
+    const originalReadFile = fsPromises.readFile;
+    for (const [method, target, original] of [
+      ["readdir", path.join(project.root, "models"), originalReaddir],
+      ["readFile", path.join(project.root, "models", "base.sql"), originalReadFile],
+    ]) {
+      const mock = t.mock.method(fsPromises, method, async (file, ...options) => {
+        if (String(file) === target) throw denied;
+        return original(file, ...options);
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(projectInputKey([project], {}, []), (error) => error === denied);
+      } finally {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+      }
+    }
+  });
+});
 
 async function withProject(run) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-parse-cache-"));

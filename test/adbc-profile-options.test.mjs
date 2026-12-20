@@ -133,8 +133,8 @@ const cases = [
   {
     name: "Trino password URI, catalog and schema",
     warehouse: "trino",
-    target: { host: "https://trino.test", database: "hive", schema: "analytics", user: "alice", password: "secret", method: "password" },
-    expected: { driver: "trino", databaseOptions: { uri: "trino://alice:secret@trino.test:8443/hive/analytics" } },
+    target: { host: "https://trino.test", database: "hive", schema: "analytics", user: "user03", password: "secret", method: "password" },
+    expected: { driver: "trino", databaseOptions: { uri: "trino://user03:secret@trino.test:8443/hive/analytics" } },
   },
   {
     name: "Starburst uses the Trino driver with HTTP",

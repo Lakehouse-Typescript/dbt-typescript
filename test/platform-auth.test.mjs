@@ -123,6 +123,21 @@ test("reports unreadable and malformed session caches", async () => {
   });
 });
 
+test("reports unreadable Cloud configuration and accepts an environment credential", async () => {
+  await withIsolation(async ({ cwd }) => {
+    await mkdir(path.join(cwd, "dbt_cloud.yml"));
+    const unreadable = await withLogs(() => showPlatformLoginStatus({}));
+    assert.equal(unreadable.result, 1);
+    assert.ok(unreadable.lines.some((line) => line.includes("Could not read dbt Cloud configuration")));
+
+    const environment = await withLogs(() =>
+      showPlatformLoginStatus({ DBT_CLOUD_ACCOUNT_HOST: "acme.getdbt.com", DBT_CLOUD_ACCOUNT_ID: "42", DBT_CLOUD_TOKEN: "token" }),
+    );
+    assert.equal(environment.result, 0);
+    assert.ok(environment.lines.some((line) => line.includes("authenticated (via environment variables)")));
+  });
+});
+
 test("reads an unexpired OAuth session and formats its expiry", async () => {
   await withIsolation(async ({ home }) => {
     const directory = path.join(home, ".dbt");
@@ -500,6 +515,15 @@ test("handles interactive login callbacks and token exchange", async (t) => {
           return Response.json({ access_token: accessToken(), refresh_token: "refresh", id_token: "identity", expires_in: 1800, scope: "account:read" });
         },
         async () => {
+          const cacheDirectory = path.join(home, ".dbt");
+          const cachePath = path.join(cacheDirectory, "oauth_sessions.json");
+          await mkdir(cacheDirectory, { recursive: true });
+          await writeFile(cachePath, "{");
+          await assert.rejects(runDbtLoginCommand([], {}), { code: "DBT_PLATFORM_AUTH_MALFORMED" });
+          assert.ok(authorization.searchParams.get("scope"));
+          assert.equal(await readFile(cachePath, "utf8"), "{");
+          await rm(cachePath);
+
           assert.equal(await runDbtLoginCommand([], { DBT_OAUTH_SCOPES: "extra:read account:read" }), 0);
           assert.equal(callbackStatus, 200);
           assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
@@ -517,7 +541,7 @@ test("handles interactive login callbacks and token exchange", async (t) => {
           assert.equal(authorization.searchParams.get("account_id"), "42");
           assert.equal(JSON.parse(await readFile(path.join(home, ".dbt", "oauth_sessions.json"), "utf8")).sessions.length, 1);
           await assert.rejects(runDbtLoginCommand([], { DBT_CLOUD_REGISTER_URL: "not a URL" }), { code: "DBT_PLATFORM_AUTH_FAILED" });
-          assert.equal(closed, 11);
+          assert.equal(closed, 12);
           scenario = "minimal-token";
           const started = Math.floor(Date.now() / 1000);
           assert.equal(await runDbtLoginCommand([], {}), 0);

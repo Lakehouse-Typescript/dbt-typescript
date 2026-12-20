@@ -129,6 +129,49 @@ test("refreshes expired source schemas and waits for incremental relations to ex
   });
 });
 
+test("shares schema lookups for source aliases and uses the shortest refresh interval", async () => {
+  await fixture(async ({ root, project, discover }) => {
+    await writeFile(
+      path.join(root, "models", "sources.yml"),
+      [
+        "version: 2",
+        "sources:",
+        "  - name: archive",
+        "    schema: main",
+        "    config: {sync: {schema_refresh_interval: never}}",
+        "    tables: [{name: orders, identifier: shared_orders}]",
+        "  - name: live",
+        "    schema: main",
+        "    config: {sync: {schema_refresh_interval: 0s}}",
+        "    tables: [{name: orders, identifier: shared_orders}]",
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(root, "models", "report.sql"),
+      "select a.id from {{ source('archive', 'orders') }} a join {{ source('live', 'orders') }} b on a.id = b.id",
+    );
+    const lookups = [];
+    const adapter = {
+      type: "duckdb",
+      quote: (name) => `"${name}"`,
+      renderRelation: ({ database, schema, identifier }) => [database, schema, identifier].filter(Boolean).join("."),
+      getColumnsInRelation: async ({ identifier }) => {
+        lookups.push(identifier);
+        return [{ name: "id", type: "INTEGER" }];
+      },
+    };
+    const compile = async () => compileProject({ project, discovered: await discover(), select: "report", adapter, execute: true, staticAnalysis: "strict" });
+    assert.deepEqual((await compile()).errors, []);
+    assert.deepEqual(lookups, ["shared_orders"]);
+    assert.deepEqual((await compile()).errors, []);
+    assert.deepEqual(lookups, ["shared_orders", "shared_orders"]);
+    adapter.getColumnsInRelation = async () => {
+      throw "warehouse unavailable";
+    };
+    await assert.rejects(compile(), (error) => error.code === "SCHEMA_INTROSPECTION_FAILED" && error.message.includes("warehouse unavailable"));
+  });
+});
+
 test("uses project hooks and model SQL headers to analyze UDF calls", async () => {
   await fixture(async ({ root, project }) => {
     await writeFile(
@@ -414,5 +457,63 @@ test("resolves Lake Compute propagation from model and seed catalog settings", (
   assert.equal(propagationTargetForNode({ ...node, resourceType: "snapshot" }, profile, discovered), undefined);
   assert.throws(() => propagationTargetForNode({ ...node, config: { catalog_name: "iceberg", propagate: ["databricks"] } }, profile, discovered), {
     code: "INVALID_PROPAGATION_TARGET",
+  });
+});
+
+test("leaves the default warehouse unchanged when the model has no adapter override", () => {
+  const profile = { adapterType: "lakecompute", defaultAdapterType: "snowflake", targetName: "dev" };
+  const discovered = { catalogs: [{ name: "iceberg", type: "ICEBERG_REST" }] };
+  const model = { resourceType: "model", config: { catalog_name: "iceberg" } };
+  assert.equal(propagationTargetForNode(model, profile, discovered), undefined);
+});
+
+test("reports invalid propagation only for selected models", async () => {
+  await fixture(async ({ root, project, discover }) => {
+    await writeFile(path.join(root, "models", "other.sql"), "{{ config(propagate='snowflake') }} select 9 as id");
+    const profile = { adapterType: "lakecompute", targetName: "dev", schema: "main", target: {}, credentials: {} };
+    const compile = async (select) =>
+      compileProject({ project, discovered: await discover(), profile, select, continueOnError: true, skipStaticAnalysis: true });
+
+    const selected = await compile("other");
+    assert.equal(selected.errors.length, 1);
+    assert.equal(selected.errors[0].node.name, "other");
+    assert.equal(selected.errors[0].error.code, "INVALID_PROPAGATION_TARGET");
+
+    const unselected = await compile("base");
+    assert.deepEqual(unselected.errors, []);
+  });
+});
+
+test("refreshes propagation metadata when parsing models again", async () => {
+  await fixture(async ({ root, project, discover }) => {
+    const connection = (type) => ({ name: type, adapterType: type, schema: "main", threads: 1, target: { type } });
+    const profile = {
+      adapterType: "lakecompute",
+      targetName: "dev",
+      schema: "main",
+      threads: 1,
+      target: {},
+      credentials: {},
+      adapters: {
+        lakecompute: { defaultConnection: 0, connections: [connection("lakecompute")] },
+        databricks: { defaultConnection: 0, connections: [connection("databricks")] },
+        snowflake: { defaultConnection: 0, connections: [connection("snowflake")] },
+      },
+    };
+    for (const [target, expectedCanonical] of [
+      [undefined, undefined],
+      ["snowflake", undefined],
+      ["databricks", "databricks"],
+    ]) {
+      const config = target ? `{{ config(propagate=['${target}']) }}\n` : "";
+      await writeFile(path.join(root, "models", "other.sql"), config + "select 9 as id");
+      const discovered = await discover();
+      const model = discovered.nodes.find((node) => node.name === "other");
+      model.effectivePropagationTarget = "bigquery";
+      model.canonicalRelationAdapter = "bigquery";
+      await parseProject({ project, discovered, profile });
+      assert.equal(model.effectivePropagationTarget, target);
+      assert.equal(model.canonicalRelationAdapter, expectedCanonical);
+    }
   });
 });

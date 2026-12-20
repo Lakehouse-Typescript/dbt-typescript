@@ -63,6 +63,19 @@ test("formats Exasol timestamps and escapes seed values", async () => {
   });
 });
 
+test("preserves Exasol seed timestamps when the session uses a custom format", async () => {
+  await seedFile("changed_at,label\n02/01/2025 03:04:05.123,missing\n", async (filePath) => {
+    const adapter = new SeedAdapter("exasol");
+    adapter.profile = { target: { timestamp_format: "DD/MM/YYYY HH24:MI:SS.FF3" } };
+    await adapter.loadSeed({
+      relation,
+      filePath,
+      config: { column_types: { changed_at: "TIMESTAMP", label: "VARCHAR(20)" }, null_values: ["missing"] },
+    });
+    assert.match(adapter.statements.at(-1), /CAST\('02\/01\/2025 03:04:05\.123' AS TIMESTAMP\), NULL/);
+  });
+});
+
 test("uploads Athena seeds and cleans up staged data after success or failure", async () => {
   await seedFile("id,changed_at\n1,2025-01-02 03:04:05\n", async (filePath) => {
     for (const fail of [false, true]) {
@@ -97,6 +110,30 @@ test("validates Athena seed rows and supports SQL inserts", async () => {
     await assert.rejects(adapter.loadSeed({ relation, filePath, config }), { code: "INVALID_SEED_CSV" });
     await adapter.loadSeed({ relation, filePath, config: { ...config, seed_by_insert: true } });
     assert.match(adapter.statements.join("\n"), /INSERT INTO/);
+  });
+});
+
+test("uploads Athena seeds with custom CSV settings and inherited upload options", async () => {
+  await seedFile("id|label\n1|'O~'Brien'\n2|NA\n", async (filePath) => {
+    for (const empty of [false, true]) {
+      const adapter = new SeedAdapter("athena");
+      adapter.profile = { target: { seed_s3_upload_args: { ContentType: "text/csv" } } };
+      const uploads = [];
+      adapter.modelMaterialization.athenaAws = () => ({
+        uploadSeedCsv: async (_location, _name, body, options) => uploads.push([new TextDecoder().decode(body), options]),
+        deleteS3Prefix: async () => {},
+      });
+      await adapter.loadSeed({
+        relation,
+        filePath,
+        empty,
+        config: { s3_data_dir: "s3://bucket/data", s3_data_naming: "table", delimiter: "|", quote: "'", escape: "~", null_values: "NA" },
+      });
+      assert.deepEqual(uploads, [[empty ? "id|label\n" : "id|label\n1|'O~'Brien'\n2|\n", { ContentType: "text/csv" }]]);
+      assert.match(adapter.statements[0], /'separatorChar' = '\|'/);
+      assert.match(adapter.statements[0], /'quoteChar' = ''''/);
+      assert.match(adapter.statements[0], /'escapeChar' = '~'/);
+    }
   });
 });
 
@@ -157,4 +194,25 @@ test("splits Athena seed inserts by UTF-8 byte size and rejects oversized rows",
       await assert.rejects(adapter.loadSeed({ relation, filePath, config }), { code: "SEED_ROW_TOO_LARGE" });
     });
   }
+});
+
+test("casts Athena seed insert values according to their declared types", async () => {
+  await seedFile("day,changed_at,quantity,active,label\n2025-01-02,2025-01-02 03:04:05,unknown,TRUE,O'Brien\n", async (filePath) => {
+    const adapter = new SeedAdapter("athena");
+    await adapter.loadSeed({
+      relation,
+      filePath,
+      config: {
+        seed_by_insert: true,
+        s3_data_dir: "s3://bucket/data",
+        s3_data_naming: "table",
+        column_types: { day: "DATE", changed_at: "TIMESTAMP", quantity: "DECIMAL(10,2)", active: "BOOLEAN", label: "VARCHAR" },
+      },
+    });
+    const insert = adapter.statements.find((sql) => sql.startsWith("INSERT"));
+    assert.match(insert, /CAST\('2025-01-02' AS DATE\)/);
+    assert.match(insert, /CAST\('2025-01-02 03:04:05' AS TIMESTAMP\)/);
+    assert.match(insert, /CAST\('unknown' AS DECIMAL\(10,2\)\)/);
+    assert.match(insert, /true, 'O''Brien'/);
+  });
 });

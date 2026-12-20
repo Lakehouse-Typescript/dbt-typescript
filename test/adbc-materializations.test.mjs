@@ -90,6 +90,36 @@ test("applies ClickHouse contract types and column options during schema synchro
   assert.ok(adapter.statements.some((statement) => /DROP COLUMN `old`/.test(statement)));
 });
 
+test("rejects blank ClickHouse column options when reconciling incremental schemas", async () => {
+  for (const option of ["codec", "ttl"]) {
+    for (const existingStatus of [false, true]) {
+      const adapter = new RecordingAdapter("clickhouse");
+      adapter.metadata = { type: "table" };
+      adapter.sourceColumns = [
+        { name: "id", type: "UInt64" },
+        { name: "status", type: "String" },
+      ];
+      adapter.targetColumns = existingStatus ? [adapter.sourceColumns[0], { name: "status", type: "Nullable(String)" }] : [adapter.sourceColumns[0]];
+      await assert.rejects(
+        adapter.createModel({
+          ...model("incremental", {}),
+          incrementalStrategy: "append",
+          onSchemaChange: "sync_all_columns",
+          contractEnforced: true,
+          contract: {
+            columns: [
+              { name: "id", dataType: "UInt64" },
+              { name: "status", dataType: "String", [option]: " " },
+            ],
+          },
+        }),
+        (error) => error.code === "INVALID_MODEL_CONTRACT" && error.message.includes(`column ${option} must be a non-empty expression`),
+      );
+      assert.deepEqual(adapter.statements, []);
+    }
+  }
+});
+
 test("writes BigQuery partition overwrites with dynamic and explicit partitions", async () => {
   for (const partitions of [undefined, ["DATE '2025-01-01'", "DATE '2025-01-02'"]]) {
     const adapter = new RecordingAdapter("bigquery");
@@ -131,6 +161,56 @@ test("stores BigQuery ingestion partitions separately from model columns", async
   const invalid = new RecordingAdapter("bigquery");
   invalid.sourceColumns = [{ name: "id", type: "INT64" }];
   await assert.rejects(invalid.createModel(model("table", config)), errorCode("INVALID_INCREMENTAL_CONFIG"));
+});
+
+test("creates or refreshes incremental tables before applying an incremental strategy", async () => {
+  for (const [existing, fullRefresh] of [
+    [null, false],
+    [{ type: "view" }, false],
+    [{ type: "table" }, true],
+  ]) {
+    const adapter = new RecordingAdapter("snowflake");
+    adapter.metadata = existing;
+    await adapter.createModel({ ...model("incremental", {}), incrementalStrategy: "merge", uniqueKey: "id", fullRefresh });
+    assert.ok(adapter.statements.some((statement) => /^CREATE (?:OR REPLACE )?TABLE/.test(statement)));
+    assert.ok(adapter.statements.every((statement) => !/^MERGE INTO/.test(statement)));
+  }
+});
+
+test("resolves Athena default strategies for partitioned and unpartitioned Hive tables", async () => {
+  for (const partitioned of [false, true]) {
+    const adapter = new RecordingAdapter("athena");
+    adapter.profile = { database: "AwsDataCatalog", schema: "sales", target: { s3_data_dir: "s3://bucket/data" } };
+    adapter.metadata = { type: "table" };
+    const deleted = [];
+    adapter.modelMaterialization.athenaAws = () => ({ deletePartition: async (_target, values) => deleted.push(values) });
+    adapter.responses.set("SELECT DISTINCT CAST", result(["status"], [["open"]]));
+    await adapter.createModel({
+      ...model("incremental", partitioned ? { table_type: "hive", partitioned_by: ["status"] } : { table_type: "hive" }),
+      incrementalStrategy: "default",
+    });
+    assert.ok(adapter.statements.some((statement) => statement.startsWith("INSERT INTO")));
+    assert.deepEqual(deleted, partitioned ? [["open"]] : []);
+  }
+  const hive = new RecordingAdapter("athena");
+  await assert.rejects(
+    hive.createModel({ ...model("incremental", { table_type: "hive" }), incrementalStrategy: "merge", renderIncrementalStrategySql: async () => "SELECT 1" }),
+    (error) => error.code === "UNSUPPORTED_INCREMENTAL_STRATEGY" && /requires table_type iceberg/.test(error.message),
+  );
+});
+
+test("uses Exasol delete aliases and honors ClickHouse insert-only models", async () => {
+  const exasol = new RecordingAdapter("exasol");
+  exasol.metadata = { type: "table" };
+  await exasol.createModel({ ...model("incremental", {}), incrementalStrategy: "delete+insert", uniqueKey: "id" });
+  assert.match(exasol.statements[0], /^DELETE FROM .* DBT_INTERNAL_DEST WHERE EXISTS/);
+  assert.match(exasol.statements[1], /^INSERT INTO /);
+
+  const clickhouse = new RecordingAdapter("clickhouse");
+  clickhouse.metadata = { type: "table" };
+  await clickhouse.createModel({ ...model("incremental", { inserts_only: true }), incrementalStrategy: "default", uniqueKey: "id" });
+  assert.equal(clickhouse.statements.length, 1);
+  assert.match(clickhouse.statements[0], /^INSERT INTO /);
 });
 
 test("merges BigQuery ingestion partitions using the pseudocolumn", async () => {
@@ -438,6 +518,38 @@ function model(materialized, modelConfig, extra = {}) {
   return { relation, sql, materialized, modelConfig, ...extra };
 }
 
+test("resolves schemas for unqualified warehouse materializations", async () => {
+  const dictionary = { fields: [["id", "UInt64"]], primary_key: ["id"], layout: "HASHED()", lifetime: 60 };
+  const cases = [
+    ["trino", "table", {}],
+    ["trino", "view", {}],
+    ["snowflake", "dynamic_table", { snowflake_warehouse: "WH" }],
+    ["snowflake", "interactive_table", { cluster_by: ["id"] }],
+    ["databricks", "metric_view", {}, "version: 1\nsource: orders\n"],
+    ["databricks", "streaming_table", {}],
+    ["databricks", "materialized_view", {}],
+    ["clickhouse", "dictionary", dictionary],
+    ["clickhouse", "distributed_table", {}],
+    ["clickhouse", "distributed_incremental", {}],
+  ];
+  for (const [type, materialized, config, source] of cases) {
+    for (const profileSchema of ["sales", undefined]) {
+      if (materialized.startsWith("distributed") && !profileSchema) continue;
+      const adapter = new RecordingAdapter(type);
+      if (profileSchema) {
+        adapter.profile = { database: "analytics", schema: profileSchema, target: { cluster: "cluster_a", custom_settings: { insert_distributed_sync: 1 } } };
+      }
+      await adapter.createModel({ ...model(materialized, config), relation: { identifier: "orders" }, sql: source ?? sql });
+      assert.equal(adapter.schemas[0], profileSchema ?? "default", `${type} ${materialized}`);
+      assert.ok(
+        adapter.statements.some((statement) => /\bCREATE\b/.test(statement)),
+        `${type} ${materialized}`,
+      );
+      if (materialized.startsWith("distributed")) assert.deepEqual(adapter.schemas, ["sales", "sales"]);
+    }
+  }
+});
+
 test("renders equivalent warehouse DDL for snake case and camel case settings", async () => {
   const cases = [
     {
@@ -709,6 +821,27 @@ test("stores enforced BigQuery ingestion contracts without the virtual partition
     errorCode("INVALID_INCREMENTAL_CONFIG"),
   );
   assert.deepEqual(invalid.drops, []);
+});
+
+test("creates enforced tables with warehouse-specific storage settings", async () => {
+  for (const [type, config, ddl] of [
+    ["snowflake", {}, /^CREATE TABLE /],
+    ["snowflake", { table_format: "iceberg" }, /^CREATE ICEBERG TABLE [\s\S]*EXTERNAL_VOLUME/],
+    ["bigquery", { partition_by: { field: "created_at", data_type: "timestamp" } }, /^CREATE TABLE [\s\S]*PARTITION BY TIMESTAMP_TRUNC/],
+    ["clickhouse", { order_by: ["id"] }, /^CREATE TABLE [\s\S]*ORDER BY/],
+    ["databricks", { table_format: "iceberg", use_uniform: false }, /^CREATE TABLE [\s\S]*USING ICEBERG/],
+  ]) {
+    const adapter = new RecordingAdapter(type);
+    adapter.responses.set("SELECT current_version()", result(["dbr_version", "dbsql_version"], [["14.3", null]]));
+    const contract = { columns: adapter.sourceColumns.map(({ name, type: dataType }) => ({ name, dataType })) };
+    await adapter.createModel({ ...model("table", config), contractEnforced: true, contract });
+    const create = adapter.statements.find((statement) => statement.startsWith("CREATE "));
+    const insert = adapter.statements.find((statement) => statement.startsWith("INSERT INTO "));
+    assert.match(create, ddl, type);
+    assert.ok(create.includes(adapter.quote("id") + " BIGINT"), type);
+    assert.match(insert, /SELECT id, status, created_at/, type);
+    assert.deepEqual(adapter.drops, [relation], type);
+  }
 });
 
 test("renders Athena CTAS properties and validates incompatible options", async () => {
@@ -1163,6 +1296,16 @@ test("compares and changes BigQuery materialized view metadata", async () => {
   assert.match(manual.statements[0], /^CALL BQ\.REFRESH_MATERIALIZED_VIEW/);
 });
 
+test("refreshes a BigQuery materialized view after disabling automatic refresh", async () => {
+  const adapter = new RecordingAdapter("bigquery");
+  adapter.metadata = { type: "materialized_view" };
+  adapter.bqTable = { materializedView: { enableRefresh: true }, description: "Orders" };
+  await adapter.createModel(model("materialized_view", { enable_refresh: false, description: "Orders" }));
+  assert.equal(adapter.drops.length, 0);
+  assert.match(adapter.statements[0], /^ALTER MATERIALIZED VIEW .* SET OPTIONS \(.*enable_refresh=FALSE/);
+  assert.match(adapter.statements[1], /^CALL BQ\.REFRESH_MATERIALIZED_VIEW\('analytics\.sales\.orders'\)/);
+});
+
 test("compares range partitions and updates BigQuery view options independently", async () => {
   const config = {
     partition_by: { field: "id", data_type: "int64", range: { start: 0, end: 100, interval: 10 } },
@@ -1336,6 +1479,17 @@ test("creates Databricks streaming tables and materialized views with Lakeflow s
   await clustered.createModel(model("materialized_view", { liquid_clustered_by: ["id"], schedule: { every: "1 day" } }));
   assert.match(clustered.statements[0], /CLUSTER BY \(id\)/);
   assert.match(clustered.statements[0], /SCHEDULE EVERY 1 DAYS/);
+});
+
+test("applies explicit clustering to new and refreshed Databricks streaming tables", async () => {
+  const created = new RecordingAdapter("databricks");
+  await created.createModel(model("streaming_table", { liquid_clustered_by: ["id", "status"] }));
+  assert.match(created.statements[0], /^CREATE STREAMING TABLE .*CLUSTER BY \(id, status\)/s);
+
+  const changed = new RecordingAdapter("databricks");
+  databricksState(changed, { properties: [["clusteringColumns", '["id"]']] });
+  await changed.createModel(model("streaming_table", { liquid_clustered_by: ["status"] }));
+  assert.ok(changed.statements.some((statement) => /^CREATE OR REFRESH STREAMING TABLE .*CLUSTER BY \(status\)/s.test(statement)));
 });
 
 test("compares and updates Databricks streaming table definitions and metadata", async () => {
@@ -2122,6 +2276,8 @@ test("resolves ClickHouse materialized view lookups through relation and profile
 
 test("validates ClickHouse materialized view markers and refresh settings", async () => {
   for (const [source, config, code] of [
+    ["-- materialization_target_table: sales.target\n", {}, "EMPTY_MODEL"],
+    ["-- materialization_target_table: sales.target\n;", {}, "EMPTY_MODEL"],
     ["--first:begin\nSELECT 1", {}, "INVALID_MODEL_SQL"],
     ["--first:begin\nSELECT 1\n--second:end", {}, "INVALID_MODEL_SQL"],
     ["--first:begin\nSELECT 1\n--first:end\n--first:begin\nSELECT 2\n--first:end", {}, "INVALID_MODEL_SQL"],
@@ -2335,6 +2491,39 @@ test("runs ClickHouse distributed incremental strategies and cleans staging tabl
         strategy,
       );
     if (strategy === "insert_overwrite") assert.equal(adapter.statements.filter((statement) => expected.test(statement)).length, 1);
+  }
+});
+
+test("refreshes the distributed table after synchronizing local columns", async () => {
+  const adapter = new RecordingAdapter("clickhouse");
+  adapter.profile = { schema: "sales", target: { cluster: "cluster_a", custom_settings: { insert_distributed_sync: 1 } } };
+  adapter.metadata = { type: "table" };
+  adapter.getColumnsInRelation = async () =>
+    adapter.statements.some((statement) => statement.includes("ADD COLUMN")) ? adapter.sourceColumns : [adapter.sourceColumns[0]];
+  await adapter.createModel({ ...model("distributed_incremental", {}), incrementalStrategy: "append", onSchemaChange: "append_new_columns" });
+  const alter = adapter.statements.findIndex((statement) => statement.includes("ADD COLUMN"));
+  const refresh = adapter.statements.findIndex((statement) => /^CREATE OR REPLACE TABLE .* ENGINE = Distributed\(/.test(statement));
+  const insert = adapter.statements.findIndex((statement) => statement.startsWith("INSERT INTO"));
+  assert.ok(alter >= 0 && refresh > alter && insert > refresh, adapter.statements.join("\n"));
+});
+
+test("chooses ClickHouse distributed defaults from keys and delete capabilities", async () => {
+  for (const [uniqueKey, lightweight, config, expected] of [
+    [undefined, false, {}, /^INSERT INTO `sales`\.`orders`/],
+    ["id", false, {}, /NOT IN \(SELECT `id`/],
+    ["id", true, {}, /^DELETE FROM /],
+    ["id", true, { inserts_only: true }, /^INSERT INTO `sales`\.`orders`/],
+  ]) {
+    const adapter = new RecordingAdapter("clickhouse");
+    adapter.profile = { schema: "sales", target: { cluster: "cluster_a", custom_settings: { insert_distributed_sync: 1 } } };
+    adapter.metadata = { type: "table" };
+    adapter.clickhouseHasLightweightDeletes = lightweight;
+    adapter.clickhouseUsesLightweightDeletes = lightweight;
+    await adapter.createModel({ ...model("distributed_incremental", config), incrementalStrategy: "default", ...(uniqueKey ? { uniqueKey } : {}) });
+    assert.ok(
+      adapter.statements.some((statement) => expected.test(statement)),
+      `${uniqueKey}, ${lightweight}, ${JSON.stringify(config)}`,
+    );
   }
 });
 
@@ -2755,6 +2944,33 @@ test("preserves ClickHouse promotion errors when restoring and cleaning up also 
   assert.ok(adapter.statements.includes(definition));
 });
 
+test("restores the ClickHouse target when removing its backup fails", async () => {
+  const adapter = new RecordingAdapter("clickhouse");
+  adapter.metadata = { type: "table" };
+  const definition = "CREATE MATERIALIZED VIEW sales.orders_first TO sales.orders AS SELECT 1 AS id";
+  adapter.responses.set("SELECT create_table_query FROM system.tables", result(["create_table_query"], [[definition]]));
+  const failure = new Error("backup removal failed");
+  const renames = [];
+  adapter.renameRelation = async (from, to) => renames.push([from.identifier, to.identifier]);
+  adapter.dropRelation = async (target) => {
+    adapter.drops.push(target);
+    if (target.identifier.includes("mv_backup")) throw failure;
+  };
+  await assert.rejects(
+    adapter.createModel({
+      ...model("materialized_view", { catchup: false }),
+      fullRefresh: true,
+      sql: "--first:begin\nSELECT 1 AS id\n--first:end",
+    }),
+    (error) => error === failure,
+  );
+  assert.equal(renames.length, 3);
+  assert.ok(renames[2][0].includes("mv_backup"));
+  assert.equal(renames[2][1], relation.identifier);
+  assert.ok(adapter.drops.some((target) => target.identifier === relation.identifier));
+  assert.ok(adapter.statements.includes(definition));
+});
+
 test("preserves ClickHouse legacy promotion errors while keeping an unrestored backup", async () => {
   const adapter = new RecordingAdapter("clickhouse");
   adapter.metadata = { type: "table" };
@@ -2921,6 +3137,36 @@ test("applies, defers, and rejects Snowflake interactive table changes", async (
   await replace.createModel(model("interactive_table", config));
   assert.deepEqual(replace.drops, [relation]);
   assert.ok(replace.statements.some((sql) => sql.startsWith("CREATE INTERACTIVE TABLE")));
+});
+
+test("matches Snowflake interactive table names according to the quoting policy", async () => {
+  const config = { cluster_by: ["id"], target_lag: "1 minute", refresh_warehouse: "WH" };
+  const columns = ["NAME", "TARGET_LAG", "REFRESH_WAREHOUSE", "CLUSTER_BY"];
+  const cases = [
+    { rows: [["ORDERS", "1 minute", "WH", "(id)"]], quoted: false },
+    {
+      rows: [
+        ["ORDERS", "2 minutes", "WH", "(id)"],
+        ["orders", "1 minute", "WH", "(id)"],
+      ],
+      quoted: false,
+    },
+    { rows: [["orders", "1 minute", "WH", "(id)"]], quoted: true },
+    { rows: [["ORDERS", "1 minute", "WH", "(id)"]], quoted: true, missing: true },
+  ];
+  for (const { rows, quoted, missing } of cases) {
+    const adapter = new RecordingAdapter("snowflake");
+    adapter.setProjectQuotingPolicy({ identifier: quoted });
+    adapter.metadata = { type: "interactive_table" };
+    adapter.responses.set("SHOW INTERACTIVE TABLES", result(columns, rows));
+    const creation = adapter.createModel(model("interactive_table", config));
+    if (missing) {
+      await assert.rejects(creation, errorCode("INTERACTIVE_TABLE_METADATA_NOT_FOUND"));
+    } else {
+      await creation;
+    }
+    assert.equal(adapter.statements.length, 1);
+  }
 });
 
 test("reports both failures when a Databricks metric view cannot be restored", async () => {
@@ -3894,6 +4140,26 @@ test("rejects conflicting Athena Iceberg locations and overwrite writes", async 
   assert.deepEqual(adapter.statements, []);
 });
 
+test("validates Athena partition specifications and missing column types", async () => {
+  const adapter = new RecordingAdapter("athena");
+  const materialization = adapter.modelMaterialization;
+  assert.match(await materialization.athenaCtasQuery(sql, { partitionedBy: " status " }), /"status" FROM/);
+  assert.equal(await materialization.athenaCtasQuery(sql, { partitioned_by: null }), sql.slice(0, -1));
+  for (const partitioned_by of [42, {}, ["status", null], [" "]]) {
+    await assert.rejects(materialization.athenaCtasQuery(sql, { partitioned_by }), errorCode("INVALID_MODEL_CONFIG"));
+  }
+
+  adapter.responses.set("SELECT DISTINCT CAST", result(["status"], [["open"]]));
+  await assert.rejects(
+    materialization.athenaWriteIncremental({ relation, sql, columns: [{ name: "status", type: "" }], config: { partitioned_by: "status" }, overwrite: false }),
+    (error) => error.code === "INVALID_MODEL_CONFIG" && /status.*missing from the model query/.test(error.message),
+  );
+  assert.equal(
+    adapter.statements.some((statement) => statement.startsWith("INSERT INTO")),
+    false,
+  );
+});
+
 test("requires a project and dataset to refresh a BigQuery materialized view", async () => {
   const adapter = new RecordingAdapter("bigquery");
   const materialization = adapter.modelMaterialization;
@@ -3965,4 +4231,182 @@ test("validates incremental schema modes before changing a table", async () => {
     errorCode("UNSUPPORTED_SCHEMA_CHANGE_MODE"),
   );
   assert.deepEqual(adapter.statements, []);
+});
+
+test("reads Databricks metric definitions through both metadata interfaces", async () => {
+  const adapter = new RecordingAdapter("databricks");
+  const materialization = adapter.modelMaterialization;
+  const describeError = new Error("describe denied");
+  const showError = new Error("show denied");
+  adapter.responses.set("DESCRIBE TABLE EXTENDED", result(["name", "value"], [["View Text", "  version: 1\nsource: orders  "]]));
+  assert.equal(await materialization.databricksMetricViewDefinition(relation), "version: 1\nsource: orders");
+  assert.equal(adapter.statements.length, 1);
+
+  adapter.responses.set("DESCRIBE TABLE EXTENDED", describeError);
+  adapter.responses.set("SHOW CREATE TABLE", result(["statement"], [["CREATE VIEW v AS $$\nversion: 1\nsource: orders\n$$"]]));
+  assert.equal(await materialization.databricksMetricViewDefinition(relation), "version: 1\nsource: orders");
+
+  adapter.responses.set("SHOW CREATE TABLE", showError);
+  await assert.rejects(materialization.databricksMetricViewDefinition(relation), (error) => {
+    assert.equal(error.code, "METRIC_VIEW_METADATA_UNAVAILABLE");
+    assert.deepEqual(error.cause.errors, [describeError, showError]);
+    return true;
+  });
+  adapter.responses.set("DESCRIBE TABLE EXTENDED", result(["name", "value"], []));
+  await assert.rejects(materialization.databricksMetricViewDefinition(relation), (error) => {
+    assert.equal(error.code, "METRIC_VIEW_METADATA_UNAVAILABLE");
+    assert.equal(error.cause, showError);
+    return true;
+  });
+  adapter.responses.set("SHOW CREATE TABLE", result(["statement"], [["  "]]));
+  await assert.rejects(materialization.databricksMetricViewDefinition(relation), errorCode("METRIC_VIEW_METADATA_UNAVAILABLE"));
+});
+
+test("renders Athena Iceberg table properties and validates their names and values", async () => {
+  const adapter = new RecordingAdapter("athena");
+  adapter.profile = { schema: "sales", target: { s3_data_dir: "s3://bucket/data" } };
+  const materialization = adapter.modelMaterialization;
+  const options = await materialization.athenaCtasOptions(relation, {
+    table_type: "iceberg",
+    table_properties: { enabled: " TRUE ", retention: "1.5e2", owner: "O'Brien", retries: 2, archived: false },
+  });
+  assert.match(options, /enabled = true, retention = 1\.5e2, owner = 'O''Brien', retries = 2, archived = false/);
+  for (const properties of [{ location: "s3://other" }, { "bad key": 1 }, { value: {} }, { value: Infinity }, []]) {
+    await assert.rejects(
+      materialization.athenaCtasOptions(relation, { table_type: "iceberg", table_properties: properties }),
+      errorCode("INVALID_MODEL_CONFIG"),
+    );
+  }
+  await assert.rejects(materialization.athenaCtasOptions(relation, { table_properties: { owner: "sales" } }), errorCode("INVALID_MODEL_CONFIG"));
+});
+
+test("parses escaped ClickHouse relation names and compares server versions", () => {
+  const materialization = new RecordingAdapter("clickhouse").modelMaterialization;
+  assert.deepEqual(materialization.clickhouseMaterializedViewTarget('-- materialization_target_table: `sales``archive`."order.items";'), {
+    schema: "sales`archive",
+    identifier: "order.items",
+  });
+  for (const target of ['"unterminated', "`sales`suffix.orders", ".orders"]) {
+    assert.throws(() => materialization.clickhouseMaterializedViewTarget("-- materialization_target_table: " + target), errorCode("INVALID_MODEL_CONFIG"));
+  }
+  assert.equal(materialization.clickhouseVersionAtLeast("26.1", "26.1.0"), true);
+  assert.equal(materialization.clickhouseVersionAtLeast("26.1.2", "26.1"), true);
+  assert.equal(materialization.clickhouseVersionAtLeast("25.12", "26.1"), false);
+  assert.throws(() => materialization.clickhouseVersionAtLeast("development", "26.1"), errorCode("CLICKHOUSE_VERSION_UNAVAILABLE"));
+});
+
+test("uses the default Athena catalog and preserves optional documentation fields", async () => {
+  const adapter = new RecordingAdapter("athena");
+  adapter.profile = { schema: "sales", target: { s3_data_dir: "s3://bucket/data" } };
+  const materialization = adapter.modelMaterialization;
+  assert.equal(materialization.athenaUsesGlueCatalog(), true);
+  assert.deepEqual(materialization.athenaGlueRelation({ identifier: "orders" }), { databaseName: "sales", tableName: "orders" });
+  adapter.profile.target = { catalog: "external" };
+  assert.equal(materialization.athenaUsesGlueCatalog(), false);
+  assert.throws(() => materialization.athenaGlueRelation(relation), errorCode("UNSUPPORTED_ATHENA_CATALOG_OPERATION"));
+  adapter.profile.target.glue_catalog_id = "123";
+  assert.equal(materialization.athenaUsesGlueCatalog(), true);
+
+  const calls = [];
+  adapter.athenaAwsResources = {
+    async persistTableDocs(target, docs) {
+      calls.push([target, docs]);
+      return [];
+    },
+  };
+  const node = {
+    uniqueId: "model.analytics.orders",
+    description: "Orders",
+    config: { materialized: "table" },
+    columns: [
+      { name: "id", quote: false },
+      { name: "status", description: "Order status" },
+    ],
+  };
+  const project = { name: "analytics", version: "1.0" };
+  await adapter.persistResourceDocs({ node, relation, project });
+  assert.deepEqual(calls[0][1].columns, []);
+  assert.equal(Object.hasOwn(calls[0][1], "description"), false);
+  node.config.persistDocs = { columns: true };
+  await adapter.persistResourceDocs({ node, relation, project });
+  assert.deepEqual(calls[1][1].columns, node.columns);
+  assert.equal(Object.hasOwn(calls[1][1], "description"), false);
+});
+
+test("uses Snowflake Iceberg defaults for an external volume", async () => {
+  const adapter = new RecordingAdapter("snowflake");
+  await adapter.createModel(model("dynamic_table", { table_format: "iceberg", snowflake_warehouse: "WH", external_volume: "MY_VOLUME" }));
+  assert.match(adapter.statements[0], /BASE_LOCATION = '_dbt\/sales\/orders'/);
+  assert.match(adapter.statements[0], /ICEBERG_VERSION = 2/);
+});
+
+test("replaces an interactive table when its target lag is removed", async () => {
+  const adapter = new RecordingAdapter("snowflake");
+  adapter.metadata = { type: "interactive_table" };
+  adapter.responses.set("SHOW INTERACTIVE TABLES", result(["name", "target_lag", "cluster_by"], [["orders", "2 minutes", "(id)"]]));
+  await adapter.createModel(model("interactive_table", { cluster_by: ["id"] }));
+  assert.ok(adapter.statements.some((statement) => /^CREATE OR REPLACE INTERACTIVE TABLE/.test(statement)));
+});
+
+test("replaces BigQuery views when partition metadata is incomplete", async () => {
+  for (const [metadata, partition] of [
+    [{ timePartitioning: { type: "DAY" } }, { field: "created_at", data_type: "date" }],
+    [
+      { rangePartitioning: { range: { start: "0", end: "100", interval: "10" } } },
+      { field: "id", data_type: "int64", range: { start: 0, end: 100, interval: 10 } },
+    ],
+  ]) {
+    const adapter = new RecordingAdapter("bigquery");
+    adapter.metadata = { type: "materialized_view" };
+    adapter.bqTable = metadata;
+    await adapter.createModel(model("materialized_view", { partition_by: partition }));
+    assert.deepEqual(adapter.drops, [relation]);
+    assert.match(adapter.statements[0], /^CREATE MATERIALIZED VIEW/);
+  }
+});
+
+test("renders Databricks schedules without optional intervals or time zones", async () => {
+  for (const [schedule, expected] of [
+    [{ cron: "0 0 * * *" }, /SCHEDULE CRON '0 0 \* \* \*'/],
+    [{ on_update: true }, /TRIGGER ON UPDATE/],
+  ]) {
+    const adapter = new RecordingAdapter("databricks");
+    await adapter.createModel(model("streaming_table", { schedule }));
+    assert.match(adapter.statements[0], expected);
+    assert.doesNotMatch(adapter.statements[0], /AT TIME ZONE|AT MOST EVERY/);
+  }
+});
+
+test("validates snapshots with a missing strategy", async () => {
+  const adapter = new RecordingAdapter("snowflake");
+  await assert.rejects(adapter.createSnapshot(snapshot({ unique_key: "id" })), errorCode("INVALID_SNAPSHOT_CONFIG"));
+  assert.deepEqual(adapter.statements, []);
+});
+
+test("changes a Snowflake dynamic table to downstream scheduling when metadata omits the scheduler", async () => {
+  const adapter = new RecordingAdapter("snowflake");
+  adapter.metadata = { type: "dynamic_table" };
+  adapter.responses.set("SHOW DYNAMIC TABLES", result(["name", "target_lag", "warehouse"], [["orders", "1 minute", "WH"]]));
+  await adapter.createModel(model("dynamic_table", { snowflake_warehouse: "WH", target_lag: "downstream" }));
+  assert.ok(adapter.statements.some((statement) => /SET TARGET_LAG = DOWNSTREAM/.test(statement)));
+  assert.ok(adapter.statements.every((statement) => !statement.startsWith("CREATE OR REPLACE")));
+});
+
+test("renders automatic clustering for a Databricks materialized view", async () => {
+  const adapter = new RecordingAdapter("databricks");
+  await adapter.createModel(model("materialized_view", { auto_liquid_cluster: true, schedule: { on_update: true } }));
+  assert.match(adapter.statements[0], /^CREATE OR REPLACE MATERIALIZED VIEW [\s\S]*CLUSTER BY AUTO[\s\S]*TRIGGER ON UPDATE/);
+});
+
+test("updates a ClickHouse materialized view with a three-part target name", async () => {
+  const adapter = new RecordingAdapter("clickhouse");
+  const definition = "CREATE MATERIALIZED VIEW sales.orders TO analytics.sales.target AS SELECT id FROM source_orders";
+  adapter.getRelationMetadata = async (target) => ({ type: target.identifier === "target" ? "table" : "materialized_view" });
+  adapter.responses.set("SELECT create_table_query FROM system.tables", result(["create_table_query"], [[definition]]));
+  await adapter.createModel({
+    ...model("materialized_view", {}),
+    sql: "-- materialization_target_table: `analytics`.`sales`.`target`\nSELECT id FROM source_orders",
+  });
+  assert.ok(adapter.statements.some((statement) => /MODIFY QUERY\nSELECT id FROM source_orders/.test(statement)));
+  assert.ok(adapter.statements.every((statement) => !statement.startsWith("DROP ")));
 });

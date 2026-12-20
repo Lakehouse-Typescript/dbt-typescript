@@ -560,3 +560,73 @@ test("polls notebook operations and reports operation errors", async (t) => {
   );
   assert.equal(polls, 2);
 });
+
+test("renders Python models with profile schemas and separate output relations", async () => {
+  for (const bigFrames of [false, true]) {
+    const calls = [];
+    let uploaded;
+    const candidate = model({
+      relation: { identifier: "orders" },
+      outputRelation: { database: "published-project", schema: "published", identifier: "final_orders" },
+      config: { notebook_template_id: "projects/p/locations/r/notebookRuntimeTemplates/custom" },
+      isIncremental: true,
+    });
+    await withFetch(
+      async (url, init) => {
+        const address = String(url);
+        calls.push(address);
+        assert.equal(init.headers["x-goog-user-project"], "billing-project");
+        if (address.includes("/upload/storage/v1/")) {
+          uploaded = String(init.body);
+          return json({});
+        }
+        if (address.includes("/notebookExecutionJobs?") && init.method === "POST") return json({ name: "operations/notebook" });
+        if (address.endsWith("/operations/notebook")) return json({ done: true });
+        if (address.includes("/notebookExecutionJobs/")) return json({ jobState: "JOB_STATE_SUCCEEDED" });
+        if (address.includes("/batches?") && init.method === "POST") return json({ name: "operations/batch" });
+        if (address.includes("/batches/") && init.method === "GET") return json({ state: "SUCCEEDED" });
+        if (init.method === "DELETE") return json({});
+        throw new Error(`Unexpected request ${init.method} ${address}`);
+      },
+      () =>
+        (bigFrames ? executeBigQueryBigFramesPythonModel : executeBigQueryDataprocPythonModel)({
+          model: candidate,
+          profile: profile({ quota_project: "billing-project", impersonate_service_account: "runner@example.com" }, null),
+        }),
+    );
+    const code = bigFrames ? JSON.parse(uploaded).cells[0].source : uploaded;
+    assert.match(code, /database = None/);
+    assert.match(code, /schema = "analytics"/);
+    assert.match(code, /is_incremental = True/);
+    assert.match(code, /published-project\.published\.final_orders/);
+    assert.ok(calls.some((url) => url.includes("/upload/storage/v1/")));
+  }
+});
+
+test("preserves Google API errors with plain text and structured response bodies", async () => {
+  for (const [responseBody, expected] of [
+    ["permission denied", /permission denied/],
+    [JSON.stringify({ error: { message: "quota exceeded" } }), /quota exceeded/],
+    [JSON.stringify({ error: { message: 403 } }), /403/],
+  ]) {
+    let cleaned = false;
+    await withFetch(
+      async (url, init) => {
+        const address = String(url);
+        if (address.includes("/upload/storage/v1/")) return json({});
+        if (address.includes("/batches?") && init.method === "POST") return new Response(responseBody, { status: 403 });
+        if (address.includes("storage.googleapis.com") && init.method === "DELETE") {
+          cleaned = true;
+          return json({});
+        }
+        throw new Error(`Unexpected request ${init.method} ${address}`);
+      },
+      () =>
+        assert.rejects(
+          executeBigQueryDataprocPythonModel({ model: model(), profile: profile() }),
+          (error) => error.code === "BIGQUERY_PYTHON_SUBMISSION_FAILED" && expected.test(error.message),
+        ),
+    );
+    assert.equal(cleaned, true);
+  }
+});

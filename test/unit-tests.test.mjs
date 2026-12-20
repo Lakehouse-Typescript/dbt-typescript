@@ -91,6 +91,24 @@ test("runs unit fixtures in a transaction and rolls back on success and failure"
   });
 });
 
+test("reports a directory used as a unit test fixture", { skip: process.platform !== "linux" }, async () => {
+  await withUnitTest(async ({ root, project, discovered, unitTest, adapter, profile: testProfile }) => {
+    await mkdir(path.join(root, "tests", "fixtures", "directory.csv"));
+    await assert.rejects(
+      executeUnitTest({
+        unitTest: { ...unitTest, given: [{ input: "ref('upstream')", fixture: "directory.csv" }] },
+        project,
+        discovered,
+        adapter,
+        profile: testProfile,
+      }),
+      { code: "EISDIR" },
+    );
+    const remaining = await adapter.execute("select count(*) from information_schema.tables where table_name like '__dbt_unit_test_%'", { fetch: true });
+    assert.deepEqual(remaining.rows, [[0n]]);
+  });
+});
+
 test("cleans up fixture tables when an adapter has no transaction context", async () => {
   await withUnitTest(async ({ project, discovered, unitTest, adapter, profile: testProfile }) => {
     adapter.withExecutionContext = undefined;
@@ -406,6 +424,11 @@ test("validates expected fixtures and uses declared columns for empty inputs", a
     });
     const upstream = discovered.nodes.find((node) => node.name === "upstream");
     upstream.columns = [{ name: "value", dataType: "INTEGER" }];
+    for (const rows of ["invalid", [null], [[1]]]) {
+      await assert.rejects(executeUnitTest({ ...options, unitTest: { ...unitTest, given: [{ input: "ref('upstream')", rows }] } }), {
+        code: "INVALID_UNIT_TEST_FIXTURE",
+      });
+    }
     discovered.nodes.find((node) => node.name === "doubled").rawCode = "select cast(value as integer) * 2 as result from {{ ref('upstream') }}";
     for (const fixture of [
       { input: "ref('upstream')", rows: [] },
@@ -630,5 +653,46 @@ test("compares nested SQL values independent of object key order", async () => {
       unitTest: { ...unitTest, given: [], expect: { format: "sql", rows: expected.replace("'b': 2", "'b': 3") } },
     });
     assert.equal(mismatch.passed, false);
+  });
+});
+
+test("uses configured seed types for empty unit test fixtures", async () => {
+  await withUnitTest(async ({ root, project, unitTest, adapter, profile: testProfile }) => {
+    await mkdir(path.join(root, "seeds"));
+    await writeFile(path.join(root, "seeds", "values.csv"), "value\n1\n");
+    const discovered = await discoverProject(project, { partialParse: false });
+    const seed = discovered.nodes.find((node) => node.resourceType === "seed" && node.name === "values");
+    const target = discovered.nodes.find((node) => node.uniqueId === unitTest.modelUniqueId);
+    assert.ok(seed);
+    assert.ok(target);
+    seed.columns = [{ name: "value" }];
+    target.rawCode = "select typeof(max(value)) as value_type from {{ ref('values') }}";
+    for (const key of ["columnTypes", "column_types"]) {
+      delete seed.config.columnTypes;
+      delete seed.config.column_types;
+      seed.config[key] = { value: "INTEGER", ignored: null };
+      const result = await executeUnitTest({
+        project,
+        discovered,
+        adapter,
+        profile: testProfile,
+        staticAnalysis: "off",
+        unitTest: { ...unitTest, given: [{ input: "ref('values')", rows: [] }], expect: { rows: [{ value_type: "INTEGER" }] } },
+      });
+      assert.equal(result.passed, true, `${key}: ${result.detail}`);
+    }
+  });
+});
+
+test("reports baseline SQL analysis warnings and rejects strict analysis errors", async (t) => {
+  const warnings = [];
+  t.mock.method(console, "warn", (message) => warnings.push(String(message)));
+  await withUnitTest(async ({ project, discovered, unitTest, adapter, profile: testProfile }) => {
+    const target = discovered.nodes.find((node) => node.uniqueId === unitTest.modelUniqueId);
+    target.rawCode = "select from";
+    const options = { project, discovered, unitTest: { ...unitTest, given: [] }, adapter, profile: testProfile };
+    await assert.rejects(executeUnitTest({ ...options, staticAnalysis: "baseline" }));
+    assert.ok(warnings.some((message) => /StaticAnalysis|WARN/.test(message)));
+    await assert.rejects(executeUnitTest({ ...options, staticAnalysis: "strict" }), { code: "STATIC_ANALYSIS_FAILED" });
   });
 });

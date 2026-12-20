@@ -324,6 +324,40 @@ test("validates skill settings and preserves conflicting output files", async ()
   });
 });
 
+test("resolves skill enablement across root and package settings", async () => {
+  await withDirectory(async (root) => {
+    const rootProject = project(root);
+    const packageRoot = path.join(root, "dbt_packages", "analytics");
+    const packageProject = project(packageRoot, "analytics");
+    await skill(packageRoot, "skills/report", "report");
+    const priorities = [
+      [rootProject, "analytics", "report"],
+      [rootProject, "analytics"],
+      [rootProject, "report"],
+      [rootProject],
+      [packageProject, "analytics", "report"],
+      [packageProject, "analytics"],
+      [packageProject, "report"],
+      [packageProject],
+    ];
+    for (let priority = 0; priority < priorities.length; priority++) {
+      for (const enabled of [false, true]) {
+        rootProject.config.raw.skills = {};
+        packageProject.config.raw.skills = {};
+        for (let index = priority; index < priorities.length; index++) {
+          const [owner, ...keys] = priorities[index];
+          let settings = owner.config.raw.skills;
+          for (const key of keys) settings = settings[key] ??= {};
+          settings["+enabled"] = index === priority ? enabled : !enabled;
+        }
+        const installed = await captureLogs(() => installProjectSkills(rootProject, [packageProject], "claude"));
+        assert.equal(installed.result, enabled ? 1 : 0, `priority ${priority}, enabled ${enabled}`);
+        assert.equal((await removeManagedProjectSkills(rootProject)).length, enabled ? 1 : 0);
+      }
+    }
+  });
+});
+
 test("restores the previous skill or reports its backup when promotion fails", async (t) => {
   for (const restoreFails of [false, true]) {
     await withDirectory(async (root) => {
@@ -420,5 +454,28 @@ test("propagates filesystem errors when inspecting skill and package directories
     await writeFile(destination, "User content");
     await assert.rejects(installProjectSkills(rootProject, [], "claude"), { code: "SKILL_INSTALL_CONFLICT" });
     assert.equal(await readFile(destination, "utf8"), "User content");
+  });
+});
+
+test("handles skill directories disappearing during discovery and reports access errors", async (t) => {
+  await withDirectory(async (root) => {
+    const rootProject = project(root);
+    await skill(root, "skills/report", "report");
+    const originalReaddir = fsPromises.readdir;
+    for (const code of ["ENOENT", "EACCES"]) {
+      const failure = Object.assign(new Error(code), { code });
+      const readdirMock = t.mock.method(fsPromises, "readdir", async (directory, ...options) => {
+        if (String(directory) === path.join(root, "skills")) throw failure;
+        return originalReaddir(directory, ...options);
+      });
+      syncBuiltinESMExports();
+      try {
+        if (code === "ENOENT") assert.equal(await installProjectSkills(rootProject, [], "claude"), 0);
+        else await assert.rejects(installProjectSkills(rootProject, [], "claude"), (error) => error === failure);
+      } finally {
+        readdirMock.mock.restore();
+        syncBuiltinESMExports();
+      }
+    }
   });
 });

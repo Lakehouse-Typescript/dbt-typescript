@@ -87,7 +87,7 @@ test("runs metadata, seeds, and SQL errors through the ADBC driver manager", {
   const { AdbcAdapter } = await import("../dist/adapter/adbc/adbc-adapter.js");
   const root = await mkdtemp(path.join(os.tmpdir(), "dbt-adbc-e2e-"));
   const seedPath = path.join(root, "people.csv");
-  await writeFile(seedPath, "id,name\n1,Ada\n2,Grace\n");
+  await writeFile(seedPath, "id,name\n1,User01\n2,User14\n");
   const adapter = new AdbcAdapter("trino");
   const tracked = [];
   adapter.setQueryCommentRuntime({
@@ -133,8 +133,8 @@ test("runs metadata, seeds, and SQL errors through the ADBC driver manager", {
     assert.deepEqual(result.columns, ["id", "name"]);
     assert.deepEqual(result.columnTypes, ["BIGINT", "VARCHAR"]);
     assert.deepEqual(result.rows, [
-      [1n, "Ada"],
-      [2n, "Grace"],
+      [1n, "User01"],
+      [2n, "User14"],
     ]);
     assert.equal(result.rowCount, 2);
     await assert.rejects(adapter.execute("SELECT missing FROM absent_table", { fetch: true }), /no such table: absent_table/);

@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { FeatureFlagSnapshot, withFeatureFlagSnapshot } from "../dist/config/feature-flags.js";
 import { installedPackageDirectory, installProjectPackages, packageProvenanceForProjects, PACKAGE_SOURCE_KEYS } from "../dist/project/package-manager.js";
@@ -49,6 +50,40 @@ async function makeTarball(root, folderName, projectName, extraFiles = {}) {
   const bytes = await readFile(archivePath);
   return { archivePath, bytes, sha1: createHash("sha1").update(bytes).digest("hex") };
 }
+
+test("resolves cyclic local dependencies once", async () => {
+  await withDirectory(async (root) => {
+    await writeProject(root, "root_project", { "packages.yml": "packages:\n  - local: ./a\n  - local: ./b\n" });
+    await writeProject(path.join(root, "a"), "package_a", { "packages.yml": "packages:\n  - local: ../b\n" });
+    await writeProject(path.join(root, "b"), "package_b", { "packages.yml": "packages:\n  - local: ../a\n" });
+    const installed = await installProjectPackages(project(root));
+    assert.equal(installed.count, 2);
+    const lock = parse(await readFile(installed.lockPath, "utf8"));
+    assert.deepEqual(lock.packages.map((entry) => entry.name).sort(), ["package_a", "package_b"]);
+    for (const name of ["package_a", "package_b"]) {
+      assert.match(await readFile(path.join(root, "dbt_packages", name, "dbt_project.yml"), "utf8"), new RegExp(`name: ${name}`));
+    }
+  });
+});
+
+test("limits dependency resolution and accepts a chain at the limit", async () => {
+  await withDirectory(async (root) => {
+    await writeProject(root, "root_project", { "packages.yml": "packages:\n  - local: ./p0\n" });
+    for (let index = 0; index <= 100; index += 1) {
+      await writeProject(path.join(root, `p${index}`), `package_${index}`, {
+        ...(index < 100 ? { "packages.yml": `packages:\n  - local: ../p${index + 1}\n` } : {}),
+      });
+    }
+    await assert.rejects(installProjectPackages(project(root), { lockOnly: true }), { code: "PACKAGE_DEPENDENCY_CYCLE" });
+    await assert.rejects(readFile(path.join(root, "package-lock.yml")), { code: "ENOENT" });
+    await rm(path.join(root, "p99", "packages.yml"));
+    const result = await installProjectPackages(project(root), { lockOnly: true });
+    assert.equal(result.count, 100);
+    const lock = parse(await readFile(result.lockPath, "utf8"));
+    assert.ok(lock.packages.some((entry) => entry.name === "package_99"));
+    assert.ok(!lock.packages.some((entry) => entry.name === "package_100"));
+  });
+});
 
 test("installs local package trees, writes locks, preserves the previous install, and filters generated directories", async () => {
   await withDirectory(async (root) => {
@@ -429,6 +464,22 @@ test("installs from a local Git repository and rejects subdirectories outside th
   });
 });
 
+test("reports an empty Git repository without writing a lockfile", async () => {
+  await withDirectory(async (root) => {
+    const repository = path.join(root, "empty.git");
+    await execFile("git", ["init", "--quiet", "--bare", repository]);
+    const definition = path.join(root, "packages.yml");
+    const source = `packages:\n  - git: ${pathToFileURL(repository).href}\n`;
+    await writeFile(definition, source);
+    await assert.rejects(
+      withFeatureFlagSnapshot(new FeatureFlagSnapshot(["git_deps_fast_path=off"]), () => installProjectPackages(project(root), { lockOnly: true })),
+      (error) => error.code === "PACKAGE_GIT_FAILED" && /Git package operation failed/.test(error.message),
+    );
+    await assert.rejects(readFile(path.join(root, "package-lock.yml"), "utf8"), { code: "ENOENT" });
+    assert.equal(await readFile(definition, "utf8"), source);
+  });
+});
+
 test("resolves Hub packages, combines transitive version constraints, verifies downloads, and installs archive contents", async () => {
   await withDirectory(async (root) => {
     const rootArchive = await makeTarball(root, "root-archive", "root_pkg", { "models/root.sql": "select 'root'\n" });
@@ -491,6 +542,48 @@ test("resolves Hub packages, combines transitive version constraints, verifies d
       globalThis.fetch = originalFetch;
       if (oldHubUrl === undefined) delete process.env.DBT_ENGINE_PACKAGE_HUB_URL;
       else process.env.DBT_ENGINE_PACKAGE_HUB_URL = oldHubUrl;
+    }
+  });
+});
+
+test("selects prerelease Hub versions when requested across constraints", async () => {
+  await withDirectory(async (root) => {
+    const archive = await makeTarball(root, "preview", "preview_pkg");
+    const previousHub = process.env.DBT_ENGINE_PACKAGE_HUB_URL;
+    const originalFetch = globalThis.fetch;
+    process.env.DBT_ENGINE_PACKAGE_HUB_URL = "https://hub.example.test";
+    globalThis.fetch = async (url) => {
+      if (String(url) === "https://hub.example.test/api/v1/demo/preview.json") {
+        const downloads = { tarball: "https://packages.example.test/preview.tgz", sha1: archive.sha1 };
+        return new Response(
+          JSON.stringify({
+            versions: {
+              "1.0.0": { name: "preview_pkg", downloads },
+              "1.1.0-rc.1": { name: "preview_pkg", downloads },
+            },
+          }),
+        );
+      }
+      assert.equal(String(url), "https://packages.example.test/preview.tgz");
+      return new Response(archive.bytes);
+    };
+    try {
+      for (const [name, entries, expected] of [
+        ["stable", ['version: ">=1.0.0 <2.0.0"'], "1.0.0"],
+        ["opted_in", ['version: ">=1.0.0"', 'version: "<2.0.0"\n    install_prerelease: true'], "1.1.0-rc.1"],
+        ["pinned", ["version: 1.1.0-rc.1"], "1.1.0-rc.1"],
+      ]) {
+        const projectRoot = path.join(root, name);
+        await mkdir(projectRoot);
+        await writeFile(path.join(projectRoot, "packages.yml"), "packages:\n" + entries.map((entry) => `  - package: demo/preview\n    ${entry}\n`).join(""));
+        const result = await installProjectPackages(project(projectRoot), { lockOnly: true });
+        const lock = parse(await readFile(result.lockPath, "utf8"));
+        assert.equal(lock.packages[0].version, expected, name);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (previousHub === undefined) delete process.env.DBT_ENGINE_PACKAGE_HUB_URL;
+      else process.env.DBT_ENGINE_PACKAGE_HUB_URL = previousHub;
     }
   });
 });
@@ -772,6 +865,12 @@ test("resolves public and private GitHub packages from authenticated archives an
       },
       code: "PACKAGE_FETCH_FAILED",
     },
+    {
+      response: async () => {
+        throw "revision service unavailable";
+      },
+      code: "PACKAGE_FETCH_FAILED",
+    },
   ];
   await withDirectory(async (root) => {
     const fallbackRepository = path.join(root, "fallback-repository");
@@ -968,6 +1067,23 @@ test("renders block-style package templates and wraps template failures", async 
     await assert.rejects(installProjectPackages(project(root), { lockOnly: true }), {
       code: "INVALID_PACKAGE_YAML",
       message: /Could not render package definition/,
+    });
+  });
+});
+
+test("renders JSON in package definitions and reports invalid JSON filter options", async () => {
+  await withDirectory(async (root) => {
+    await writeProject(path.join(root, "source_pkg"), "source_pkg");
+    const file = path.join(root, "packages.yml");
+    const expression = `./{{ 'source_pkg' | tojson | replace('"', '') }}`;
+    await writeFile(file, `packages:\n  - local: ${JSON.stringify(expression)}\n`);
+    assert.equal((await installProjectPackages(project(root), { lockOnly: true })).count, 1);
+
+    const invalid = `{{ {'name': 'source_pkg'} | tojson(indent='two', unexpected=true) }}`;
+    await writeFile(file, `packages:\n  - local: ${JSON.stringify(invalid)}\n`);
+    await assert.rejects(installProjectPackages(project(root), { lockOnly: true }), {
+      code: "INVALID_PACKAGE_YAML",
+      message: /tojson filter does not accept/,
     });
   });
 });
@@ -1215,6 +1331,29 @@ test("reports a tarball download connection failure", async (t) => {
   });
 });
 
+test("preserves non-Error network failures for registry and archive downloads", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => {
+    throw "network unavailable";
+  });
+  await withDirectory(async (root) => {
+    await writeProject(path.join(root, "local"), "local_pkg");
+    const file = path.join(root, "packages.yml");
+    await writeFile(file, "packages:\n  - package: org/pkg\n    version: '^1.0.0'\n");
+    await assert.rejects(
+      installProjectPackages(project(root), { addPackages: ["./local"], packageSource: "local", lockOnly: true }),
+      (error) => error.code === "PACKAGE_FETCH_FAILED" && error.cause === "network unavailable" && /Could not connect.*network unavailable/.test(error.message),
+    );
+    assert.deepEqual(parse(await readFile(file, "utf8")).packages, [{ package: "org/pkg", version: "^1.0.0" }, { local: "./local" }]);
+
+    await writeFile(file, "packages:\n  - tarball: https://packages.example.test/pkg.tgz\n");
+    await assert.rejects(
+      installProjectPackages(project(root), { lockOnly: true }),
+      (error) =>
+        error.code === "PACKAGE_FETCH_FAILED" && error.cause === "network unavailable" && /Could not download.*network unavailable/.test(error.message),
+    );
+  });
+});
+
 test("adds and updates Git package revisions without duplicating the source", async () => {
   await withDirectory(async (root) => {
     const repository = path.join(root, "repository");
@@ -1242,7 +1381,7 @@ test("validates package files before adding entries and preserves dependency fil
     const rootProject = project(root);
     const options = { addPackages: ["source_pkg"], packageSource: "local", lockOnly: true };
     const packages = path.join(root, "packages.yml");
-    for (const source of ["packages: [\n", "- local: other\n", "packages: wrong\n"]) {
+    for (const source of ["packages: [\n", "a scalar\n", "- local: other\n", "packages: wrong\n", "packages: {}\n"]) {
       await writeFile(packages, source);
       await assert.rejects(installProjectPackages(rootProject, options), { code: "INVALID_PACKAGE_YAML" });
       assert.equal(await readFile(packages, "utf8"), source);
@@ -1261,6 +1400,31 @@ test("validates package files before adding entries and preserves dependency fil
         code: "INVALID_PACKAGE_SPEC",
       });
     }
+  });
+});
+
+test("adds the first package to an existing file without a packages key", async () => {
+  await withDirectory(async (root) => {
+    await writeProject(path.join(root, "source_pkg"), "source_pkg");
+    const file = path.join(root, "packages.yml");
+    await writeFile(file, "# Local dependencies\n");
+    await installProjectPackages(project(root), { addPackages: ["source_pkg"], packageSource: "local", lockOnly: true });
+    const source = await readFile(file, "utf8");
+    assert.match(source, /Local dependencies/);
+    assert.deepEqual(parse(source).packages, [{ local: "source_pkg" }]);
+  });
+});
+
+test("reports unreadable package definition paths", async () => {
+  await withDirectory(async (root) => {
+    const options = { addPackages: ["source_pkg"], packageSource: "local", lockOnly: true };
+    for (const name of ["packages.yml", "dependencies.yml"]) {
+      const file = path.join(root, name);
+      await mkdir(file);
+      await assert.rejects(installProjectPackages(project(root), options), (error) => ["EISDIR", "EACCES", "EPERM"].includes(error.code));
+      await rm(file, { recursive: true });
+    }
+    await assert.rejects(readFile(path.join(root, "package-lock.yml")), { code: "ENOENT" });
   });
 });
 

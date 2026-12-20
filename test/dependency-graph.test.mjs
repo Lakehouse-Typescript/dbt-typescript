@@ -42,6 +42,10 @@ test("orders selected resources by dependency", () => {
     graph.topologicalSort([mart.uniqueId, stage.uniqueId, base.uniqueId]).map((node) => node.uniqueId),
     [base.uniqueId, stage.uniqueId, mart.uniqueId],
   );
+  assert.throws(() => graph.topologicalSort(["model.analytics.missing"]), {
+    code: "RESOURCE_NOT_FOUND",
+    message: /model\.analytics\.missing/,
+  });
 });
 
 test("resolves named selectors containing unions", () => {
@@ -69,4 +73,53 @@ test("reports invalid selectors, duplicate resource ids, and dependency cycles",
   const first = resource("first", { dependsOn: ["model.analytics.second"] });
   const second = resource("second", { dependsOn: [first.uniqueId] });
   assert.throws(() => new DependencyGraph([first, second]).topologicalSort(), { code: "DEPENDENCY_CYCLE" });
+});
+
+test("traverses and orders every three-model dependency graph", () => {
+  const names = ["first", "second", "third"];
+  const edges = names.flatMap((_name, parent) => names.flatMap((_other, child) => (parent === child ? [] : [[parent, child]])));
+
+  for (let mask = 0; mask < 1 << edges.length; mask += 1) {
+    const nodes = names.map((name) => resource(name));
+    const links = edges.filter((_edge, index) => (mask & (1 << index)) !== 0);
+    for (const [parent, child] of links) nodes[child].dependsOn.push(nodes[parent].uniqueId);
+    const graph = new DependencyGraph(nodes);
+
+    for (const seeds of [[0], [1, 2], [0, 0]]) {
+      for (const depth of [0, 1, 2, Number.POSITIVE_INFINITY]) {
+        for (const reverse of [false, true]) {
+          const expected = new Set(seeds);
+          let frontier = new Set(seeds);
+          for (let step = 0; step < depth && frontier.size > 0; step += 1) {
+            const next = new Set();
+            for (const [parent, child] of links) {
+              const from = reverse ? child : parent;
+              const to = reverse ? parent : child;
+              if (frontier.has(from) && !expected.has(to)) next.add(to);
+            }
+            for (const id of next) expected.add(id);
+            frontier = next;
+          }
+          const actual = graph[reverse ? "ancestors" : "descendants"](
+            seeds.map((index) => nodes[index].uniqueId),
+            depth,
+          );
+          assert.deepEqual(actual, new Set([...expected].map((index) => nodes[index].uniqueId)), `graph ${mask}, depth ${depth}, reverse ${reverse}`);
+        }
+      }
+    }
+
+    const reachable = names.map((_name, from) => names.map((_other, to) => links.some(([parent, child]) => parent === from && child === to)));
+    for (let via = 0; via < names.length; via += 1) {
+      for (let from = 0; from < names.length; from += 1) {
+        for (let to = 0; to < names.length; to += 1) reachable[from][to] ||= reachable[from][via] && reachable[via][to];
+      }
+    }
+    if (reachable.some((row, index) => row[index])) {
+      assert.throws(() => graph.topologicalSort(), { code: "DEPENDENCY_CYCLE" }, `graph ${mask}`);
+    } else {
+      const order = graph.topologicalSort().map((node) => node.uniqueId);
+      for (const [parent, child] of links) assert.ok(order.indexOf(nodes[parent].uniqueId) < order.indexOf(nodes[child].uniqueId), `graph ${mask}`);
+    }
+  }
 });

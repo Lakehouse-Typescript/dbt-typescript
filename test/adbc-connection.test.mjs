@@ -208,6 +208,29 @@ test("reads Exasol column metadata and uses its query alias syntax", async () =>
   }
 });
 
+test("executes separately terminated SQL headers before inspecting Exasol queries", async () => {
+  for (const type of ["exasol", "snowflake"]) {
+    const { adapter, connection } = connected(type);
+    try {
+      const columns = await adapter.getColumnsInQuery("SELECT id FROM orders;", "ALTER SESSION SET TIME_ZONE = 'UTC';");
+      assert.deepEqual(
+        columns.map((column) => column.name),
+        ["id", "label"],
+      );
+      if (type === "exasol") {
+        assert.deepEqual(connection.calls[0], ["execute", "/* query */ ALTER SESSION SET TIME_ZONE = 'UTC'"]);
+        assert.deepEqual(connection.calls[1], ["query", "/* query */ \nSELECT * FROM (SELECT id FROM orders) dbt_columns WHERE FALSE LIMIT 0"]);
+      } else {
+        assert.deepEqual(connection.calls, [
+          ["query", "/* query */ ALTER SESSION SET TIME_ZONE = 'UTC';\n\nSELECT * FROM (SELECT id FROM orders) AS __dbt_columns LIMIT 0"],
+        ]);
+      }
+    } finally {
+      await adapter.close();
+    }
+  }
+});
+
 test("isolates concurrent warehouse connections and closes them after failures", async () => {
   const { adapter, connection } = connected("snowflake");
   const extra = [];
@@ -344,6 +367,26 @@ test("reports warehouse capabilities, quoting, and concurrency limits", () => {
   }
 });
 
+test("uses available parallelism and adaptive limits when threads are unset or zero", (t) => {
+  t.mock.method(os, "availableParallelism", () => 4);
+  const unconfigured = new AdbcAdapter("bigquery");
+  assert.equal(unconfigured.maxConcurrentNodeLimit, 4);
+  assert.equal(unconfigured.maxConcurrentMicrobatches, 1);
+  for (const [type, nodeLimit, microbatchLimit] of [
+    ["bigquery", 48, 4],
+    ["snowflake", 48, 4],
+    ["redshift", 48, 1],
+    ["trino", 1, 1],
+  ]) {
+    const adapter = new AdbcAdapter(type);
+    adapter.profile = { threads: 0, target: {} };
+    adapter.configureNodeConcurrency(adapter.profile);
+    assert.equal(adapter.maxConcurrentNodeLimit, nodeLimit, type);
+    assert.equal(adapter.maxConcurrentMicrobatches, microbatchLimit, type);
+    assert.equal(adapter.maxConcurrentNodes, 1, type);
+  }
+});
+
 test("expands only compatible ADBC target columns", async (t) => {
   for (const type of ["bigquery", "snowflake", "clickhouse", "exasol", "trino"]) {
     const adapter = new AdbcAdapter(type);
@@ -458,6 +501,35 @@ test("records connection backpressure even when a retry succeeds", async () => {
   await adapter.withExecutionContext(() => adapter.execute("SELECT id", { fetch: true }));
   assert.equal(attempts, 2);
   assert.equal(adapter.maxConcurrentNodes, 1);
+  assert.ok(opened.every((connection) => connection.closed));
+});
+
+test("reduces concurrency once when a query failure reaches the execution context", async () => {
+  const { adapter } = connected("snowflake");
+  adapter.profile.threads = 8;
+  adapter.configureNodeConcurrency(adapter.profile);
+  const opened = [];
+  let fail = false;
+  adapter.database = {
+    async connect() {
+      const connection = new Connection();
+      if (fail) {
+        connection.query = async () => {
+          throw new Error("HTTP 429 rate limit");
+        };
+      }
+      opened.push(connection);
+      return connection;
+    },
+  };
+  for (let index = 0; index < 28; index++) await adapter.withExecutionContext(async () => {});
+  assert.equal(adapter.maxConcurrentNodes, 8);
+  fail = true;
+  await assert.rejects(
+    adapter.withExecutionContext(() => adapter.execute("SELECT id", { fetch: true })),
+    /rate limit/,
+  );
+  assert.equal(adapter.maxConcurrentNodes, 4);
   assert.ok(opened.every((connection) => connection.closed));
 });
 

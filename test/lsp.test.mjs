@@ -79,6 +79,8 @@ test("routes language server options through the command runner", async (t) => {
   const output = new PassThrough();
   const stdinDescriptor = Object.getOwnPropertyDescriptor(process, "stdin");
   let server;
+  const warnings = [];
+  t.mock.method(console, "warn", (message) => warnings.push(message));
   try {
     await mkdir(path.join(root, "models"));
     await writeFile(path.join(root, "dbt_project.yml"), "name: example\nversion: '1.0'\nconfig-version: 2\n");
@@ -102,6 +104,7 @@ test("routes language server options through the command runner", async (t) => {
       targetPath: "target",
       staticAnalysis: "off",
       vars: { region: "north" },
+      features: ["unknown_lsp_flag=on"],
       noVersionCheck: true,
       versionCheck: false,
     });
@@ -114,6 +117,7 @@ test("routes language server options through the command runner", async (t) => {
     await shutdown;
     send({ method: "exit" });
     assert.equal(await server, 0);
+    assert.ok(warnings.some((message) => /Unknown feature flag 'unknown_lsp_flag'/.test(message)));
   } finally {
     if (server) {
       input.end();
@@ -229,7 +233,7 @@ test("serves editor requests and document changes in process", async (t) => {
     await writeFile(path.join(root, "models", "payments_v2.sql"), "select 2 as id");
     await writeFile(
       path.join(root, "models", "schema.yml"),
-      "version: 2\nmodels:\n  - name: orders\n    columns:\n      - name: id\n        data_type: INTEGER\n  - name: payments\n    latest_version: 2\n    versions:\n      - v: 1\n      - v: 2\n",
+      "version: 2\nmodels:\n  - name: orders\n    columns:\n      - name: id\n        data_type: INTEGER\n        data_tests: [not_null]\n  - name: payments\n    latest_version: 2\n    versions:\n      - v: 1\n      - v: 2\n",
     );
     await writeFile(path.join(root, "models", "sources.yml"), "version: 2\nsources:\n  - name: raw\n    tables: [{name: orders}]\n");
     const docsPath = path.join(root, "models", "docs.md");
@@ -435,6 +439,16 @@ test("serves editor requests and document changes in process", async (t) => {
       },
     });
     assert.ok((await request(33, "textDocument/definition", { ...document, position: namedPosition })).result.uri.endsWith("orders.sql"));
+    const derivedSql =
+      "with base as (select id + 1 as id from {{ ref('orders') }}), left_step as (select id * 2 as id from base), " +
+      "right_step as (select id * 3 as id from base), combined as (select left_step.id + right_step.id as id from left_step join right_step on left_step.id = right_step.id) " +
+      "select id from combined";
+    send({ method: "textDocument/didChange", params: { textDocument: { uri, version: 91 }, contentChanges: [{ text: derivedSql }] } });
+    const derivedHover = await request(12002, "textDocument/hover", {
+      ...document,
+      position: { line: 0, character: derivedSql.lastIndexOf("select id") + "select ".length },
+    });
+    assert.match(derivedHover.result.contents.value, /Lineage: `[^`]*orders\.id`$/);
     const typedCte = "with typed as (select 9007199254740993::bigint as n, [1, 2] as items, {'key': 'value'} as obj) select * from typed";
     send({ method: "textDocument/didChange", params: { textDocument: { uri, version: 10 }, contentChanges: [{ text: typedCte }] } });
     const typedPreview = await request(35, "workspace/executeCommand", {
@@ -450,6 +464,7 @@ test("serves editor requests and document changes in process", async (t) => {
     assert.ok(referenceUris.has(uri));
     assert.ok(referenceUris.has(pathToFileURL(consumerPath).href));
     assert.ok(referenceUris.has(pathToFileURL(path.join(root, "models", "orders.sql")).href));
+    assert.equal(referenceUris.has(pathToFileURL(path.join(root, "models", "schema.yml")).href), false);
     const consumerUri = pathToFileURL(consumerPath).href;
     send({
       method: "textDocument/didOpen",
@@ -473,6 +488,30 @@ test("serves editor requests and document changes in process", async (t) => {
       position: { line: 0, character: sourceSqlForCompletion.indexOf("orders") + 2 },
     });
     assert.ok(sourceCompletions.result.items.some((item) => item.label === "orders"));
+    for (const [index, [text, cursor, expectedFile]] of [
+      ["select * from {{ ref('lsp_fixture', 'orders') }}", "orders", "orders.sql"],
+      ["select * from {{ ref(name='orders', package='lsp_fixture') }}", "orders", "orders.sql"],
+      ["select * from {{ source('raw', table_name='orders') }}", "orders", "sources.yml"],
+    ].entries()) {
+      send({ method: "textDocument/didChange", params: { textDocument: { uri, version: 150 + index }, contentChanges: [{ text }] } });
+      const position = { line: 0, character: text.indexOf(cursor) + 2 };
+      const definition = await request(15000 + index * 2, "textDocument/definition", { ...document, position });
+      assert.ok(definition.result.uri.endsWith(expectedFile), text);
+      const references = await request(15001 + index * 2, "textDocument/references", {
+        ...document,
+        position,
+        context: { includeDeclaration: false },
+      });
+      const location = references.result.find((entry) => entry.uri === uri);
+      assert.ok(location, text);
+      assert.equal(text.slice(location.range.start.character, location.range.end.character), cursor);
+    }
+    send({ method: "textDocument/didChange", params: { textDocument: { uri, version: 153 }, contentChanges: [{ text: sourceSqlForCompletion }] } });
+    const sourceNames = await request(15010, "textDocument/completion", {
+      ...document,
+      position: { line: 0, character: sourceSqlForCompletion.indexOf("raw") + 1 },
+    });
+    assert.ok(sourceNames.result.items.some((item) => item.label === "raw"));
     for (const [id, argument, message] of [
       [50, { uri, limit: 501 }, /between 1 and 500/],
       [51, { uri, limit: 1.5 }, /between 1 and 500/],
@@ -521,11 +560,26 @@ test("serves editor requests and document changes in process", async (t) => {
     assert.deepEqual(clampedPreview.result.rows, [[8]]);
     const requestPreview = (id, name) => request(id, "workspace/executeCommand", { command: "dbt-typescript.previewCte", arguments: [{ uri, name }] });
     assert.match((await requestPreview(83, "missing")).error.message, /CTE "missing" was not found/);
+    for (const [index, text] of ["", "{{ '' }}"].entries()) {
+      send({
+        method: "textDocument/didChange",
+        params: { textDocument: { uri, version: 200 + index }, contentChanges: [{ text }] },
+      });
+      assert.match((await requestPreview(16000 + index, "answer")).error.message, /did not produce compiled SQL/);
+    }
     send({
       method: "textDocument/didChange",
       params: { textDocument: { uri, version: 20 }, contentChanges: [{ text: "with broken as (select {{ var('missing') }} as id) select * from broken" }] },
     });
     assert.match((await requestPreview(84, "broken")).error.message, /Required var/);
+    send({
+      method: "textDocument/didChange",
+      params: {
+        textDocument: { uri, version: 21 },
+        contentChanges: [{ text: "with broken as (select {{ run_query('select * from absent_preview_table') }} as id) select * from broken" }],
+      },
+    });
+    assert.match((await requestPreview(85, "broken")).error.message, /absent_preview_table/);
     send({ method: "textDocument/didClose", params: { textDocument: { uri: consumerUri } } });
     const unopened = { textDocument: { uri: pathToFileURL(path.join(root, "missing.sql")).href }, position: { line: 0, character: 0 } };
     assert.deepEqual((await request(25, "textDocument/completion", unopened)).result.items, []);
@@ -642,6 +696,43 @@ test("serves editor requests and document changes in process", async (t) => {
       else if (index === 1) assert.equal(response.result, null);
       else assert.match(response.result.contents.value, /Column details appear/);
     }
+    const multilineSql = "with old_name as (\r\n select 1 as id\r\n)\r\nselect * from old_name";
+    send({ method: "textDocument/didChange", params: { textDocument: { uri }, contentChanges: [{ text: multilineSql }] } });
+    send({
+      method: "textDocument/didChange",
+      params: {
+        textDocument: { uri },
+        contentChanges: [
+          { range: { start: { line: 0, character: 5 }, end: { line: 0, character: 13 } }, text: "renamed" },
+          { range: { start: { line: 3, character: 14 }, end: { line: 3, character: 22 } }, text: "renamed" },
+          { range: { start: { line: 99, character: 0 }, end: { line: 99, character: 0 } }, text: "\r\n-- end" },
+        ],
+      },
+    });
+    const renamedLens = await request(14000, "textDocument/codeLens", document);
+    assert.ok(Array.isArray(renamedLens.result), JSON.stringify(renamedLens));
+    assert.ok(renamedLens.result.some((lens) => lens.command.title.includes("renamed")));
+    const scratchUri = pathToFileURL(path.join(root, "models", "new_model.sql")).href;
+    const scratch = { textDocument: { uri: scratchUri } };
+    const opened = reader.waitFor((message) => message.method === "textDocument/publishDiagnostics" && message.params.uri === scratchUri);
+    send({ method: "textDocument/didOpen", params: { textDocument: { uri: scratchUri, text: refSql } } });
+    assert.equal((await opened).params.version, 0);
+    for (const [index, [text, word, label, target]] of [
+      [refSql, "orders", "orders", "orders.sql"],
+      [sourceSqlForCompletion, "orders", "orders", "sources.yml"],
+      [templateSql, "order_details", "order_details", "docs.md"],
+    ].entries()) {
+      send({ method: "textDocument/didChange", params: { textDocument: { uri: scratchUri }, contentChanges: [{ text }] } });
+      const position = { line: 0, character: text.indexOf(word) + 2 };
+      const completion = await request(20000 + index * 2, "textDocument/completion", { ...scratch, position });
+      assert.ok(
+        completion.result.items.some((item) => item.label === label),
+        text,
+      );
+      const definition = await request(20001 + index * 2, "textDocument/definition", { ...scratch, position });
+      assert.ok(definition.result.uri.endsWith(target), text);
+    }
+    send({ method: "textDocument/didClose", params: scratch });
     const create = t.mock.method(SqlDocument, "create", () => {
       throw new Error("document analysis failed");
     });
@@ -801,7 +892,13 @@ test("previews quoted CTEs with a registered SQL Server adapter", async (t) => {
       send({ id, method, params });
       return response;
     };
-    server = runDbtLanguageServer({ projectDirectory: root, profilesDirectory: root, noVersionCheck: true, userSettingsFlags: {} });
+    server = runDbtLanguageServer({
+      projectDirectory: root,
+      profilesDirectory: root,
+      noVersionCheck: true,
+      userSettingsFlags: {},
+      variables: { preview_value: 73 },
+    });
     await request(1, "initialize", {});
     const uri = pathToFileURL(file).href;
     send({ method: "textDocument/didOpen", params: { textDocument: { uri, version: 1, text: sql } } });
@@ -821,6 +918,40 @@ test("previews quoted CTEs with a registered SQL Server adapter", async (t) => {
     const failure = await request(3, "workspace/executeCommand", preview());
     assert.match(failure.error.message, /preview failed/);
     assert.deepEqual(calls.splice(0), ["connect", { sql: response.result.sql, options: { fetch: true } }, "close"]);
+    const missing = await request(7, "workspace/executeCommand", {
+      command: "dbt-typescript.previewCte",
+      arguments: [{ uri, name: "missing" }],
+    });
+    assert.match(missing.error.message, /CTE "missing" was not found/);
+    assert.deepEqual(calls.splice(0), ["connect", "close"]);
+    send({
+      method: "textDocument/didChange",
+      params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: "WITH a AS (SELECT * FROM {{ ref('missing') }}) SELECT * FROM a" }] },
+    });
+    const compilation = await request(8, "workspace/executeCommand", preview());
+    assert.match(compilation.error.message, /missing/);
+    assert.deepEqual(calls.splice(0), ["connect", "close"]);
+    send({
+      method: "textDocument/didChange",
+      params: {
+        textDocument: { uri, version: 3 },
+        contentChanges: [{ text: "WITH [order summary] AS (SELECT {{ var('missing_preview_value') }} AS id) SELECT * FROM [order summary]" }],
+      },
+    });
+    const renderFailure = await request(9, "workspace/executeCommand", preview());
+    assert.match(renderFailure.error.message, /missing_preview_value/);
+    assert.deepEqual(calls.splice(0), ["connect", "close"]);
+    fail = false;
+    send({
+      method: "textDocument/didChange",
+      params: {
+        textDocument: { uri, version: 4 },
+        contentChanges: [{ text: "WITH [order summary] AS (SELECT {{ var('preview_value') }} AS id) SELECT * FROM [order summary]" }],
+      },
+    });
+    const configured = await request(10, "workspace/executeCommand", preview());
+    assert.match(configured.result.sql, /SELECT 73 AS id/);
+    assert.deepEqual(calls.splice(0), ["connect", { sql: configured.result.sql, options: { fetch: true } }, "close"]);
     await request(4, "shutdown", null);
     send({ method: "exit" });
     assert.equal(await server, 0);
@@ -864,6 +995,38 @@ test("reports declared SQL variables as document symbols", async (t) => {
     const symbols = (await request(2, "textDocument/documentSymbol", { textDocument: { uri } })).result;
     assert.ok(symbols.some((symbol) => symbol.name === "amount" && symbol.kind === 13));
     assert.ok(symbols.some((symbol) => symbol.name === "total" && symbol.kind === 8));
+    const query = "WITH totals AS (SELECT id FROM orders) SELECT id AS item FROM (SELECT id FROM totals) AS sub";
+    send({ method: "textDocument/didChange", params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: query }] } });
+    const querySymbols = (await request(4, "textDocument/documentSymbol", { textDocument: { uri } })).result;
+    for (const [name, kind] of [
+      ["totals", 23],
+      ["sub", 7],
+      ["item", 8],
+    ]) {
+      assert.ok(
+        querySymbols.some((symbol) => symbol.name === name && symbol.kind === kind),
+        name,
+      );
+    }
+    send({
+      method: "textDocument/didChange",
+      params: {
+        textDocument: { uri },
+        contentChanges: [
+          { text: "SELECT 1 AS first_col\r\n, 2 AS second_col" },
+          { range: { start: { line: 1, character: 7 }, end: { line: 1, character: 999 } }, text: "renamed_col" },
+          { text: null },
+          { range: { start: { line: 99, character: 0 }, end: { line: 99, character: 0 } }, text: " -- end" },
+        ],
+      },
+    });
+    const editedSymbols = (await request(5, "textDocument/documentSymbol", { textDocument: { uri } })).result;
+    assert.ok(editedSymbols.some((symbol) => symbol.name === "first_col"));
+    assert.ok(editedSymbols.some((symbol) => symbol.name === "renamed_col"));
+    assert.equal(
+      editedSymbols.some((symbol) => symbol.name === "second_col"),
+      false,
+    );
     await request(3, "shutdown", null);
     send({ method: "exit" });
     assert.equal(await server, 0);
@@ -1082,6 +1245,18 @@ test("discovers projects from editor roots and reports invalid project configura
           assert.ok(definition.result.uri.endsWith("orders.sql"));
         } else {
           assert.match((await log).params.message, /Project index is unavailable/);
+          const uri = pathToFileURL(path.join(root, "invalid", "scratch.sql")).href;
+          const text = "with draft as (select 1 as id) select id from draft";
+          const document = { textDocument: { uri } };
+          send({ method: "textDocument/didOpen", params: { textDocument: { uri, text } } });
+          const position = { line: 0, character: text.lastIndexOf("draft") + 2 };
+          const definition = await request(4, "textDocument/definition", { ...document, position });
+          assert.equal(definition.result.uri, uri);
+          assert.equal(text.slice(definition.result.range.start.character, definition.result.range.end.character), "draft");
+          const references = await request(5, "textDocument/references", { ...document, position });
+          assert.ok(references.result.every((location) => location.uri === uri));
+          assert.ok(references.result.length > 0);
+          assert.ok((await request(6, "textDocument/documentSymbol", document)).result.some((symbol) => symbol.name === "draft"));
         }
         await request(3, "shutdown", null);
         send({ method: "exit" });
@@ -1097,6 +1272,99 @@ test("discovers projects from editor roots and reports invalid project configura
     if (stdinDescriptor) Object.defineProperty(process, "stdin", stdinDescriptor);
     if (previousDirectory === undefined) delete process.env.DBT_ENGINE_PROJECT_DIR;
     else process.env.DBT_ENGINE_PROJECT_DIR = previousDirectory;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("resolves documentation, macros, and references across installed packages", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-lsp-packages-"));
+  const packageRoot = path.join(root, "dbt_packages", "warehouse");
+  const stdinDescriptor = Object.getOwnPropertyDescriptor(process, "stdin");
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let server;
+  let stopped = false;
+  try {
+    for (const directory of [root, packageRoot]) {
+      await mkdir(path.join(directory, "models"), { recursive: true });
+      await mkdir(path.join(directory, "macros"), { recursive: true });
+    }
+    await writeFile(path.join(root, "dbt_project.yml"), "name: analytics\nversion: '1.0'\nconfig-version: 2\n");
+    await writeFile(path.join(packageRoot, "dbt_project.yml"), "name: warehouse\nversion: '1.0'\nconfig-version: 2\n");
+    for (const directory of [root, packageRoot]) {
+      await writeFile(path.join(directory, "models", "orders.sql"), "select 1 as id");
+      const block = directory === root ? "root_details" : "shared";
+      await writeFile(path.join(directory, "models", "docs.md"), `{% docs ${block} %}Documentation{% enddocs %}`);
+      await writeFile(path.join(directory, "models", "sources.yml"), "version: 2\nsources:\n  - name: raw\n    tables: [{name: orders}]\n");
+    }
+    await writeFile(path.join(packageRoot, "macros", "label.sql"), "{% macro label(value) %}{{ value }}{% endmacro %}");
+    const rootSql = "select * from {{ ref('warehouse', 'orders') }}";
+    const packageSql = "select * from {{ ref('warehouse', 'orders') }}";
+    const rootPath = path.join(root, "models", "report.sql");
+    const packagePath = path.join(packageRoot, "models", "report.sql");
+    await writeFile(rootPath, rootSql);
+    await writeFile(packagePath, packageSql);
+    Object.defineProperty(process, "stdin", { configurable: true, value: input });
+    t.mock.method(process.stdout, "write", (chunk) => {
+      output.write(chunk);
+      return true;
+    });
+    const reader = createMessageReader(output, { stderr: new PassThrough() });
+    server = runDbtLanguageServer({ projectDirectory: root, profilesDirectory: root, noVersionCheck: true, userSettingsFlags: {} });
+    const send = (message) => input.write(frame({ jsonrpc: "2.0", ...message }));
+    const request = (id, method, params) => {
+      const response = reader.waitFor((message) => message.id === id);
+      send({ id, method, params });
+      return response;
+    };
+    await request(1, "initialize", {});
+    const rootUri = pathToFileURL(rootPath).href;
+    const packageUri = pathToFileURL(packagePath).href;
+    for (const [uri, text] of [
+      [rootUri, rootSql],
+      [packageUri, packageSql],
+    ]) {
+      send({ method: "textDocument/didOpen", params: { textDocument: { uri, text, version: 1 } } });
+    }
+    const at = (uri, text, token) => ({ textDocument: { uri }, position: { line: 0, character: text.indexOf(token) + 1 } });
+    const packageOrder = pathToFileURL(path.join(packageRoot, "models", "orders.sql")).href;
+    assert.equal((await request(2, "textDocument/definition", at(rootUri, rootSql, "orders"))).result.uri, packageOrder);
+    const references = (await request(3, "textDocument/references", { ...at(packageUri, packageSql, "orders"), context: { includeDeclaration: false } }))
+      .result;
+    assert.deepEqual(new Set(references.map((entry) => entry.uri)), new Set([rootUri, packageUri]));
+    for (const [index, [uri, text, expected]] of [
+      [rootUri, "select {{ doc('root_details') }}", path.join(root, "models", "docs.md")],
+      [packageUri, "select {{ doc('shared') }}", path.join(packageRoot, "models", "docs.md")],
+      [rootUri, "select {{ doc('shared', 'warehouse') }}", path.join(packageRoot, "models", "docs.md")],
+      [rootUri, "select {{ warehouse.label('x') }}", path.join(packageRoot, "macros", "label.sql")],
+      [packageUri, "select * from {{ source('raw', 'orders') }}", path.join(packageRoot, "models", "sources.yml")],
+    ].entries()) {
+      const token = text.includes("label") ? "label" : text.includes("source") ? "orders" : text.includes("root_details") ? "root_details" : "shared";
+      send({ method: "textDocument/didChange", params: { textDocument: { uri, version: index + 2 }, contentChanges: [{ text }] } });
+      const definition = await request(10 + index, "textDocument/definition", at(uri, text, token));
+      assert.equal(definition.result?.uri, pathToFileURL(expected).href, text);
+    }
+    for (const [index, [text, token, labels]] of [
+      ["select {{ doc('shared') }}", "shared", ["shared", "root_details"]],
+      ["select {{ doc('shared', 'warehouse') }}", "warehouse", ["warehouse"]],
+      ["select * from {{ ref('warehouse', 'orders') }}", "orders", ["warehouse.orders"]],
+    ].entries()) {
+      send({ method: "textDocument/didChange", params: { textDocument: { uri: rootUri, version: 10 + index }, contentChanges: [{ text }] } });
+      const completion = await request(30 + index, "textDocument/completion", at(rootUri, text, token));
+      const candidates = completion.result.items.map((item) => item.label);
+      for (const label of labels) assert.ok(candidates.includes(label), `${text}: ${label}`);
+    }
+    await request(20, "shutdown", null);
+    send({ method: "exit" });
+    assert.equal(await server, 0);
+    stopped = true;
+  } finally {
+    if (server && !stopped) input.write(frame({ jsonrpc: "2.0", method: "exit" }));
+    input.end();
+    if (server) await server;
+    t.mock.restoreAll();
+    if (stdinDescriptor) Object.defineProperty(process, "stdin", stdinDescriptor);
+    output.destroy();
     await rm(root, { recursive: true, force: true });
   }
 });

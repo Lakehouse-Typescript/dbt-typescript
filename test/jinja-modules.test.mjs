@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dbtDateTimeArithmetic, dbtFormatDateFilter, dbtJinjaModules, DbtTuple } from "../dist/compiler/jinja-modules.js";
+import { dbtDateTimeArithmetic, dbtFormatDateFilter, dbtJinjaModules, DbtDateTime, DbtTuple } from "../dist/compiler/jinja-modules.js";
 
 const { datetime: dt, pytz, re, itertools: it } = dbtJinjaModules;
 const rows = (iterator) => Array.from(iterator, (row) => Array.from(row));
+
+test("names fixed-offset datetimes without a timezone name", () => {
+  const instant = new Date("2024-01-01T00:00:00Z");
+  assert.equal(new DbtDateTime(instant, undefined, 0).tzinfo.name, "UTC");
+  const halfHour = new DbtDateTime(instant, undefined, 330);
+  assert.equal(halfHour.tzinfo.name, "UTC+05:30");
+  assert.equal(halfHour.isoformat(), "2024-01-01T05:30:00+05:30");
+});
 
 test("constructs and formats dates, times, and durations", () => {
   const date = dt.date.fromisoformat("2024-02-29");
@@ -24,7 +32,7 @@ test("constructs and formats dates, times, and durations", () => {
 });
 
 test("handles timezone conversion, replacement, and datetime formats", () => {
-  const offset = dt.timezone(dt.timedelta({ hours: 5, minutes: 30 }), "India");
+  const offset = dt.timezone(dt.timedelta({ hours: 5, minutes: 30 }), "fixed-offset");
   const instant = dt.datetime.fromisoformat("2024-02-29T12:34:56.123+05:30");
   assert.equal(instant.isoformat(), "2024-02-29T12:34:56.123+05:30");
   assert.equal(instant.astimezone(dt.UTC).isoformat("T", "seconds"), "2024-02-29T07:04:56+00:00");
@@ -155,17 +163,17 @@ test("handles lazy iterators, slicing, accumulation, and independent copies", ()
 });
 
 test("localizes wall times across daylight saving changes", () => {
-  const london = pytz.timezone("Europe/London");
-  const winter = london.localize(dt.datetime(2024, 1, 15, 12));
-  const summer = london.localize(dt.datetime(2024, 7, 15, 12));
+  const localZone = pytz.timezone("Europe/London");
+  const winter = localZone.localize(dt.datetime(2024, 1, 15, 12));
+  const summer = localZone.localize(dt.datetime(2024, 7, 15, 12));
   assert.equal(winter.isoformat(), "2024-01-15T12:00:00+00:00");
   assert.equal(summer.isoformat(), "2024-07-15T12:00:00+01:00");
   assert.equal(summer.astimezone(dt.UTC).isoformat(), "2024-07-15T11:00:00+00:00");
-  assert.equal(london.utcoffset(summer).total_seconds(), 3600);
-  assert.equal(london.utcoffset(null).total_seconds(), 0);
+  assert.equal(localZone.utcoffset(summer).total_seconds(), 3600);
+  assert.equal(localZone.utcoffset(null).total_seconds(), 0);
   assert.equal(summer.strftime("%Y-%m-%d %H:%M %z %Z %%"), "2024-07-15 12:00 +0100 Europe/London %");
   assert.equal(summer.replace({ month: 1 }).isoformat(), "2024-01-15T12:00:00+00:00");
-  assert.throws(() => london.normalize("invalid"), TypeError);
+  assert.throws(() => localZone.normalize("invalid"), TypeError);
   assert.throws(() => dt.date(2024, 13, 1), TypeError);
 });
 
@@ -286,6 +294,10 @@ test("supports regex flags and named backreferences", () => {
 test("formats naive datetimes and fixed timezone offset components", () => {
   const naive = dt.datetime(2024, 2, 29, 12, 30, 5);
   assert.equal(dbtFormatDateFilter(naive, "datetimeformat", "iso", "UTC"), "2024-02-29T12:30:05+00:00");
+  assert.equal(dbtFormatDateFilter(naive, "datetimeformat", "iso", "original"), "2024-02-29T12:30:05+00:00");
+  assert.equal(naive.tzname(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.equal(naive.utcoffset().total_seconds(), 0 - new Date(2024, 1, 29, 12, 30, 5).getTimezoneOffset() * 60);
+  assert.equal(dt.timezone(dt.timedelta({ minutes: 0 })).name, "UTC");
   const offset = dt.datetime.fromisoformat("2024-02-29T12:30:05-04:30");
   assert.equal(dbtFormatDateFilter(offset, "datetimeformat", "[offset_hour sign:mandatory]:[offset_minute]:[offset_second]", "original"), "-04:30:00");
   assert.equal(String(new DbtTuple([true, false, null, "a'b"])), "(True, False, None, 'a\\'b')");
@@ -343,12 +355,12 @@ test("handles lazy iterator defaults, mappings and date accumulation", () => {
 });
 
 test("formats constructed datetimes and timezone defaults", () => {
-  const india = dt.timezone(dt.timedelta({ hours: 5, minutes: 30 }));
-  const instant = dt.datetime(2024, 2, 29, 12, 30, 5, 120000, india);
+  const fixedOffset = dt.timezone(dt.timedelta({ hours: 5, minutes: 30 }));
+  const instant = dt.datetime(2024, 2, 29, 12, 30, 5, 120000, fixedOffset);
   assert.equal(instant.isoformat(), "2024-02-29T12:30:05.120+05:30");
   assert.equal(String(instant), "2024-02-29 12:30:05.120+05:30");
   assert.equal(String(dt.datetime(2024, 2, 29, 12)), "2024-02-29 12:00:00");
-  assert.equal(dt.datetime.fromtimestamp(0, india).isoformat(), "1970-01-01T05:30:00+05:30");
+  assert.equal(dt.datetime.fromtimestamp(0, fixedOffset).isoformat(), "1970-01-01T05:30:00+05:30");
   assert.equal(Number(instant.astimezone()), Number(instant));
   assert.throws(() => dt.datetime(2024, 2, "invalid"), TypeError);
   assert.throws(() => dt.timezone(dt.timedelta({ seconds: 1 })), TypeError);
@@ -401,4 +413,45 @@ test("covers regex capture fallbacks, iterable inputs, and timezone defaults", (
   assert.equal(dt.datetime(2024, 1, 1).tzinfo, null);
   assert.equal(dt.datetime(2024, 1, 1, 0, 0, 0, 0, fixed).tzinfo.name, "UTC+02:00");
   assert.equal(dt.datetime.fromtimestamp(0, fixed).isoformat(), "1970-01-01T02:00:00+02:00");
+});
+
+test("formats date components with explicit padding and literal percent signs", () => {
+  const value = "2024-02-09T03:04:05Z";
+  assert.equal(
+    dbtFormatDateFilter(value, "datetimeformat", "[day padding:space] [month repr:long] [weekday repr:short] [offset_second]", "original"),
+    " 9 February Fri 00",
+  );
+  assert.equal(dbtFormatDateFilter(value, "datetimeformat", "[weekday repr:numerical one_indexed:false] [subsecond digits:3+]", "original"), "4 0");
+  assert.throws(() => dbtFormatDateFilter(value, "datetimeformat", "[ ]", "original"), /Invalid datetime format component/);
+  assert.equal(dt.datetime.strptime("2024%02%09", "%Y%%%m%%%d").strftime("%Y-%m-%d"), "2024-02-09");
+});
+
+test("validates each datetime component and its boundaries", () => {
+  const valid = [2024, 2, 29, 12, 30, 30, 0];
+  for (let index = 0; index < 6; index += 1) {
+    const parts = [...valid];
+    parts[index] = 1.5;
+    assert.throws(() => dt.datetime(...parts), /must be integers/, `component ${index}`);
+  }
+  for (const [index, value] of [
+    [0, 0],
+    [0, 10000],
+    [1, 0],
+    [1, 13],
+    [2, 0],
+    [2, 30],
+    [3, -1],
+    [3, 24],
+    [4, -1],
+    [4, 60],
+    [5, -1],
+    [5, 60],
+    [6, -1000],
+    [6, 1000000],
+  ]) {
+    const parts = [...valid];
+    parts[index] = value;
+    assert.throws(() => dt.datetime(...parts), index === 0 ? /must be integers/ : /out of range/, `component ${index} = ${value}`);
+  }
+  assert.equal(dt.datetime(...valid).isoformat(), "2024-02-29T12:30:30");
 });

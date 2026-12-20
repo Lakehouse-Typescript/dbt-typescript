@@ -68,7 +68,7 @@ async function until(predicate) {
   assert.fail("Browser view did not reach the expected state");
 }
 
-test("loads sparse documentation indexes and skips tables without resource identifiers", async () => {
+test("loads sparse documentation indexes and displays macro SQL", async () => {
   const elements = Object.fromEntries(["resources", "filters", "details", "status", "result-count"].map((id) => [id, new Element(id)]));
   const script = new HTMLScriptElement("script");
   script.src = "https://docs.example.test/site/assets/app.js";
@@ -89,13 +89,16 @@ test("loads sparse documentation indexes and skips tables without resource ident
               ? ["name"]
               : sql.includes("dbt.sources.parquet")
                 ? ["unique_id", "model"]
-                : sql.includes("dbt.docs_blocks.parquet")
-                  ? ["name"]
-                  : [];
+                : sql.includes("dbt.macros.parquet")
+                  ? ["unique_id", "name"]
+                  : sql.includes("dbt.docs_blocks.parquet")
+                    ? ["name"]
+                    : [];
             rows = columns.map((column_name) => ({ column_name }));
           } else if (sql.includes("dbt.sources.parquet")) {
             rows = [{ unique_id: null }, { unique_id: "source.demo.raw.orders", model: "orders" }, { unique_id: "source.demo.raw.other" }];
-          }
+          } else if (sql.includes("dbt.macros.parquet"))
+            rows = [{ unique_id: "macro.demo.example", name: "example", macro_sql: "{% macro example() %}1{% endmacro %}" }];
           return { toArray: () => rows };
         },
       };
@@ -128,9 +131,9 @@ test("loads sparse documentation indexes and skips tables without resource ident
   });
   try {
     await import("../dist/project/docs-browser.js");
-    await until(() => elements.status.textContent === "2 resources indexed");
-    assert.equal(elements["result-count"].textContent, "2 resources");
-    assert.match(elements.resources.content(), /orders.*source.*source.demo.raw.other/s);
+    await until(() => elements.status.textContent === "3 resources indexed");
+    assert.equal(elements["result-count"].textContent, "3 resources");
+    assert.match(elements.resources.content(), /example.*orders.*source.*source.demo.raw.other/s);
     assert.equal(document.title, "");
     assert.ok(registered.every(([, url]) => url.startsWith("https://docs.example.test/site/index/")));
     assert.equal(
@@ -141,6 +144,9 @@ test("loads sparse documentation indexes and skips tables without resource ident
       queries.some((sql) => sql.startsWith("SELECT content")),
       false,
     );
+    elements.resources.children.find((element) => element.content().includes("example")).dispatch("click");
+    await until(() => elements.details.content().includes("{% macro example() %}"));
+    assert.match(elements.details.content(), /SQL.*macro example/s);
   } finally {
     hooks.deregister();
     for (const key of Object.keys(globals)) {

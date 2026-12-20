@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
@@ -235,6 +236,20 @@ test("exchanges a dbt Platform credential and rejects an account mismatch", asyn
   }
 });
 
+test("reports a configured account without available credentials", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-missing-account-"));
+  t.mock.method(os, "homedir", () => root);
+  try {
+    const provider = new StateTokenProvider(config(path.join(root, "state"), { platformAccountId: "12" }), {});
+    await assert.rejects(provider.authorization(), {
+      code: "STATE_PLATFORM_ACCOUNT_UNAVAILABLE",
+      message: /configured account 12/,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("uses fresh disk tokens and resolves explicit, wildcard, and ambiguous scopes", async () => {
   const stateHome = await mkdtemp(path.join(os.tmpdir(), "dbt-state-auth-"));
   const tokenPath = path.join(stateHome, "state_auth.json");
@@ -321,6 +336,12 @@ test("drops malformed or expired cache entries before reporting non-interactive 
     await writeFile(tokenPath, "not json");
     await assert.rejects(new StateTokenProvider(config(stateHome)).authorization(), (error) => error.code === "STATE_AUTH_INTERACTIVE_REQUIRED");
     await assert.rejects(readFile(tokenPath, "utf8"), (error) => error.code === "ENOENT");
+
+    for (const invalid of [null, [], {}, { id_token: 42, scope: "read" }, { id_token: "token", scope: null }]) {
+      await writeFile(tokenPath, JSON.stringify(invalid));
+      await assert.rejects(new StateTokenProvider(config(stateHome)).authorization(), { code: "STATE_AUTH_INTERACTIVE_REQUIRED" });
+      await assert.rejects(readFile(tokenPath, "utf8"), { code: "ENOENT" });
+    }
 
     await writeFile(
       tokenPath,
@@ -500,18 +521,19 @@ test("skips unusable Platform refreshes and preserves session fields when the pr
   };
   try {
     await mkdir(dbtDir);
-    await writeFile(sessionsPath, JSON.stringify({ sessions: [{ ...session, refresh_token: "" }, session, session, session] }));
+    await writeFile(sessionsPath, JSON.stringify({ sessions: [{ ...session, refresh_token: "" }, session, session, session, session] }));
     let refreshes = 0;
     await withFetch(
       async (url, init) => {
         const fields = new URLSearchParams(init.body);
         if (String(url).endsWith("/oauth/token")) {
           refreshes += 1;
-          if (refreshes === 1) return Response.json({});
-          if (refreshes === 2) return Response.json({ access_token: jwt({ account_id: "99" }) });
-          return Response.json({ access_token: jwt({ account_id: 12 }) });
+          if (refreshes === 1) return Response.json({ error: "invalid_grant" }, { status: 400 });
+          if (refreshes === 2) return Response.json({});
+          if (refreshes === 3) return Response.json({ access_token: jwt({ account_id: "99" }) });
+          return Response.json({ access_token: jwt({ accountId: 12 }) });
         }
-        assert.equal(fields.get("subject_token"), jwt({ account_id: 12 }));
+        assert.equal(fields.get("subject_token"), jwt({ accountId: 12 }));
         return Response.json(responseToken());
       },
       async () => {
@@ -519,12 +541,12 @@ test("skips unusable Platform refreshes and preserves session fields when the pr
         assert.equal((await provider.authorization()).organizationId, "42");
       },
     );
-    assert.equal(refreshes, 3);
+    assert.equal(refreshes, 4);
     const saved = JSON.parse(await readFile(sessionsPath, "utf8"));
-    assert.equal(saved.sessions[3].refresh_token, "refresh");
-    assert.equal(saved.sessions[3].id_token, "previous-id");
-    assert.deepEqual(saved.sessions[3].scopes, ["read"]);
-    assert.ok(saved.sessions[3].expires_at > Date.now() / 1000 + 3500);
+    assert.equal(saved.sessions[4].refresh_token, "refresh");
+    assert.equal(saved.sessions[4].id_token, "previous-id");
+    assert.deepEqual(saved.sessions[4].scopes, ["read"]);
+    assert.ok(saved.sessions[4].expires_at > Date.now() / 1000 + 3500);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -746,6 +768,80 @@ test("uses valid State credentials when the cache cannot be saved", async (t) =>
   } finally {
     if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
     else delete process.stdout.isTTY;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("keeps authentication available when obsolete credentials cannot be removed", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-cache-remove-"));
+  const tokenPath = path.join(root, "state_auth.json");
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+  Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: false });
+  const unlink = fsPromises.unlink;
+  let attempts = 0;
+  t.mock.method(fsPromises, "unlink", async (file) => {
+    if (file !== tokenPath) return unlink(file);
+    attempts++;
+    throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+  });
+  syncBuiltinESMExports();
+  try {
+    const scope = "runcache:scope:org:42:read";
+    const stored = { id_token: jwt({ scope }), scope, expires_at: 1, refresh_token: "expired" };
+    for (const [contents, overrides] of [
+      ["invalid json", {}],
+      [JSON.stringify({ ...stored, expires_at: Date.now() / 1000 + 3600, platform_account_id: "12" }), { platformAccountId: "13" }],
+      [JSON.stringify(stored), {}],
+    ]) {
+      await writeFile(tokenPath, contents);
+      const grants = [];
+      await withFetch(
+        async (_url, init) => {
+          const grant = new URLSearchParams(init.body).get("grant_type");
+          grants.push(grant);
+          return grant === "refresh_token" ? new Response("invalid grant", { status: 400 }) : Response.json(responseToken());
+        },
+        async () => {
+          const authorization = await new StateTokenProvider(config(root, { ...overrides, clientSecret: "test" }), {}).authorization();
+          assert.equal(authorization.organizationId, "42");
+        },
+      );
+      assert.deepEqual(grants, contents === JSON.stringify(stored) ? ["refresh_token", "client_credentials"] : ["client_credentials"]);
+      assert.equal(await readFile(tokenPath, "utf8"), contents);
+    }
+    assert.equal(attempts, 3);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
+    else delete process.stdout.isTTY;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refreshes absolute-expiry tokens and retains tokens without an expiry", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-state-expiry-"));
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let requests = 0;
+  try {
+    await withFetch(
+      async () => {
+        requests++;
+        const scope = `runcache:scope:org:${requests}:read`;
+        return Response.json(requests === 1 ? { id_token: jwt({ scope }), expires_at: now / 1000 + 600 } : { id_token: jwt({ scope }) });
+      },
+      async () => {
+        const provider = new StateTokenProvider(config(root, { clientSecret: "secret" }), {});
+        assert.equal((await provider.authorization()).organizationId, "1");
+        now += 301_000;
+        assert.equal((await provider.authorization()).organizationId, "2");
+        now += 86_400_000;
+        assert.equal((await provider.authorization()).organizationId, "2");
+        assert.equal(requests, 2);
+      },
+    );
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
