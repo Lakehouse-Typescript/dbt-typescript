@@ -40,6 +40,10 @@
     "UNICODE-DATA-LICENSE.txt"
   ],
   "exports": {
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
@@ -78,7 +82,8 @@
     "test": "npm run build && node --test",
     "coverage": "npm run build && node --experimental-test-coverage --test",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "biome lint",
+    "lint": "biome lint && npm run lint:errors",
+    "lint:errors": "node scripts/check-error-contracts.mjs",
     "format": "biome format --write src test",
     "format:check": "biome format src test"
   },
@@ -101,11 +106,12 @@
     "pg": "^8.23.1",
     "semver": "^7.8.6",
     "sql-formatter": "^15.10.0",
-    "sqllens": "1.11.0",
+    "sqllens": ">=1.11.0",
     "tar": "^8.1.7",
     "yaml": "^2.8.1"
   },
   "devDependencies": {
+    "@babel/parser": ">=7.29.21",
     "@biomejs/biome": "^2.6.11",
     "@duckdb/duckdb-wasm": "^1.32.0",
     "@electric-sql/pglite": "0.6.3",
