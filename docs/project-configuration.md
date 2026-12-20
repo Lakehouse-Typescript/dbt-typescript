@@ -1,6 +1,8 @@
 # Project configuration
 
 ## dbt_project.yml
+
+```yaml
 flags:
   use_catalogs_v2: true
 ```

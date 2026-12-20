@@ -3,6 +3,7 @@
 Explore the project documentation by topic:
 
 - [Install and run](../README.md#install-and-run)
+- [Command line](cli.md)
 - [Project configuration](project-configuration.md)
 - [SQL analysis and selection](sql-analysis-and-selection.md)
 - [Warehouse support](warehouse-support.md)

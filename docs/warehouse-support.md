@@ -200,6 +200,39 @@ Enforce model contracts with `config.contract.enforced: true` and a `data_type` 
 
 BigQuery, ClickHouse, Databricks, Redshift, Snowflake, and Spark Connect also support enforced column and type contracts on incremental models with `on_schema_change: append_new_columns` or `fail`.
 
+## Salesforce Data 360
+
+Salesforce profiles use `type: salesforce` with JWT bearer authentication. Set
+the client ID, private-key path, login URL, and username. The active data space
+defaults to `default`:
+
+```yaml
+company:
+  target: dev
+  outputs:
+    dev:
+      type: salesforce
+      method: jwt_bearer
+      client_id: "{{ env_var('SF_CLIENT_ID') }}"
+      private_key_path: "{{ env_var('SF_PRIVATE_KEY_PATH') }}"
+      login_url: "https://login.salesforce.com"
+      username: "{{ env_var('SF_USERNAME') }}"
+```
+
+Table models can create Profile Data Lake Objects from declared sources. Set a
+`primary_key`, use `category: Profile`, name the model with the `__dll` suffix,
+and return columns ending in `__c`:
+
+```sql
+{{ config(materialized='table', primary_key='customer_id__c', category='Profile') }}
+
+select
+    id__c as customer_id__c,
+    first_name__c,
+    last_name__c
+from {{ source('default', 'raw_customers__dll') }}
+```
+
 Databricks streaming-table contracts validate declared column names and data types and create the table with the declared schema.
 
 BigQuery contracts enforce `not_null` columns and retain `primary_key` and `foreign_key` declarations as warehouse metadata. Constraint warnings follow each type's support, and `warn_unsupported` and `warn_unenforced` control those messages.
