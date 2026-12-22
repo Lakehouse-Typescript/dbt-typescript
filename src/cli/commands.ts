@@ -3337,151 +3337,151 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
     );
     try {
       const exitCode = await (async () => {
-          const connected = Boolean(profile && adapter);
-          let closeAdapters: (() => Promise<void>) | undefined;
-          try {
-            const compileStartedAt = new Date();
-            if (args.inline) {
-              if (args.select) throw new DbtError("Use either --inline or --select with compile", { code: "CLI_USAGE" });
-              if (profile && adapter) {
-                closeAdapters = () => adapter.close();
-                await adapter.connect(profile, discovered.catalogs);
-              }
-              const sql = await renderInlineSql({
-                args,
-                project,
-                ...(profile ? { profile } : {}),
-                ...(adapter ? { adapter } : {}),
-                discovered,
-                invocationId: runResults.invocationId,
-                invocationStartedAt: runResults.startedAt,
-              });
-              const node = inlineNode(project, profile, args.inline);
-              runResults.add(
-                makeRunResultEntry({
-                  status: "success",
-                  uniqueId: node.uniqueId,
-                  startedAt: compileStartedAt,
-                  completedAt: new Date(),
-                  compiledCode: sql,
-                  timingName: "compile",
-                }),
-              );
-              writeCliOutput(sql);
-              return 0;
+        const connected = Boolean(profile && adapter);
+        let closeAdapters: (() => Promise<void>) | undefined;
+        try {
+          const compileStartedAt = new Date();
+          if (args.inline) {
+            if (args.select) throw new DbtError("Use either --inline or --select with compile", { code: "CLI_USAGE" });
+            if (profile && adapter) {
+              closeAdapters = () => adapter.close();
+              await adapter.connect(profile, discovered.catalogs);
             }
-            const parseResult = await parseProject({
-              discovered,
+            const sql = await renderInlineSql({
+              args,
               project,
               ...(profile ? { profile } : {}),
               ...(adapter ? { adapter } : {}),
-              ...(args.vars ? { variables: args.vars } : {}),
-              fullRefresh: args.fullRefresh,
-              failFast,
-              which: args.command,
-              runtimeFlags: runtimeFlagsForCli(args),
-              continueOnError: true,
-              invocationId: runResults.invocationId,
-              invocationStartedAt: runResults.startedAt,
-            });
-            const selectionGraph = new DependencyGraph<GraphResource>([
-              ...discovered.nodes,
-              ...discovered.sources,
-              ...discovered.unitTests,
-              ...discovered.exposures,
-              ...discovered.semanticModels,
-              ...discovered.metrics,
-              ...discovered.savedQueries,
-            ]);
-            const selectionIds = selectionGraph.select(args.select ?? "", args.exclude, selectedResourceTypes, args.stateSelectors, args.namedSelectors);
-            const compiledIds = new Set(
-              [...selectionIds].filter(
-                (id) => discovered.nodes.some((node) => node.uniqueId === id) || discovered.sources.some((source) => source.uniqueId === id),
-              ),
-            );
-            const relationResourceIds = new Set([...selectionIds, ...selectionGraph.ancestors(selectionIds)]);
-            const compileAdapters = new Map<string, DbtAdapter>();
-            if (connected && profile && adapter) {
-              const adapterTypes = new Set<string>([profile.adapterType]);
-              for (const node of discovered.nodes) {
-                if (relationResourceIds.has(node.uniqueId)) adapterTypes.add(adapterTypeForNode(node, profile));
-              }
-              for (const source of discovered.sources) {
-                if (relationResourceIds.has(source.uniqueId)) adapterTypes.add(adapterTypeForNode(source, profile));
-              }
-              const adaptersByType = await createAdaptersForTypes(profile, adapter, adapterTypes, project, args.userSettingsFlags);
-              closeAdapters = await connectAdapterMap(profile, adaptersByType, discovered.catalogs);
-              for (const [type, compileAdapter] of adaptersByType) compileAdapters.set(type, compileAdapter);
-            }
-            const result = await compileProject({
               discovered,
-              project,
-              ...(args.stateSelectors ? { stateSelectors: args.stateSelectors } : {}),
-              ...(args.namedSelectors ? { namedSelectors: args.namedSelectors } : {}),
-              ...stateRenderingOptions(args),
-              ...staticAnalysisOptions(args),
-              ...(profile ? { profile } : {}),
-              ...(adapter ? { adapter } : {}),
-              ...(compileAdapters.size > 0 ? { adapters: compileAdapters } : {}),
-              ...(args.select ? { select: args.select } : {}),
-              ...(args.exclude ? { exclude: args.exclude } : {}),
-              ...(selectedResourceTypes === undefined ? {} : { resourceTypes: selectedResourceTypes }),
-              ...(args.vars ? { variables: args.vars } : {}),
-              selectedIds: compiledIds,
-              selectedResources: selectionIds,
-              fullRefresh: args.fullRefresh,
-              which: args.command,
-              execute: connected,
-              preparsedGraph: parseResult.graph,
-              continueOnError: true,
-              preparseErrors: parseResult.errors,
-              preparseSkippedIds: parseResult.skippedIds,
               invocationId: runResults.invocationId,
               invocationStartedAt: runResults.startedAt,
             });
-            const compileErrors = new Map(result.errors.map(({ node, error }) => [node.uniqueId, error]));
-            for (const node of result.selected) {
-              const hasRelation = ["model", "seed", "snapshot"].includes(node.resourceType) && node.config.materialized !== "ephemeral";
-              const relationName = hasRelation
-                ? [node.database, node.schema, node.alias]
-                    .filter((part): part is string => typeof part === "string" && part.length > 0)
-                    .map((part) => `"${part.replaceAll('"', '""')}"`)
-                    .join(".")
-                : null;
-              const compileError = compileErrors.get(node.uniqueId);
-              const skipped = result.skippedIds.has(node.uniqueId);
-              const message = compileError instanceof Error ? compileError.message : compileError === undefined ? undefined : String(compileError);
-              const completedAt = new Date();
-              if (message) writeCliError(`ERROR ${node.name}: ${message}`);
-              else if (skipped) console.log(`SKIP ${node.name} because an upstream resource failed to compile`);
-              runResults.add(
-                makeRunResultEntry({
-                  status: compileError !== undefined ? "error" : skipped ? "skipped" : "success",
-                  uniqueId: node.uniqueId,
-                  startedAt: compileStartedAt,
-                  completedAt,
-                  compiledCode: compileError !== undefined || skipped || node.resourceType === "seed" ? null : (node.compiledCode ?? null),
-                  relationName,
-                  timings:
-                    compileError !== undefined || skipped
-                      ? [makeRunResultTiming("compile", compileStartedAt, completedAt)]
-                      : [makeRunResultTiming("compile", compileStartedAt, completedAt), makeRunResultTiming("execute", completedAt, completedAt)],
-                  ...(message ? { message } : skipped ? { message: "Skipped because an upstream resource failed to compile" } : {}),
-                }),
-              );
-            }
-            for (const { node, error } of result.errors) {
-              if (compiledIds.has(node.uniqueId)) continue;
-              writeCliError(`ERROR ${node.name}: ${error instanceof Error ? error.message : String(error)}`);
-            }
-            console.log(
-              `Compiled ${result.compiled.length} resources${writeJsonEnabled(args, project, profile) ? `; wrote ${path.relative(project.root, result.manifestPath)}` : ""}`,
+            const node = inlineNode(project, profile, args.inline);
+            runResults.add(
+              makeRunResultEntry({
+                status: "success",
+                uniqueId: node.uniqueId,
+                startedAt: compileStartedAt,
+                completedAt: new Date(),
+                compiledCode: sql,
+                timingName: "compile",
+              }),
             );
-            return result.errors.length > 0 ? 1 : 0;
-          } finally {
-            if (closeAdapters) await closeAdapters();
+            writeCliOutput(sql);
+            return 0;
           }
-        })();
+          const parseResult = await parseProject({
+            discovered,
+            project,
+            ...(profile ? { profile } : {}),
+            ...(adapter ? { adapter } : {}),
+            ...(args.vars ? { variables: args.vars } : {}),
+            fullRefresh: args.fullRefresh,
+            failFast,
+            which: args.command,
+            runtimeFlags: runtimeFlagsForCli(args),
+            continueOnError: true,
+            invocationId: runResults.invocationId,
+            invocationStartedAt: runResults.startedAt,
+          });
+          const selectionGraph = new DependencyGraph<GraphResource>([
+            ...discovered.nodes,
+            ...discovered.sources,
+            ...discovered.unitTests,
+            ...discovered.exposures,
+            ...discovered.semanticModels,
+            ...discovered.metrics,
+            ...discovered.savedQueries,
+          ]);
+          const selectionIds = selectionGraph.select(args.select ?? "", args.exclude, selectedResourceTypes, args.stateSelectors, args.namedSelectors);
+          const compiledIds = new Set(
+            [...selectionIds].filter(
+              (id) => discovered.nodes.some((node) => node.uniqueId === id) || discovered.sources.some((source) => source.uniqueId === id),
+            ),
+          );
+          const relationResourceIds = new Set([...selectionIds, ...selectionGraph.ancestors(selectionIds)]);
+          const compileAdapters = new Map<string, DbtAdapter>();
+          if (connected && profile && adapter) {
+            const adapterTypes = new Set<string>([profile.adapterType]);
+            for (const node of discovered.nodes) {
+              if (relationResourceIds.has(node.uniqueId)) adapterTypes.add(adapterTypeForNode(node, profile));
+            }
+            for (const source of discovered.sources) {
+              if (relationResourceIds.has(source.uniqueId)) adapterTypes.add(adapterTypeForNode(source, profile));
+            }
+            const adaptersByType = await createAdaptersForTypes(profile, adapter, adapterTypes, project, args.userSettingsFlags);
+            closeAdapters = await connectAdapterMap(profile, adaptersByType, discovered.catalogs);
+            for (const [type, compileAdapter] of adaptersByType) compileAdapters.set(type, compileAdapter);
+          }
+          const result = await compileProject({
+            discovered,
+            project,
+            ...(args.stateSelectors ? { stateSelectors: args.stateSelectors } : {}),
+            ...(args.namedSelectors ? { namedSelectors: args.namedSelectors } : {}),
+            ...stateRenderingOptions(args),
+            ...staticAnalysisOptions(args),
+            ...(profile ? { profile } : {}),
+            ...(adapter ? { adapter } : {}),
+            ...(compileAdapters.size > 0 ? { adapters: compileAdapters } : {}),
+            ...(args.select ? { select: args.select } : {}),
+            ...(args.exclude ? { exclude: args.exclude } : {}),
+            ...(selectedResourceTypes === undefined ? {} : { resourceTypes: selectedResourceTypes }),
+            ...(args.vars ? { variables: args.vars } : {}),
+            selectedIds: compiledIds,
+            selectedResources: selectionIds,
+            fullRefresh: args.fullRefresh,
+            which: args.command,
+            execute: connected,
+            preparsedGraph: parseResult.graph,
+            continueOnError: true,
+            preparseErrors: parseResult.errors,
+            preparseSkippedIds: parseResult.skippedIds,
+            invocationId: runResults.invocationId,
+            invocationStartedAt: runResults.startedAt,
+          });
+          const compileErrors = new Map(result.errors.map(({ node, error }) => [node.uniqueId, error]));
+          for (const node of result.selected) {
+            const hasRelation = ["model", "seed", "snapshot"].includes(node.resourceType) && node.config.materialized !== "ephemeral";
+            const relationName = hasRelation
+              ? [node.database, node.schema, node.alias]
+                  .filter((part): part is string => typeof part === "string" && part.length > 0)
+                  .map((part) => `"${part.replaceAll('"', '""')}"`)
+                  .join(".")
+              : null;
+            const compileError = compileErrors.get(node.uniqueId);
+            const skipped = result.skippedIds.has(node.uniqueId);
+            const message = compileError instanceof Error ? compileError.message : compileError === undefined ? undefined : String(compileError);
+            const completedAt = new Date();
+            if (message) writeCliError(`ERROR ${node.name}: ${message}`);
+            else if (skipped) console.log(`SKIP ${node.name} because an upstream resource failed to compile`);
+            runResults.add(
+              makeRunResultEntry({
+                status: compileError !== undefined ? "error" : skipped ? "skipped" : "success",
+                uniqueId: node.uniqueId,
+                startedAt: compileStartedAt,
+                completedAt,
+                compiledCode: compileError !== undefined || skipped || node.resourceType === "seed" ? null : (node.compiledCode ?? null),
+                relationName,
+                timings:
+                  compileError !== undefined || skipped
+                    ? [makeRunResultTiming("compile", compileStartedAt, completedAt)]
+                    : [makeRunResultTiming("compile", compileStartedAt, completedAt), makeRunResultTiming("execute", completedAt, completedAt)],
+                ...(message ? { message } : skipped ? { message: "Skipped because an upstream resource failed to compile" } : {}),
+              }),
+            );
+          }
+          for (const { node, error } of result.errors) {
+            if (compiledIds.has(node.uniqueId)) continue;
+            writeCliError(`ERROR ${node.name}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          console.log(
+            `Compiled ${result.compiled.length} resources${writeJsonEnabled(args, project, profile) ? `; wrote ${path.relative(project.root, result.manifestPath)}` : ""}`,
+          );
+          return result.errors.length > 0 ? 1 : 0;
+        } finally {
+          if (closeAdapters) await closeAdapters();
+        }
+      })();
       const catalog = args.writeCatalog
         ? await writeCatalogForCommand({ args, project, ...(profile ? { profile } : {}), ...(adapter ? { adapter } : {}), discovered, runResults })
         : undefined;
@@ -3940,7 +3940,14 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
                     retrying,
                     empty: args.empty,
                     hasResourceHooks: hasConfiguredResourceHooks(node),
-                    create: () => context.adapter.loadSeed({ relation, filePath, config: node.config, empty: args.empty, fullRefresh: typeof node.config.fullRefresh === "boolean" ? node.config.fullRefresh : args.fullRefresh }),
+                    create: () =>
+                      context.adapter.loadSeed({
+                        relation,
+                        filePath,
+                        config: node.config,
+                        empty: args.empty,
+                        fullRefresh: typeof node.config.fullRefresh === "boolean" ? node.config.fullRefresh : args.fullRefresh,
+                      }),
                   });
                   await executeResourceHooks({
                     phase: "post",

@@ -4119,15 +4119,9 @@ export class TemplateRenderer {
     });
     installJinjaExtensions(this.environment);
     installFilters(this.environment);
-    this.environment.addFilter("as_text", (value: unknown) =>
-      this.yamlNativeCaptures ? new NativeJinjaFilterValue("text", value) : value,
-    );
-    this.environment.addFilter("as_bool", (value: unknown) =>
-      this.yamlNativeCaptures ? new NativeJinjaFilterValue("bool", value) : value,
-    );
-    this.environment.addFilter("as_number", (value: unknown) =>
-      this.yamlNativeCaptures ? new NativeJinjaFilterValue("number", value) : value,
-    );
+    this.environment.addFilter("as_text", (value: unknown) => (this.yamlNativeCaptures ? new NativeJinjaFilterValue("text", value) : value));
+    this.environment.addFilter("as_bool", (value: unknown) => (this.yamlNativeCaptures ? new NativeJinjaFilterValue("bool", value) : value));
+    this.environment.addFilter("as_number", (value: unknown) => (this.yamlNativeCaptures ? new NativeJinjaFilterValue("number", value) : value));
     this.environment.addFilter("__dbt_native_yaml_capture", (value: unknown, marker: unknown) => {
       if (typeof marker !== "string") return value;
       this.yamlNativeCaptures?.set(marker, resolveNativeJinjaFilterValue(value));

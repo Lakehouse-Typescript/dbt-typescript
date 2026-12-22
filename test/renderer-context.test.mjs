@@ -12,7 +12,7 @@ import { buildManifest } from "../dist/project/manifest.js";
 import { beginCliLogging } from "../dist/core/logging.js";
 import { setDbtWarningPolicy } from "../dist/core/warnings.js";
 
-const jinjaTextExpected = (value) => typeof value === "boolean" ? (value ? "True" : "False") : String(value);
+const jinjaTextExpected = (value) => (typeof value === "boolean" ? (value ? "True" : "False") : String(value));
 
 test("formats equal map keys and empty Jinja values", async () => {
   await fixture(({ discovered, node }) => {

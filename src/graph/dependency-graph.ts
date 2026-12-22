@@ -586,9 +586,7 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
       for (const id of this.selectDefinition(definition, stateSelectors, namedSelectors, activeSelectors, criteria, defaultIndirectSelection)) selected.add(id);
     }
     if (exclusions.length) {
-      const excluded = this.unionDefinitions(
-        exclusions, stateSelectors, namedSelectors, activeSelectors, undefined, defaultIndirectSelection,
-      );
+      const excluded = this.unionDefinitions(exclusions, stateSelectors, namedSelectors, activeSelectors, undefined, defaultIndirectSelection);
       for (const id of excluded) selected.delete(id);
     }
     return selected;

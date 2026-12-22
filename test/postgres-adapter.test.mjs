@@ -759,7 +759,9 @@ test("preserves PostgreSQL seed tables on reload and rolls back failed inserts",
   const queries = [];
   let failInsert = false;
   t.mock.method(Pool.prototype, "query", async (sql) => ({
-    rows: sql === "SHOW server_version_num" ? [{ server_version_num: "160000" }] : [], fields: [], rowCount: 0,
+    rows: sql === "SHOW server_version_num" ? [{ server_version_num: "160000" }] : [],
+    fields: [],
+    rowCount: 0,
   }));
   t.mock.method(Pool.prototype, "connect", async () => ({
     async query(sql) {
@@ -782,7 +784,10 @@ test("preserves PostgreSQL seed tables on reload and rolls back failed inserts",
     failInsert = true;
     await assert.rejects(adapter.loadSeed({ relation, filePath }), /insert failed/);
     assert.equal(queries.at(-1), "ROLLBACK");
-    assert.equal(queries.some((sql) => sql.startsWith('DROP TABLE IF EXISTS "public"."seed"')), false);
+    assert.equal(
+      queries.some((sql) => sql.startsWith('DROP TABLE IF EXISTS "public"."seed"')),
+      false,
+    );
   } finally {
     await adapter.close();
     await rm(root, { recursive: true, force: true });

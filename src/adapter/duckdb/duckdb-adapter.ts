@@ -1548,14 +1548,20 @@ export class DuckDbAdapter implements DbtAdapter {
 
   async commitTransaction(): Promise<void> {
     if (!this.currentTargetCapabilities.supportsTransactions) return;
-    try { await this.requireConnection().run("COMMIT"); }
-    finally { this.transactionActive = false; }
+    try {
+      await this.requireConnection().run("COMMIT");
+    } finally {
+      this.transactionActive = false;
+    }
   }
 
   async rollbackTransaction(): Promise<void> {
     if (!this.currentTargetCapabilities.supportsTransactions) return;
-    try { await this.requireConnection().run("ROLLBACK"); }
-    finally { this.transactionActive = false; }
+    try {
+      await this.requireConnection().run("ROLLBACK");
+    } finally {
+      this.transactionActive = false;
+    }
   }
 
   async beginTransactionForRelation(relation: RelationParts): Promise<void> {
@@ -1566,14 +1572,20 @@ export class DuckDbAdapter implements DbtAdapter {
 
   async commitTransactionForRelation(relation: RelationParts): Promise<void> {
     if (!this.capabilitiesFor(relation).supportsTransactions) return;
-    try { await this.requireConnection().run("COMMIT"); }
-    finally { this.transactionActive = false; }
+    try {
+      await this.requireConnection().run("COMMIT");
+    } finally {
+      this.transactionActive = false;
+    }
   }
 
   async rollbackTransactionForRelation(relation: RelationParts): Promise<void> {
     if (!this.capabilitiesFor(relation).supportsTransactions) return;
-    try { await this.requireConnection().run("ROLLBACK"); }
-    finally { this.transactionActive = false; }
+    try {
+      await this.requireConnection().run("ROLLBACK");
+    } finally {
+      this.transactionActive = false;
+    }
   }
 
   async execute(sql: string, options: { fetch?: boolean } = {}): Promise<QueryResult> {

@@ -62,7 +62,10 @@ test("truncates an existing seed before inserting rows", async () => {
     await adapter.loadSeed({ relation, filePath });
     assert.match(adapter.statements[0], /^TRUNCATE TABLE /);
     assert.match(adapter.statements[1], /^INSERT INTO /);
-    assert.equal(adapter.events.some(([event]) => event === "drop"), false);
+    assert.equal(
+      adapter.events.some(([event]) => event === "drop"),
+      false,
+    );
   });
 });
 

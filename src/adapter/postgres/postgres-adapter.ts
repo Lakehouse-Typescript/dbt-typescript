@@ -1197,9 +1197,7 @@ export class PostgresAdapter implements DbtAdapter {
     try {
       if (!transaction) await client.query("BEGIN");
       await client.query(`CREATE SCHEMA IF NOT EXISTS ${this.quoteRelationPart(options.relation.schema ?? this.profile?.schema ?? "public", "schema")}`);
-      const existing = await client.query<{ relkind: string }>(
-        "SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass($1) LIMIT 1", [relation],
-      );
+      const existing = await client.query<{ relkind: string }>("SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass($1) LIMIT 1", [relation]);
       const kind = existing.rows[0]?.relkind;
       let recreate = kind !== "r" && kind !== "p";
       if (!recreate && options.fullRefresh) {
@@ -1216,7 +1214,8 @@ export class PostgresAdapter implements DbtAdapter {
           SELECT NOT EXISTS (
             (SELECT * FROM old_columns EXCEPT SELECT * FROM new_columns)
             UNION ALL (SELECT * FROM new_columns EXCEPT SELECT * FROM old_columns)
-          ) AS matches`, [relation, stage],
+          ) AS matches`,
+          [relation, stage],
         );
         recreate = matching.rows[0]?.matches !== true;
         await client.query(`DROP TABLE ${stage}`);

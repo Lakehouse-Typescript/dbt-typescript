@@ -4120,9 +4120,7 @@ test("exposes built relation schemas only for executing commands", async (t) => 
     }
     const shown = await invoke(["show", "--inline", "select * from hook_events order by command"]);
     assert.equal(shown.exitCode, 0, shown.exception?.message);
-    assert.deepEqual(tables[0], [
-      { command: "run", schemas: "main,main_sales", pairs: 2, results: 1, kind: "model" },
-    ]);
+    assert.deepEqual(tables[0], [{ command: "run", schemas: "main,main_sales", pairs: 2, results: 1, kind: "model" }]);
   });
 });
 

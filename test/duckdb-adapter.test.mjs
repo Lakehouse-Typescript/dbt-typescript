@@ -845,12 +845,16 @@ test("reloads seeds while preserving dependent views and rolls back failed loads
     await writeFile(filePath, "id,status\n2,paid\n3,new\n");
     await adapter.loadSeed({ relation, filePath });
     await adapter.loadSeed({ relation, filePath, fullRefresh: true });
-    assert.deepEqual((await adapter.execute("SELECT * FROM orders_view ORDER BY id", { fetch: true })).rows,
-      [[2n, "paid"], [3n, "new"]]);
+    assert.deepEqual((await adapter.execute("SELECT * FROM orders_view ORDER BY id", { fetch: true })).rows, [
+      [2n, "paid"],
+      [3n, "new"],
+    ]);
     await writeFile(filePath, "id,status\ninvalid,bad\n");
     await assert.rejects(adapter.loadSeed({ relation, filePath, config: { columnTypes: { id: "INTEGER" } } }));
-    assert.deepEqual((await adapter.execute("SELECT * FROM orders_view ORDER BY id", { fetch: true })).rows,
-      [[2n, "paid"], [3n, "new"]]);
+    assert.deepEqual((await adapter.execute("SELECT * FROM orders_view ORDER BY id", { fetch: true })).rows, [
+      [2n, "paid"],
+      [3n, "new"],
+    ]);
   } finally {
     await adapter.close();
     await rm(root, { recursive: true, force: true });
