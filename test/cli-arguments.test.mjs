@@ -47,6 +47,13 @@ test("parses repeated selection, execution and logging options", () => {
   assert.equal(args.useColors, false);
 });
 
+test("collects every selector following select and exclude flags", () => {
+  const args = parseArguments(["run", "-s", "a", "b", "--exclude=c", "d", "--threads", "2"]);
+  assert.equal(args.select, "a b");
+  assert.equal(args.exclude, "c d");
+  assert.deepEqual(args.positional, []);
+});
+
 test("validates options and command combinations", () => {
   for (const args of [
     ["run", "--models", "orders"],

@@ -3043,26 +3043,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
       try {
         const generate = () =>
           generateDocumentation({ args, project, ...(profile ? { profile } : {}), ...(adapter ? { adapter } : {}), discovered, runResults });
-        const documentation = args.docsNoCompile
-          ? await generate()
-          : await withProjectRunHooks(
-              {
-                project,
-                ...(profile ? { profile } : {}),
-                ...(adapter ? { adapter } : {}),
-                discovered,
-                ...stateRenderingOptions(args, selectedIdsForRendering(args, discovered)),
-                hookSelectedResourceIds: selectedIdsForProjectRunHooks(args, discovered),
-                which: args.command,
-                fullRefresh: args.fullRefresh,
-                invocationId: runResults.invocationId,
-                invocationStartedAt: runResults.startedAt,
-                runResults,
-                ...(args.userSettingsFlags ? { userSettingsFlags: args.userSettingsFlags } : {}),
-                ...(args.vars ? { variables: args.vars } : {}),
-              },
-              generate,
-            );
+        const documentation = await generate();
         if (documentation.failed) return 1;
         await writeInfoSchemaForCommand({
           args,
@@ -3355,23 +3336,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
       profile,
     );
     try {
-      const exitCode = await withProjectRunHooks(
-        {
-          project,
-          ...(profile ? { profile } : {}),
-          ...(adapter ? { adapter } : {}),
-          discovered,
-          ...stateRenderingOptions(args, selectedIdsForRendering(args, discovered)),
-          hookSelectedResourceIds: selectedIdsForProjectRunHooks(args, discovered),
-          which: args.command,
-          fullRefresh: args.fullRefresh,
-          invocationId: runResults.invocationId,
-          invocationStartedAt: runResults.startedAt,
-          runResults,
-          ...(args.userSettingsFlags ? { userSettingsFlags: args.userSettingsFlags } : {}),
-          ...(args.vars ? { variables: args.vars } : {}),
-        },
-        async () => {
+      const exitCode = await (async () => {
           const connected = Boolean(profile && adapter);
           let closeAdapters: (() => Promise<void>) | undefined;
           try {
@@ -3516,8 +3481,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
           } finally {
             if (closeAdapters) await closeAdapters();
           }
-        },
-      );
+        })();
       const catalog = args.writeCatalog
         ? await writeCatalogForCommand({ args, project, ...(profile ? { profile } : {}), ...(adapter ? { adapter } : {}), discovered, runResults })
         : undefined;
@@ -3976,7 +3940,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
                     retrying,
                     empty: args.empty,
                     hasResourceHooks: hasConfiguredResourceHooks(node),
-                    create: () => context.adapter.loadSeed({ relation, filePath, config: node.config, empty: args.empty }),
+                    create: () => context.adapter.loadSeed({ relation, filePath, config: node.config, empty: args.empty, fullRefresh: typeof node.config.fullRefresh === "boolean" ? node.config.fullRefresh : args.fullRefresh }),
                   });
                   await executeResourceHooks({
                     phase: "post",

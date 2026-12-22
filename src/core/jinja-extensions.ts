@@ -1,5 +1,6 @@
 import nunjucks from "nunjucks";
 import { isDeepStrictEqual } from "node:util";
+import { jinjaPythonLookup, jinjaPythonModulo, jinjaPythonText, jinjaTuple } from "./jinja-python.js";
 
 type LoopControl = "break" | "continue";
 
@@ -37,9 +38,13 @@ interface NunjucksCompileFrame {
 
 interface NunjucksParserInstance {
   peekToken(): { value: unknown; lineno?: number; colno?: number; type?: string } | null;
+  nextToken(): { value: unknown; lineno?: number; colno?: number; type?: string } | null;
   skipSymbol(value: string): boolean;
   skip(type: string): boolean;
   parsePrimary(): unknown;
+  parseUnary(noFilters?: boolean): unknown;
+  parseCompare(): unknown;
+  parseSignature(): unknown;
   parseOr(): unknown;
   parseExpression(): unknown;
   advanceAfterBlockEnd(name?: string): unknown;
@@ -48,6 +53,10 @@ interface NunjucksParserInstance {
 }
 
 interface DbtJinjaLoopEnvironment extends nunjucks.Environment {
+  __dbtJinjaLookup: typeof jinjaPythonLookup;
+  __dbtJinjaModulo: typeof jinjaPythonModulo;
+  __dbtJinjaText: typeof jinjaPythonText;
+  __dbtJinjaTuple: typeof jinjaTuple;
   __dbtJinjaLoopIterable(value: unknown, tupleEntry: boolean): unknown;
   __dbtJinjaFilterLoop(value: unknown, predicate: (item: unknown) => boolean, tupleEntry: boolean): unknown[];
   __dbtJinjaLoopItemAt(value: unknown, index: number, tupleEntry: boolean): unknown;
@@ -204,6 +213,55 @@ function installJinjaCompilerCompatibility(): void {
   const originalCompileCallExtension = compilerPrototype.compileCallExtension;
   if (typeof originalCompileCallExtension !== "function") return;
 
+  const originalGroup = compilerPrototype.compileGroup;
+  compilerPrototype.compileGroup = function (this: NunjucksCompilerInstance, node: unknown, frame: unknown): void {
+    const children = (node as { children: unknown[] }).children;
+    if (children.length <= 1 && typeof originalGroup === "function") {
+      originalGroup.call(this, node, frame);
+      return;
+    }
+    this._emit("(env.__dbtJinjaTuple || function(x){return x;})(");
+    this._compileAggregate(node, frame, "[", "]");
+    this._emit(")");
+  };
+  compilerPrototype.compileLookupVal = function (this: NunjucksCompilerInstance, node: unknown, frame: unknown): void {
+    const lookup = node as { target: unknown; val: unknown };
+    this._emit("(env.__dbtJinjaLookup || runtime.memberLookup)((");
+    this._compileExpression(lookup.target, frame);
+    this._emit("),");
+    this._compileExpression(lookup.val, frame);
+    this._emit(")");
+  };
+  compilerPrototype.compileMod = function (this: NunjucksCompilerInstance, node: unknown, frame: unknown): void {
+    const operation = node as { left: unknown; right: unknown };
+    this._emit("(env.__dbtJinjaModulo || function(a,b){return a % b;})((");
+    this.compile(operation.left, frame);
+    this._emit("),(");
+    this.compile(operation.right, frame);
+    this._emit("))");
+  };
+  const originalOutput = compilerPrototype.compileOutput;
+  if (typeof originalOutput === "function") {
+    compilerPrototype.compileOutput = function (this: NunjucksCompilerInstance, node: unknown, frame: unknown): void {
+      const children = new Set((node as { children: unknown[] }).children);
+      const compile = this.compile;
+      this.compile = function (this: NunjucksCompilerInstance, child: unknown, childFrame: unknown): void {
+        if (!children.has(child) || child instanceof nunjucks.nodes.TemplateData) {
+          compile.call(this, child, childFrame);
+          return;
+        }
+        this._emit("(env.__dbtJinjaText || function(x){return x;})(");
+        compile.call(this, child, childFrame);
+        this._emit(")");
+      };
+      try {
+        originalOutput.call(this, node, frame);
+      } finally {
+        this.compile = compile;
+      }
+    };
+  }
+
   for (const [methodName, names] of [
     ["compileFunCall", new Set(["randrange", "lipsum"])],
     ["compileFilter", new Set(["random"])],
@@ -242,6 +300,34 @@ function installJinjaCompilerCompatibility(): void {
   }
 
   const parserPrototype = (importedModule.default ?? importedModule).parser?.Parser?.prototype;
+  if (parserPrototype && typeof parserPrototype.parseIs === "function") {
+    const argumentTests = new Set(["divisibleby", "equalto", "eq", "ne", "gt", "ge", "lt", "le", "greaterthan", "lessthan", "sameas", "in", "filter", "test"]);
+    const expressionEnd = new Set(["and", "or", "if", "else", "is", "in", "not", "recursive"]);
+    const argumentTokens = new Set<string>([nunjucks.lexer.TOKEN_SYMBOL, nunjucks.lexer.TOKEN_STRING, nunjucks.lexer.TOKEN_INT,
+      nunjucks.lexer.TOKEN_FLOAT, nunjucks.lexer.TOKEN_BOOLEAN, nunjucks.lexer.TOKEN_NONE,
+      nunjucks.lexer.TOKEN_LEFT_BRACKET, nunjucks.lexer.TOKEN_LEFT_CURLY]);
+    parserPrototype.parseIs = function (this: NunjucksParserInstance): unknown {
+      const left = this.parseCompare() as nunjucks.NodeType & { lineno?: number; colno?: number };
+      if (!this.skipSymbol("is")) return left;
+      const negate = this.skipSymbol("not");
+      const token = this.nextToken();
+      if (!token || typeof token.value !== "string") return this.fail("Expected a test name after 'is'");
+      const name = new nunjucks.nodes.Symbol(token.lineno, token.colno, token.value);
+      let right: nunjucks.NodeType = name;
+      const next = this.peekToken();
+      if (next?.type === nunjucks.lexer.TOKEN_LEFT_PAREN) {
+        right = new nunjucks.nodes.FunCall(token.lineno, token.colno, name, this.parseSignature() as nunjucks.nodes.NodeList);
+      } else if (argumentTests.has(token.value) && next &&
+          !(typeof next.value === "string" && expressionEnd.has(next.value)) &&
+          (argumentTokens.has(next.type ?? "") || (next.type === nunjucks.lexer.TOKEN_OPERATOR && (next.value === "+" || next.value === "-")))) {
+        const argument = this.parseUnary(true) as nunjucks.NodeType;
+        right = new nunjucks.nodes.FunCall(token.lineno, token.colno, name,
+          new nunjucks.nodes.NodeList(token.lineno, token.colno, [argument]));
+      }
+      const result = new nunjucks.nodes.Is(left.lineno, left.colno, left, right);
+      return negate ? new nunjucks.nodes.Not(left.lineno, left.colno, result) : result;
+    };
+  }
   const originalParseFor = parserPrototype?.parseFor;
   if (parserPrototype && typeof originalParseFor === "function") {
     parserPrototype.parseFor = function (this: NunjucksParserInstance): unknown {
@@ -601,6 +687,10 @@ class LoopControlExtension implements nunjucks.Extension {
 export function installJinjaExtensions(environment: nunjucks.Environment): void {
   installJinjaCompilerCompatibility();
   const loopEnvironment = environment as DbtJinjaLoopEnvironment;
+  loopEnvironment.__dbtJinjaLookup = jinjaPythonLookup;
+  loopEnvironment.__dbtJinjaModulo = jinjaPythonModulo;
+  loopEnvironment.__dbtJinjaText = jinjaPythonText;
+  loopEnvironment.__dbtJinjaTuple = jinjaTuple;
   loopEnvironment.__dbtJinjaLoopIterable = jinjaLoopIterable;
   loopEnvironment.__dbtJinjaFilterLoop = jinjaFilterLoop;
   loopEnvironment.__dbtJinjaLoopItemAt = jinjaLoopItemAt;

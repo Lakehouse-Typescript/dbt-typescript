@@ -145,7 +145,7 @@ test("renders common Jinja tests and collection filters", async () => {
       [
         "{% set values = var('values') %}",
         "{% set labels = var('labels') %}",
-        "{% if values is sequence and values[1] is even and values[3] is divisibleby(2) %}",
+        "{% if values is sequence and values[1] is even and values[3] is divisibleby(2) and values[3] is divisibleby 4 and none is none and values[1] is in [2, 4] %}",
         "select {{ values | sum }} as total, '{{ values | batch(2) | first | join(',') }}' as first_pair, '{{ labels | dictsort | first | join(':') }}' as first_label",
         "{% else %}",
         "select 'invalid' as result",
@@ -377,8 +377,8 @@ test("covers Jinja collection filters and their optional paths", async () => {
     assert.equal(render("var('typed') | list | join(',')"), "3,4");
     assert.equal(render("var('map') | items | first | join(':')"), "two:2");
     assert.equal(render("var('set') | length"), "2");
-    assert.equal(render("var('typed') | is_list"), "true");
-    assert.equal(render("var('map') | is_list"), "false");
+    assert.equal(render("var('typed') | is_list"), "True");
+    assert.equal(render("var('map') | is_list"), "False");
     assert.equal(render("var('words') | map('upper') | join(',')"), "ONE,TWO,THREE");
     assert.equal(render("var('rows') | unique(attribute='score') | map(attribute='name') | join(',')"), "beta,Alpha");
     assert.equal(render("'  alpha   beta ' | wordcount"), "2");

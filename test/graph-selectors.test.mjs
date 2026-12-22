@@ -136,6 +136,16 @@ test("expands named selectors and validates selector definitions", () => {
   }
 });
 
+test("subtracts exclusions within a union", () => {
+  const { graph, base, stage } = fixture();
+  const named = new Map([["filtered", {
+    definition: { union: ["tag:daily", { exclude: [{ method: "fqn", value: "pkg.stage" }] }] },
+  }]]);
+  const selected = graph.selectDetailed("selector:filtered", undefined, undefined, undefined, named);
+  assert.deepEqual([...selected.ids], [base.uniqueId]);
+  assert.ok(selected.criteria.every((criterion) => !criterion.ids.has(stage.uniqueId)));
+});
+
 test("selects state and result resources and reports missing state", () => {
   const { graph, base } = fixture();
   const state = new Map([

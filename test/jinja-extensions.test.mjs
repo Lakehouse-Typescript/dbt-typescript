@@ -41,7 +41,7 @@ test("filters loops and exposes loop metadata and change detection", () => {
   const env = environment();
   const template =
     '{% for x in xs if x > 1 %}{{ loop.index }}:{{ x }}:{{ loop.previtem|default("-") }}:{{ loop.nextitem|default("-") }}:{{ loop.cycle("a","b") }}:{{ loop.changed(x) }};{% else %}empty{% endfor %}';
-  assert.equal(env.renderString(template, { xs: [1, 2, 3, 3, 4] }), "1:2:-:3:a:true;2:3:2:3:b:true;3:3:3:4:a:false;4:4:3:-:b:true;");
+  assert.equal(env.renderString(template, { xs: [1, 2, 3, 3, 4] }), "1:2:-:3:a:True;2:3:2:3:b:True;3:3:3:4:a:False;4:4:3:-:b:True;");
   assert.equal(env.renderString(template, { xs: [0, 1] }), "empty");
   const tuples = "{% for k,v in obj if v > 1 %}{{ k }}={{ v }};{% else %}empty{% endfor %}";
   assert.equal(env.renderString(tuples, { obj: { a: 1, b: 2, c: 3 } }), "b=2;c=3;");
@@ -104,7 +104,7 @@ test("iterates mappings, generators and filtered tuples with loop metadata", () 
   assert.equal(env.renderString("{% for key in obj %}{{ key }};{% endfor %}", { obj: { a: 1, b: 2 } }), "a;b;");
   assert.equal(
     env.renderString("{% for key,value in obj %}{{ loop.changed(value) }}:{{ key }}={{ value }};{% endfor %}", { obj: { a: 1, b: 1, c: 2 } }),
-    "true:a=1;false:b=1;true:c=2;",
+    "True:a=1;False:b=1;True:c=2;",
   );
   assert.equal(env.renderString("{% for x in xs %}{{ x }}{% else %}empty{% endfor %}", { xs: null }), "empty");
 });
@@ -143,7 +143,7 @@ test("exposes recursive loop metadata and handles empty filtered children", () =
         { name: "a", visible: true },
       ],
     }),
-    "1:a:true[empty];2:b:false;",
+    "1:a:True[empty];2:b:False;",
   );
 });
 

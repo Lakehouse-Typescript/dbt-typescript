@@ -4055,10 +4055,11 @@ function installFilters(environment: nunjucks.Environment): void {
   environment.addFilter("wordcount", (value: unknown) => jinjaWordcount(value));
   environment.addFilter("xmlattr", (value: unknown, ...arguments_: unknown[]) => jinjaXmlattr(value, arguments_));
   environment.addFilter("pprint", (value: unknown) => jinjaPprint(value));
-  environment.addFilter("as_text", (value: unknown) => convertNativeJinjaFilterValue(value, "text"));
-  environment.addFilter("as_native", (value: unknown) => dbtNativeYamlValue(value));
-  environment.addFilter("as_bool", (value: unknown) => convertNativeJinjaFilterValue(value, "bool"));
-  environment.addFilter("as_number", (value: unknown) => convertNativeJinjaFilterValue(value, "number"));
+  // Text rendering passes these filters through. Native YAML rendering applies
+  // their conversions when the result is captured.
+  for (const name of ["as_text", "as_native", "as_bool", "as_number"]) {
+    environment.addFilter(name, (value: unknown) => value);
+  }
   environment.addFilter("as_datetime", (value: unknown) => new Date(String(value)));
   environment.addFilter(
     "tojson",
@@ -4119,13 +4120,13 @@ export class TemplateRenderer {
     installJinjaExtensions(this.environment);
     installFilters(this.environment);
     this.environment.addFilter("as_text", (value: unknown) =>
-      this.yamlNativeCaptures ? new NativeJinjaFilterValue("text", value) : convertNativeJinjaFilterValue(value, "text"),
+      this.yamlNativeCaptures ? new NativeJinjaFilterValue("text", value) : value,
     );
     this.environment.addFilter("as_bool", (value: unknown) =>
-      this.yamlNativeCaptures ? new NativeJinjaFilterValue("bool", value) : convertNativeJinjaFilterValue(value, "bool"),
+      this.yamlNativeCaptures ? new NativeJinjaFilterValue("bool", value) : value,
     );
     this.environment.addFilter("as_number", (value: unknown) =>
-      this.yamlNativeCaptures ? new NativeJinjaFilterValue("number", value) : convertNativeJinjaFilterValue(value, "number"),
+      this.yamlNativeCaptures ? new NativeJinjaFilterValue("number", value) : value,
     );
     this.environment.addFilter("__dbt_native_yaml_capture", (value: unknown, marker: unknown) => {
       if (typeof marker !== "string") return value;

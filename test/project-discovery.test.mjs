@@ -194,7 +194,7 @@ test("discovers singular tests and generic test definitions in configured test p
     await write("quality/finance/positive_orders.sql", "select * from {{ ref('orders') }} where id < 0");
     await write("quality/generic/positive.sql", "{% test positive(model, column_name) %}select * from {{ model }} where {{ column_name }} < 0{% endtest %}");
     const discovered = await discover({ models: [{ name: "orders", columns: [{ name: "id", data_tests: ["positive"] }] }] });
-    const singular = discovered.nodes.find((node) => node.uniqueId === "test.analytics.finance.positive_orders");
+    const singular = discovered.nodes.find((node) => node.uniqueId === "test.analytics.positive_orders");
     assert.ok(singular);
     assert.equal(singular.testType, "singular");
     assert.equal(singular.config.severity, "warn");
@@ -487,7 +487,7 @@ test("discovers snapshot blocks with inherited settings and validates duplicate 
     };
     const result = await discover(properties);
     const history = result.nodes.find((node) => node.name === "orders_history");
-    assert.equal(history.uniqueId, "snapshot.analytics.sales.orders_history");
+    assert.equal(history.uniqueId, "snapshot.analytics.orders_history");
     assert.equal(history.schema, "history");
     assert.equal(history.alias, "orders_archive");
     assert.equal(history.description, "Order history");
@@ -515,7 +515,7 @@ test("discovers analysis files with legacy and corrected names and inherited set
     await write("dbt_project.yml", config);
     const legacy = await discover(properties);
     const old = legacy.nodes.find((node) => node.name === "revenue");
-    assert.equal(old.uniqueId, "analysis.analytics.queries.finance.revenue");
+    assert.equal(old.uniqueId, "analysis.analytics.revenue");
     assert.equal(old.description, "Revenue");
     assert.ok(old.tags.includes("finance"));
     assert.ok(!legacy.nodes.some((node) => node.name === "hidden" || node.name === "templated"));
@@ -526,7 +526,7 @@ test("discovers analysis files with legacy and corrected names and inherited set
     );
     const corrected = await discover(properties);
     const revenue = corrected.nodes.find((node) => node.name === "revenue");
-    assert.equal(revenue.uniqueId, "analysis.analytics.finance.revenue");
+    assert.equal(revenue.uniqueId, "analysis.analytics.revenue");
     assert.equal(revenue.schema, "finance_schema");
     assert.deepEqual(revenue.tags, ["inherited", "finance"]);
     assert.equal(corrected.nodes.find((node) => node.name === "templated").rawCode, "select {{ 3 }} as revenue");
@@ -1553,6 +1553,7 @@ test("renders accepted values as SQL literals with and without quoting", async (
     });
     const unquoted = await discover(model(false, values));
     const raw = unquoted.nodes.find((node) => node.name === "accepted_ids").rawCode;
+    assert.match(raw, /SELECT DISTINCT .* AS value_field FROM/);
     assert.match(raw, /NOT IN \(NULL, TRUE, FALSE, 12, -2\.5, 1e3, FALSE, NULL\)/);
     const quoted = await discover(model(true, ["O'Brien", 42]));
     assert.match(quoted.nodes.find((node) => node.name === "accepted_ids").rawCode, /NOT IN \('O''Brien', '42'\)/);
@@ -2343,7 +2344,8 @@ test("merges inherited documentation and scalar tags for embedded semantic resou
       }),
     );
     const discovered = await discover({});
-    const model = discovered.nodes.find((node) => node.uniqueId === "model.analytics.finance.finance_orders");
+    const model = discovered.nodes.find((node) => node.uniqueId === "model.analytics.finance_orders");
+    assert.deepEqual(model.fqn, ["analytics", "finance", "finance_orders"]);
     assert.deepEqual(model.config.docs, { show: false, node_color: "red" });
     assert.deepEqual(model.config.meta, { team: "root", owner: "finance", tier: 1 });
     assert.deepEqual(model.tags, ["root", "finance", "model", "property"]);

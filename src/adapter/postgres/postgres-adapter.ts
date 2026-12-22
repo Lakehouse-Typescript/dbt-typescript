@@ -1179,7 +1179,7 @@ export class PostgresAdapter implements DbtAdapter {
     }
   }
 
-  async loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean }): Promise<void> {
+  async loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean; fullRefresh?: boolean }): Promise<void> {
     const config = options.config ?? {};
     const seed = parseSeedCsv(await readFile(options.filePath, "utf8"), config);
     const columnTypes = mapping(config.columnTypes ?? config.column_types);
@@ -1190,24 +1190,67 @@ export class PostgresAdapter implements DbtAdapter {
         typeof explicitType === "string" && explicitType.trim().length > 0 ? explicitType : inferColumnType(seed.rows.map((row) => row[index] ?? ""));
       return { name, type };
     });
-    await this.createSchema(options.relation.schema ?? this.profile?.schema ?? "public");
-    await this.dropRelation(options.relation);
     const relation = this.renderRelation(options.relation);
-    await this.requirePool().query(`CREATE TABLE ${relation} (${columns.map((column) => `${quoteIdentifier(column.name)} ${column.type}`).join(", ")})`);
-    const maxParameters = 60_000;
-    const batchSize = Math.max(1, Math.floor(maxParameters / columns.length));
-    for (let start = 0; !options.empty && start < seed.rows.length; start += batchSize) {
-      const batch = seed.rows.slice(start, start + batchSize);
-      const values: unknown[] = [];
-      const valueRows = batch.map((row) => {
-        const placeholders = row.map((value) => {
-          values.push(nullValues.has(value) ? null : value);
-          return `$${values.length}`;
+    const definitions = columns.map((column) => `${quoteIdentifier(column.name)} ${column.type}`).join(", ");
+    const transaction = this.currentTransactionClient();
+    const client = transaction ?? (await this.connectClient());
+    try {
+      if (!transaction) await client.query("BEGIN");
+      await client.query(`CREATE SCHEMA IF NOT EXISTS ${this.quoteRelationPart(options.relation.schema ?? this.profile?.schema ?? "public", "schema")}`);
+      const existing = await client.query<{ relkind: string }>(
+        "SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass($1) LIMIT 1", [relation],
+      );
+      const kind = existing.rows[0]?.relkind;
+      let recreate = kind !== "r" && kind !== "p";
+      if (!recreate && options.fullRefresh) {
+        const stage = quoteIdentifier("__dbt_seed_" + randomUUID().replaceAll("-", ""));
+        await client.query(`CREATE TEMP TABLE ${stage} (${definitions}) ON COMMIT DROP`);
+        const matching = await client.query<{ matches: boolean }>(
+          `WITH old_columns AS (
+            SELECT attnum, attname, atttypid, atttypmod FROM pg_attribute
+            WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped
+          ), new_columns AS (
+            SELECT attnum, attname, atttypid, atttypmod FROM pg_attribute
+            WHERE attrelid = to_regclass($2) AND attnum > 0 AND NOT attisdropped
+          )
+          SELECT NOT EXISTS (
+            (SELECT * FROM old_columns EXCEPT SELECT * FROM new_columns)
+            UNION ALL (SELECT * FROM new_columns EXCEPT SELECT * FROM old_columns)
+          ) AS matches`, [relation, stage],
+        );
+        recreate = matching.rows[0]?.matches !== true;
+        await client.query(`DROP TABLE ${stage}`);
+      }
+      if (recreate) {
+        if (kind) {
+          const objectType = kind === "m" ? "MATERIALIZED VIEW" : kind === "v" ? "VIEW" : kind === "f" ? "FOREIGN TABLE" : "TABLE";
+          await client.query(`DROP ${objectType} IF EXISTS ${relation}`);
+        }
+        await client.query(`CREATE TABLE ${relation} (${definitions})`);
+      } else {
+        await client.query(`TRUNCATE TABLE ${relation}`);
+      }
+      const maxParameters = 60_000;
+      const batchSize = Math.max(1, Math.floor(maxParameters / columns.length));
+      for (let start = 0; !options.empty && start < seed.rows.length; start += batchSize) {
+        const batch = seed.rows.slice(start, start + batchSize);
+        const values: unknown[] = [];
+        const valueRows = batch.map((row) => {
+          const placeholders = row.map((value) => {
+            values.push(nullValues.has(value) ? null : value);
+            return `$${values.length}`;
+          });
+          return `(${placeholders.join(", ")})`;
         });
-        return `(${placeholders.join(", ")})`;
-      });
-      const names = columns.map((column) => quoteIdentifier(column.name)).join(", ");
-      await this.requirePool().query(`INSERT INTO ${relation} (${names}) VALUES ${valueRows.join(", ")}`, values);
+        const names = columns.map((column) => quoteIdentifier(column.name)).join(", ");
+        await client.query(`INSERT INTO ${relation} (${names}) VALUES ${valueRows.join(", ")}`, values);
+      }
+      if (!transaction) await client.query("COMMIT");
+    } catch (error) {
+      if (!transaction) await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      if (!transaction) client.release();
     }
   }
 

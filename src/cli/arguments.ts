@@ -754,9 +754,14 @@ export function parseArguments(args: string[]): CliArguments {
     const option = optionName === "-l" && output.command === "state" ? "stateLogFile" : VALUE_OPTIONS.get(optionName);
     if (option) {
       const inlineValue = equalsIndex > 0 ? arg.slice(equalsIndex + 1) : undefined;
-      const value = inlineValue ?? args[index + 1];
+      let value = inlineValue ?? args[index + 1];
       if (!value || (inlineValue === undefined && value.startsWith("--"))) throw new DbtError(`Option ${optionName} requires a value`, { code: "CLI_USAGE" });
       if (inlineValue === undefined) index += 1;
+      if (commandFound && (option === "select" || option === "exclude")) {
+        while (index + 1 < args.length && !args[index + 1]!.startsWith("-")) {
+          value += ` ${args[++index]!}`;
+        }
+      }
       if (option === "warnErrorOptions") {
         output.warnErrorOptions = parseWarnErrorOptions(value, optionName);
       } else if (option === "vars" || option === "macroArgs") {

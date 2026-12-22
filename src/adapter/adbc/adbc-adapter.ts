@@ -2057,7 +2057,7 @@ export class AdbcAdapter implements DbtAdapter {
     }
   }
 
-  async loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean }): Promise<void> {
+  async loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean; fullRefresh?: boolean }): Promise<void> {
     const config = options.config ?? {};
     const exasolTimestampFormat = stringValue(this.profile?.target.timestamp_format ?? this.profile?.target.timestampFormat);
     const seed = parseSeedCsv(await readFile(options.filePath, "utf8"), config);
@@ -2095,8 +2095,10 @@ export class AdbcAdapter implements DbtAdapter {
     }
     const athenaSeedCtasOptions = athenaSeedByS3 ? await this.modelMaterialization.athenaCtasOptions(options.relation, config) : undefined;
     await this.createSchema(options.relation.schema ?? this.profile?.schema ?? "default");
-    await this.dropRelation(options.relation, config);
     const relation = this.renderRelation(options.relation);
+    const reuseTable = this.type !== "athena" && !options.fullRefresh && (await this.getRelationMetadata(options.relation))?.type === "table";
+    if (reuseTable) await this.execute(`TRUNCATE TABLE ${relation}`);
+    else await this.dropRelation(options.relation, config);
     const definitions = columns.map((column) => `${this.quote(column.name)} ${column.type}`).join(", ");
     if (athenaSeedByS3) {
       await this.loadAthenaSeedFromS3({
@@ -2118,7 +2120,7 @@ export class AdbcAdapter implements DbtAdapter {
       } else {
         await this.execute(`CREATE EXTERNAL TABLE ${relation} (${definitions}) STORED AS PARQUET LOCATION ${stringLiteral(location)}`);
       }
-    } else {
+    } else if (!reuseTable) {
       const tableOptions = this.type === "bigquery" ? this.bigQueryResourceTagsConfig(config) : "";
       await this.execute(`CREATE TABLE ${relation} (${definitions})${tableOptions}`);
     }

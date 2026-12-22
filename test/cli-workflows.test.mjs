@@ -1554,21 +1554,27 @@ test("exposes default and configured stored failure locations to end hooks", asy
   });
 });
 
-test("keeps documentation hooks separate from built relation schemas", async (t) => {
+test("runs project hooks for builds and skips them for compile and documentation", async (t) => {
   for (const method of ["log", "warn", "error"]) t.mock.method(console, method, () => {});
   const tables = [];
   t.mock.method(console, "table", (rows) => tables.push(rows));
   await fixture(async ({ invoke, projectDirectory }) => {
     const projectFile = path.join(projectDirectory, "dbt_project.yml");
     const project = await readFile(projectFile, "utf8");
-    const hook = "create or replace table docs_hook_audit as select " + "'{{ schemas | join(',') }}' as schemas, {{ results | length }} as result_count";
+    const hook = "create or replace table docs_hook_audit as select 1 as count";
     await writeFile(projectFile, project + "\non-run-end:\n  - " + JSON.stringify(hook) + "\n");
 
+    const compiled = await invoke(["compile"]);
+    assert.equal(compiled.exitCode, 0, compiled.exception?.message);
     const docs = await invoke(["docs", "generate"]);
     assert.equal(docs.exitCode, 0, docs.exception?.message);
-    const shown = await invoke(["show", "--inline", "select * from docs_hook_audit"]);
+    const shown = await invoke(["show", "--inline", "select count(*)::integer as count from information_schema.tables where table_name = 'docs_hook_audit'"]);
     assert.equal(shown.exitCode, 0, shown.exception?.message);
-    assert.deepEqual(tables.at(-1), [{ schemas: "", result_count: 4 }]);
+    assert.deepEqual(tables.at(-1), [{ count: 0 }]);
+    const run = await invoke(["run", "--select", "orders"]);
+    assert.equal(run.exitCode, 0, run.exception?.message);
+    assert.equal((await invoke(["show", "--inline", "select * from docs_hook_audit"])).exitCode, 0);
+    assert.deepEqual(tables.at(-1), [{ count: 1 }]);
   });
 });
 
@@ -3837,7 +3843,7 @@ test("generates documentation without a profile and preserves compiled dependenc
   });
 });
 
-test("requires a profile for documentation hooks and reuses artifacts without compiling", async (t) => {
+test("generates documentation without running hooks and reuses artifacts", async (t) => {
   for (const method of ["log", "warn", "error", "table"]) t.mock.method(console, method, () => {});
   await fixture(async ({ invoke, projectDirectory, profilesDirectory }) => {
     const run = (args) => invoke(args, { sendAnonymousUsageStats: false });
@@ -3845,10 +3851,9 @@ test("requires a profile for documentation hooks and reuses artifacts without co
     const project = await readFile(projectFile, "utf8");
     await rm(path.join(profilesDirectory, "profiles.yml"));
     for (const phase of ["on-run-start", "on-run-end"]) {
-      await writeFile(projectFile, `${project}${phase}: ["select 1"]\n`);
+      await writeFile(projectFile, `${project}${phase}: ["select * from missing_hook_table"]\n`);
       const generated = await run(["docs", "generate"]);
-      assert.equal(generated.exception?.code, "PROFILE_REQUIRED", phase);
-      assert.match(generated.exception.message, new RegExp(phase));
+      assert.equal(generated.exitCode, 0, generated.exception?.message ?? phase);
     }
     await writeFile(projectFile, project);
     const generated = await run(["docs", "generate"]);
@@ -3985,7 +3990,7 @@ test("previews analyses and singular tests without treating them as relations", 
     await writeFile(path.join(projectDirectory, "analyses", "order_summary.sql"), "select 7 as total");
     await writeFile(path.join(projectDirectory, "tests", "order_check.sql"), "select 9 as invalid_id");
     for (const [name, type, uniqueId, limit, rows] of [
-      ["order_summary", "analysis", "analysis.workflow.analyses.order_summary", "1", 1],
+      ["order_summary", "analysis", "analysis.workflow.order_summary", "1", 1],
       ["order_check", "test", "test.workflow.order_check", "0", 0],
     ]) {
       const result = await invoke(["show", "--select", name, "--resource-type", type, "--limit", limit]);
@@ -4116,7 +4121,6 @@ test("exposes built relation schemas only for executing commands", async (t) => 
     const shown = await invoke(["show", "--inline", "select * from hook_events order by command"]);
     assert.equal(shown.exitCode, 0, shown.exception?.message);
     assert.deepEqual(tables[0], [
-      { command: "compile", schemas: "", pairs: 0, results: 1, kind: "model" },
       { command: "run", schemas: "main,main_sales", pairs: 2, results: 1, kind: "model" },
     ]);
   });

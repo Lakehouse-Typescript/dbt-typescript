@@ -238,6 +238,7 @@ test("records anonymous usage locally and honors opt out", async () =>
           projectRoot: root,
           profilesDirectory: root,
           invocationStartedAt: new Date("2025-01-01T00:00:00Z"),
+          sendAnonymousUsageStats: true,
         };
         let restore = beginAnonymousUsageTelemetry(options);
         try {
@@ -279,7 +280,10 @@ test("resolves invocation IDs and optional export endpoints", async () => {
 test("applies anonymous usage settings in precedence order", async () =>
   workspace(async (root) => {
     const cases = [
-      [{}, {}, {}, true],
+      [{}, {}, {}, false],
+      [{}, { sendAnonymousUsageStats: true }, {}, true],
+      [{ DBT_ENGINE_SEND_ANONYMOUS_USAGE_STATS: "yes" }, {}, {}, true],
+      [{}, {}, { projectFlags: { send_anonymous_usage_stats: true } }, true],
       [{ DBT_ENGINE_SEND_ANONYMOUS_USAGE_STATS: "OFF" }, {}, { projectFlags: { send_anonymous_usage_stats: true } }, false],
       [{ DBT_ENGINE_SEND_ANONYMOUS_USAGE_STATS: "yes" }, { sendAnonymousUsageStats: false }, {}, false],
       [{ DBT_ENGINE_SEND_ANONYMOUS_USAGE_STATS: "unknown" }, {}, { projectFlags: { SEND_ANONYMOUS_USAGE_STATS: false } }, false],
@@ -393,7 +397,7 @@ test("encodes anonymous usage batches and reports failed delivery", async (t) =>
           restore();
         }
         status = 503;
-        restore = beginAnonymousUsageTelemetry(options);
+        restore = beginAnonymousUsageTelemetry({ ...options, sendAnonymousUsageStats: true });
         try {
           await assert.rejects(finishAnonymousUsageTelemetry(1), /HTTP 503/);
         } finally {

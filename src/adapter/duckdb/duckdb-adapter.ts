@@ -1088,6 +1088,7 @@ export class DuckDbAdapter implements DbtAdapter {
   private defaultDatabaseName = "memory";
   private projectQuotingPolicy: Readonly<Record<string, boolean | null>> = {};
   private currentTargetCapabilities = duckDbDefaultCapabilities(false, false);
+  private transactionActive = false;
   private contractConstraintRelation: RelationParts | undefined;
   private readonly catalogCapabilities = new Map<string, DuckDbCatalogCapabilities>();
   private readonly duckLakeCatalogs = new Set<string>();
@@ -1125,9 +1126,10 @@ export class DuckDbAdapter implements DbtAdapter {
   }
 
   private async withCatalogTransaction<T>(relation: RelationParts, action: () => Promise<T>): Promise<T> {
-    if (!this.capabilitiesFor(relation).supportsTransactions) return action();
+    if (!this.capabilitiesFor(relation).supportsTransactions || this.transactionActive) return action();
     const connection = this.requireConnection();
     await connection.run("BEGIN TRANSACTION");
+    this.transactionActive = true;
     try {
       const result = await action();
       await connection.run("COMMIT");
@@ -1135,6 +1137,8 @@ export class DuckDbAdapter implements DbtAdapter {
     } catch (error) {
       await connection.run("ROLLBACK").catch(() => undefined);
       throw error;
+    } finally {
+      this.transactionActive = false;
     }
   }
 
@@ -1509,6 +1513,7 @@ export class DuckDbAdapter implements DbtAdapter {
     this.pythonModelAbortController = undefined;
     this.connection?.disconnectSync();
     this.connection = undefined;
+    this.transactionActive = false;
     this.instance?.closeSync();
     this.instance = undefined;
     this.externalRoot = undefined;
@@ -1538,31 +1543,37 @@ export class DuckDbAdapter implements DbtAdapter {
   async beginTransaction(): Promise<void> {
     if (!this.currentTargetCapabilities.supportsTransactions) return;
     await this.requireConnection().run("BEGIN TRANSACTION");
+    this.transactionActive = true;
   }
 
   async commitTransaction(): Promise<void> {
     if (!this.currentTargetCapabilities.supportsTransactions) return;
-    await this.requireConnection().run("COMMIT");
+    try { await this.requireConnection().run("COMMIT"); }
+    finally { this.transactionActive = false; }
   }
 
   async rollbackTransaction(): Promise<void> {
     if (!this.currentTargetCapabilities.supportsTransactions) return;
-    await this.requireConnection().run("ROLLBACK");
+    try { await this.requireConnection().run("ROLLBACK"); }
+    finally { this.transactionActive = false; }
   }
 
   async beginTransactionForRelation(relation: RelationParts): Promise<void> {
     if (!this.capabilitiesFor(relation).supportsTransactions) return;
     await this.requireConnection().run("BEGIN TRANSACTION");
+    this.transactionActive = true;
   }
 
   async commitTransactionForRelation(relation: RelationParts): Promise<void> {
     if (!this.capabilitiesFor(relation).supportsTransactions) return;
-    await this.requireConnection().run("COMMIT");
+    try { await this.requireConnection().run("COMMIT"); }
+    finally { this.transactionActive = false; }
   }
 
   async rollbackTransactionForRelation(relation: RelationParts): Promise<void> {
     if (!this.capabilitiesFor(relation).supportsTransactions) return;
-    await this.requireConnection().run("ROLLBACK");
+    try { await this.requireConnection().run("ROLLBACK"); }
+    finally { this.transactionActive = false; }
   }
 
   async execute(sql: string, options: { fetch?: boolean } = {}): Promise<QueryResult> {
@@ -2428,9 +2439,7 @@ export class DuckDbAdapter implements DbtAdapter {
     }
   }
 
-  async loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean }): Promise<void> {
-    await this.createSchema(options.relation.schema ?? "main", options.relation.database ?? this.defaultDatabaseName);
-    await this.dropRelation(options.relation);
+  async loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean; fullRefresh?: boolean }): Promise<void> {
     const relation = this.renderRelation(options.relation);
     const config = options.config ?? {};
     const header = config.header === false ? "false" : "true";
@@ -2458,9 +2467,26 @@ export class DuckDbAdapter implements DbtAdapter {
         }
       }
       const emptyFilter = options.empty ? " WHERE FALSE" : "";
-      await this.requireConnection().run(
-        `CREATE TABLE ${relation} AS SELECT * FROM read_csv_auto(${quoteLiteral(seedPath)}, ${readOptions.join(", ")})${emptyFilter}`,
-      );
+      const select = `SELECT * FROM read_csv_auto(${quoteLiteral(seedPath)}, ${readOptions.join(", ")})${emptyFilter}`;
+      await this.withCatalogTransaction(options.relation, async () => {
+        await this.createSchema(options.relation.schema ?? "main", options.relation.database ?? this.defaultDatabaseName);
+        const metadata = await this.getRelationMetadata(options.relation);
+        let recreate = metadata?.type !== "table";
+        if (!recreate && options.fullRefresh) {
+          const connection = this.requireConnection();
+          const current = await (await connection.runAndReadAll(`DESCRIBE SELECT * FROM ${relation}`)).getRowsJS();
+          const incoming = await (await connection.runAndReadAll(`DESCRIBE ${select}`)).getRowsJS();
+          const shape = (rows: unknown[][]) => JSON.stringify(rows.map((row) => [row[0], row[1]]));
+          recreate = shape(current) !== shape(incoming);
+        }
+        if (recreate) {
+          if (metadata) await this.dropRelation(options.relation);
+          await this.requireConnection().run(`CREATE TABLE ${relation} AS ${select}`);
+        } else {
+          await this.requireConnection().run(`DELETE FROM ${relation}`);
+          if (!options.empty) await this.requireConnection().run(`INSERT INTO ${relation} BY NAME ${select}`);
+        }
+      });
     } finally {
       if (temporarySeedPath) await rm(temporarySeedPath, { force: true });
     }

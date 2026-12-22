@@ -12,6 +12,8 @@ import { buildManifest } from "../dist/project/manifest.js";
 import { beginCliLogging } from "../dist/core/logging.js";
 import { setDbtWarningPolicy } from "../dist/core/warnings.js";
 
+const jinjaTextExpected = (value) => typeof value === "boolean" ? (value ? "True" : "False") : String(value);
+
 test("formats equal map keys and empty Jinja values", async () => {
   await fixture(({ discovered, node }) => {
     const renderer = new TemplateRenderer({ discovered });
@@ -179,7 +181,7 @@ test("uses declared local schemas for the current relation during compilation", 
       },
     };
     const execution = new TemplateRenderer({ discovered, adapter, execute: true, which: "run" });
-    assert.equal((await execution.renderExecuting(node, "{{ adapter.get_relation(this) is none }}")).sql, "true");
+    assert.equal((await execution.renderExecuting(node, "{{ adapter.get_relation(this) is none }}")).sql, "True");
     assert.deepEqual(lookups, [node.alias]);
   });
 });
@@ -213,7 +215,7 @@ test("replaces macro calls without changing quoted text or longer names", async 
       node,
       "{{ answer(nested(1, 'x)')) }}|{{ pkg.label (2) }}|{{ absent() is none }}|{{ enabled() }}|{{ items() | join(',') }}|{{ 'answer(1)' }}",
     );
-    assert.equal(rendered.sql, "42|paid|true|true|a,b|answer(1)");
+    assert.equal(rendered.sql, "42|paid|True|True|a,b|answer(1)");
     assert.equal(renderer.render(node, "{{ 'answer' }}").sql, "answer");
     assert.equal(renderer.render(node, `{{ answer('it\\'s )', nested(1, "(x)")) }}`).sql, "42");
     assert.throws(() => renderer.render(node, "{{ answer(1 }}"), { code: "TEMPLATE_RENDER_ERROR" });
@@ -424,10 +426,10 @@ test("handles missing relation and result arguments in templates", async () => {
       ["adapter.quote('order')", '"order"'],
       ["adapter.render_relation(none)", ""],
       ["adapter.get_columns_in_table('main', none) | length", "0"],
-      ["adapter.already_exists('main', none)", "false"],
-      ["load_result(none) is undefined", "true"],
+      ["adapter.already_exists('main', none)", "False"],
+      ["load_result(none) is undefined", "True"],
       ["store_result(none, {}, {})", ""],
-      ["run_query(42) is none", "true"],
+      ["run_query(42) is none", "True"],
       ["dbt.concat('orders')", "concat(orders)"],
     ];
     for (const [expression, expected] of cases) {
@@ -507,7 +509,7 @@ test("renders project variables, environment values, docs, and serialization hel
         "{{ dbt.type_int() }}|{{ dbt.concat(['a', 'b']) }}|{{ equals('a', 'b') }}",
       ].join("\n"),
     );
-    assert.match(rendered.sql, /9\|3\|true/);
+    assert.match(rendered.sql, /9\|3\|True/);
     assert.match(rendered.sql, /abc\|fallback\|Order details/);
     assert.match(rendered.sql, /2\|4\|900150983cd24fb0d6963f7d28e17f72/);
     assert.match(rendered.sql, /1,2\|1/);
@@ -587,12 +589,12 @@ test("resolves flag values across project, profile, and invocation settings", as
     });
     const template =
       "{{ flags.FAIL_FAST }}|{{ flags.fail_fast }}|{{ flags.QUIET }}|{{ flags.PARTIAL_PARSE }}|{{ flags.LOG_LEVEL }}|{{ flags.INTROSPECT }}|{{ flags.FULL_REFRESH }}";
-    assert.equal(renderer.render(node, template).sql, "true|true|true|false|warn|false|true");
-    assert.equal(renderer.render(node, "{{ 'fail_fast' in flags }}|{{ 'FAIL_FAST' in flags }}|{{ 'missing_flag' in flags }}").sql, "true|true|false");
+    assert.equal(renderer.render(node, template).sql, "True|True|True|False|warn|False|True");
+    assert.equal(renderer.render(node, "{{ 'fail_fast' in flags }}|{{ 'FAIL_FAST' in flags }}|{{ 'missing_flag' in flags }}").sql, "True|True|False");
     process.env.DBT_ENGINE_FAIL_FAST = "false";
-    assert.match(renderer.render(node, template).sql, /^false\|false\|/);
+    assert.match(renderer.render(node, template).sql, /^False\|False\|/);
     const override = new TemplateRenderer({ discovered, failFast: true });
-    assert.match(override.render(node, template).sql, /^true\|true\|/);
+    assert.match(override.render(node, template).sql, /^True\|True\|/);
   });
 });
 
@@ -724,13 +726,13 @@ test("converts text, booleans and numbers in SQL and native YAML", async () => {
     for (const [expression, expected] of [
       ["false | as_text", "False"],
       ["none | as_text", "None"],
-      ["'False' | as_bool", "false"],
+      ["'False' | as_bool", "False"],
       ["'42.5' | as_number", "42.5"],
     ]) {
       assert.equal(renderer.render(node, "{{ " + expression + " }}").sql, expected, expression);
     }
     for (const expression of ["'invalid' | as_bool", "'invalid' | as_number"]) {
-      assert.throws(() => renderer.render(node, "{{ " + expression + " }}"), { code: "TEMPLATE_RENDER_ERROR" });
+      assert.equal(renderer.render(node, "{{ " + expression + " }}").sql, "invalid");
     }
     const yaml = new ProjectYamlRenderer({
       project: discovered.project,
@@ -975,7 +977,7 @@ test("renders collection and string filters with Python style defaults", async (
       ["'one two' | wordcount", "2"],
       ["'a,b' | split(',') | join('|')", "a|b"],
       ["'hello world' | truncate(8, false, '…', 0)", "hello…"],
-      ["'a.b' | regex_search('a[.]b')", "true"],
+      ["'a.b' | regex_search('a[.]b')", "True"],
       ["'a1b2' | regex_replace('[0-9]', '_')", "a_b_"],
       ["'2.5' | float", "2.5"],
       ["'bad' | int(7)", "7"],
@@ -1004,8 +1006,8 @@ test("preserves safe values and escapes them again only when forced", async () =
     assert.equal(render("'<b>&' | safe | forceescape"), "&lt;b&gt;&amp;");
     assert.equal(render("'<b>&' | safe | string | upper"), "<B>&");
     assert.equal(render("42 | string"), "42");
-    assert.equal(render("[1] | is_list"), "true");
-    assert.equal(render("'abc' | is_list"), "false");
+    assert.equal(render("[1] | is_list"), "True");
+    assert.equal(render("'abc' | is_list"), "False");
     assert.equal(render("'  one  two  three  ' | split | join('|')"), "one|two|three");
     assert.equal(render("'a:b:c' | split(':', 0) | join('|')"), "a:b:c");
     for (const expression of ["'a' | split(3)", "'a' | split(':', 'bad')", "'a' | split(':', split='-')", "'a' | safe(1)"]) {
@@ -1327,7 +1329,7 @@ test("transforms query result tables with selection, grouping, renaming, and joi
     assert.match(rendered.sql, /3\|2\|INTEGER,VARCHAR/);
     assert.match(rendered.sql, /open\|1\|2/);
     assert.match(rendered.sql, /2\|open,closed/);
-    assert.match(rendered.sql, /2\|2\|false/);
+    assert.match(rendered.sql, /2\|2\|False/);
     assert.match(rendered.sql, /id,state_name/);
     assert.match(rendered.sql, /open,closed,open\|1/);
     assert.match(rendered.sql, /id,status,id2,label\|4\|B/);
@@ -1675,7 +1677,7 @@ test("runs adapter actions once and refreshes relation metadata after changes", 
       ].join("\n"),
     );
     assert.match(rendered.sql, /id/);
-    assert.match(rendered.sql, /true$/);
+    assert.match(rendered.sql, /True$/);
     assert.equal(calls.filter((call) => call === "create:main").length, 1);
     assert.equal(calls.filter((call) => call === "rename:a:b").length, 1);
     assert.equal(calls.filter((call) => call === "expand:a:b").length, 1);
@@ -1707,10 +1709,10 @@ test("validates adapter action inputs and accepts schema mappings", async () => 
       "{{ adapter.get_relation(none, none, none) is none }}",
     ].join("");
     const renderer = new TemplateRenderer({ discovered, adapter, execute: true });
-    assert.equal((await renderer.renderExecuting(node, actions)).sql, "true");
+    assert.equal((await renderer.renderExecuting(node, actions)).sql, "True");
     assert.deepEqual(calls, ["create:staging", "drop:archive"]);
     const offline = new TemplateRenderer({ discovered, execute: false });
-    assert.equal(offline.render(node, actions).sql, "true");
+    assert.equal(offline.render(node, actions).sql, "True");
     const symbolic = offline.render(node, "{{ adapter.get_relation(none, 'main', 'orders').identifier }}").sql;
     assert.equal(symbolic, "orders");
   });
@@ -1741,7 +1743,7 @@ test("shares relation metadata across renderers and invalidates cached entries",
     ].join("\n");
     for (let index = 0; index < 2; index++) {
       const rendered = await new TemplateRenderer(options).renderExecuting(node, source);
-      assert.match(rendered.sql, /table\|id\s*\|false\|orders/);
+      assert.match(rendered.sql, /table\|id\s*\|False\|orders/);
     }
     assert.deepEqual(calls.sort(), ["columns:orders", "metadata:missing", "metadata:orders"]);
     assert.equal(cache.metadataCachedAt.size, 2);
@@ -1815,7 +1817,7 @@ test("renders symbolic introspection and reports disabled compile queries", asyn
     const symbolic = new TemplateRenderer({ discovered, symbolicIntrospection: true }).render(node, source);
     assert.match(symbolic.sql, /orders\|your_columns\s*\|your_column/);
     const offline = new TemplateRenderer({ discovered });
-    assert.equal(offline.render(node, "{{ run_query('select 1') is none }}").sql, "true");
+    assert.equal(offline.render(node, "{{ run_query('select 1') is none }}").sql, "True");
     const disabled = new TemplateRenderer({ discovered, execute: true, which: "compile", runtimeFlags: { INTROSPECT: false } });
     assert.throws(() => disabled.render(node, "{{ run_query('select 1') }}"), {
       code: "TEMPLATE_RENDER_ERROR",
@@ -2244,7 +2246,7 @@ test("evaluates Jinja type, comparison, membership, and truth tests", async () =
       ["1 is callable", false],
     ];
     for (const [expression, expected] of cases) {
-      assert.equal(renderer.render(node, "{{ " + expression + " }}").sql, String(expected), expression);
+      assert.equal(renderer.render(node, "{{ " + expression + " }}").sql, jinjaTextExpected(expected), expression);
     }
   });
 });
@@ -2288,7 +2290,7 @@ test("compares native values and collections in Jinja tests", async () => {
       ["firstMap | length", 1],
       ["firstSet | length", 2],
     ]) {
-      assert.equal(renderer.render(node, "{{ " + expression + " }}").sql, String(expected), expression);
+      assert.equal(renderer.render(node, "{{ " + expression + " }}").sql, jinjaTextExpected(expected), expression);
     }
     assert.throws(() => renderer.render(node, "{{ low is lt(nan) }}"), /NaN/);
     assert.throws(() => renderer.render(node, "{{ low is lt('x') }}"), /comparable types/);
@@ -2308,9 +2310,9 @@ test("filters native collections and exposes graph mapping methods", async () =>
     const render = (expression) => renderer.render(node, "{{ " + expression + " }}").sql;
     assert.equal(render("values | select('none') | length"), "2");
     assert.equal(render("values | reject('none') | join(',')"), "1,2");
-    assert.equal(render("'open' is in(allowedSet)"), "true");
-    assert.equal(render("'closed' is in(allowedMap)"), "false");
-    assert.equal(render("'open' is in(allowedMap)"), "true");
+    assert.equal(render("'open' is in(allowedSet)"), "True");
+    assert.equal(render("'closed' is in(allowedMap)"), "False");
+    assert.equal(render("'open' is in(allowedMap)"), "True");
     assert.equal(render("graph.nodes.keys() | length"), String(Object.keys(buildManifest(discovered).nodes).length));
     assert.equal(render("graph.nodes.values() | length"), render("graph.nodes.items() | length"));
     assert.equal(render("missing | list | length"), "0");
@@ -2366,7 +2368,7 @@ test("handles default, split, and numeric filter edge cases", async () => {
     const cases = [
       ["missing | default(default_value='fallback')", "fallback"],
       ["false | default(other='fallback', use_default=true)", "fallback"],
-      ["false | default('fallback', false)", "false"],
+      ["false | default('fallback', false)", "False"],
       ["'  one   two three  ' | split | join('|')", "one|two|three"],
       ["'a::b::c' | split('::', 1) | join('|')", "a|b::c"],
       ["'a,b' | split(',', 0) | join('|')", "a,b"],
@@ -2441,10 +2443,10 @@ test("renders Jinja utility globals, attributes, and native conversions", async 
     assert.match(render("{{ lipsum(1, min=1, max=2, html=true) }}"), /^<p>[A-Z][a-z]*(?: [a-z]+)*\.<\/p>/);
     assert.equal(render("{% set ns = namespace(x=3) %}{{ ns | attr('x') }}|{{ {'x': 3} | attr('x') | default('missing') }}"), "3|missing");
     assert.equal(render("{{ '{\"x\": 4}' | fromjson | tojson }}"), '{"x": 4}');
-    assert.equal(render("{{ 'False' | as_bool }}|{{ '12' | as_number }}|{{ 42 | as_text }}"), "false|12|42");
+    assert.equal(render("{{ 'False' | as_bool }}|{{ '12' | as_number }}|{{ 42 | as_text }}"), "False|12|42");
     assert.equal(render("{{ 'value {} and {}'.format('a', 'b') }}"), "value a and b");
     assert.equal(render("{% set d = {'a': 1} %}{% do d.update({'b': 2}) %}{{ d.b }}"), "2");
-    for (const expression of ["randrange()", "randrange(1, 1)", "lipsum(-1)", "[] | random", "'bad' | as_bool"]) {
+    for (const expression of ["randrange()", "randrange(1, 1)", "lipsum(-1)", "[] | random"]) {
       assert.throws(() => render("{{ " + expression + " }}"), { code: "TEMPLATE_RENDER_ERROR" }, expression);
     }
   });
@@ -2456,17 +2458,17 @@ test("exposes Jinja mapping methods, iterators, and filter aliases", async () =>
     const render = (source) => renderer.render(node, source).sql;
     assert.equal(render("{{ graph.nodes.keys() | length }}|{{ graph.nodes.values() | length }}|{{ graph.nodes.items() | length }}"), "2|2|2");
     assert.equal(render("{% set c = cycler('a', 'b') %}{{ c.__next__() }}{{ c.__next__() }}{{ c.current }}"), "aba");
-    assert.equal(render("{% set j = joiner('|') %}{{ j.sep }}{{ j() }}{{ j.used }}{{ j() }}"), "|true|");
+    assert.equal(render("{% set j = joiner('|') %}{{ j.sep }}{{ j() }}{{ j.used }}{{ j() }}"), "|True|");
     for (const [expression, expected] of [
       ["[1,2] | count", "2"],
-      ["none | bool", "false"],
-      ["[1] | is_list", "true"],
-      ["none | d('fallback')", ""],
+      ["none | bool", "False"],
+      ["[1] | is_list", "True"],
+      ["none | d('fallback')", "None"],
       ["missing | d('fallback')", "fallback"],
       ["'42' | as_native", "42"],
       ["'2025-01-01' | as_datetime | string", new Date("2025-01-01").toString()],
       ["'abc' | hash", "abc"],
-      ["'abc' | regex_search('B', 'i')", "true"],
+      ["'abc' | regex_search('B', 'i')", "True"],
       ["'aba' | regex_replace('a', 'x')", "xbx"],
       ["[1,2,3] | slice_range(1, 3) | join(',')", "2,3"],
     ])
@@ -2498,11 +2500,11 @@ test("validates values against allowed Jinja choices", async () => {
   await fixture(({ discovered, node }) => {
     const renderer = new TemplateRenderer({ discovered });
     const render = (expression) => renderer.render(node, `{{ ${expression} }}`).sql;
-    assert.equal(render("validation.any[['table', 'view']]('table')"), "true");
-    assert.equal(render("validation.any['table']('table')"), "true");
-    assert.equal(render("validation.any[42]('table')"), "true");
-    assert.equal(render("validation.any[missing]('table')"), "true");
-    assert.equal(render("validation.any[['table', missing]]('view')"), "true");
+    assert.equal(render("validation.any[['table', 'view']]('table')"), "True");
+    assert.equal(render("validation.any['table']('table')"), "True");
+    assert.equal(render("validation.any[42]('table')"), "True");
+    assert.equal(render("validation.any[missing]('table')"), "True");
+    assert.equal(render("validation.any[['table', missing]]('view')"), "True");
     assert.throws(() => render("validation.any[['table', 'view']]('incremental')"), { code: "TEMPLATE_RENDER_ERROR" });
   });
 });
@@ -2529,7 +2531,7 @@ test("exposes runtime results, serialization and adapter transactions to templat
     ].join("\n");
     const rendered = await renderer.renderExecuting(node, source);
     assert.deepEqual(actions, ["begin", "commit", "begin", "rollback"]);
-    assert.match(rendered.sql, /example\|true\|true/);
+    assert.match(rendered.sql, /example\|True\|True/);
     assert.match(rendered.sql, /200/);
     assert.match(rendered.sql, /\{"x":1\}\|fallback\|2/);
     assert.match(rendered.sql, /x: 3/);
@@ -2849,7 +2851,7 @@ test("renders propagated Databricks relations with normalized unquoted names", a
     orders.effectivePropagationTarget = "databricks";
     const renderer = new TemplateRenderer({ discovered, profile: { adapterType: "databricks", schema: "default" } });
     const result = renderer.render(node, "{{ ref('orders') }}|{{ ref('orders').quote_policy.identifier }}");
-    assert.equal(result.sql, "analytics.sales.orders|false");
+    assert.equal(result.sql, "analytics.sales.orders|False");
     assert.ok(node.dependsOn.includes(orders.uniqueId));
   });
 });
@@ -2970,7 +2972,7 @@ test("returns empty relation columns when execution has no adapter", async () =>
   await fixture(({ discovered, node }) => {
     const renderer = new TemplateRenderer({ discovered, execute: true });
     assert.equal(renderer.render(node, "{{ adapter.get_columns_in_relation(api.Relation.create(none, 'main', 'orders')) | length }}").sql, "0");
-    assert.equal(renderer.render(node, "{{ adapter.get_relation(none) is none }}").sql, "true");
+    assert.equal(renderer.render(node, "{{ adapter.get_relation(none) is none }}").sql, "True");
   });
 });
 
@@ -3028,7 +3030,7 @@ test("falls back through source definitions and profile relation names", async (
     definition.schema = undefined;
     definition.identifier = "orders";
     assert.equal(render({ adapterType: "duckdb", database: "profile_db", schema: "profile_schema" }), "profile_db|profile_schema|orders");
-    assert.equal(render(undefined), "|main|orders");
+    assert.equal(render(undefined), "None|main|orders");
   });
 });
 
@@ -3213,7 +3215,7 @@ test("applies truth, plural, and default filters to native collections", async (
     for (const [value, truth, plural] of values) {
       const result = renderer.render(node, "{{ value | bool }}|{{ value | pluralize }}|{{ value | default('empty', true) }}", { value }).sql;
       const expectedValue = renderer.render(node, "{{ value }}", { value }).sql;
-      assert.equal(result, `${truth}|${plural}|${truth ? expectedValue : "empty"}`);
+      assert.equal(result, `${truth ? "True" : "False"}|${plural}|${truth ? expectedValue : "empty"}`);
     }
     for (const expression of [
       "'x' | default(default_value='a', other='b')",
@@ -3252,7 +3254,7 @@ test("compares unequal native collections and numeric values", async () => {
       "{'a': 1} is not equalto({'b': 1})",
       "[1] is not equalto([1, 2])",
     ]) {
-      assert.equal(renderer.render(node, "{{ " + expression + " }}").sql, "true", expression);
+      assert.equal(renderer.render(node, "{{ " + expression + " }}").sql, "True", expression);
     }
   });
 });
@@ -3379,8 +3381,8 @@ test("uses empty relation introspection when rendering SQL for linting", async (
     const template = "{{ adapter.get_relation(this) is none }}|{{ adapter.get_relation(none, 'main', 'orders') is none }}";
     const normal = new TemplateRenderer({ discovered });
     const empty = new TemplateRenderer({ discovered, emptyIntrospection: true });
-    assert.equal(normal.render(node, template).sql, "false|false");
-    assert.equal(empty.render(node, template).sql, "true|true");
+    assert.equal(normal.render(node, template).sql, "False|False");
+    assert.equal(empty.render(node, template).sql, "True|True");
   });
 });
 
@@ -3547,10 +3549,10 @@ test("resolves scoped variables and limits variables in query comments", async (
     const packageNode = { ...node, packageName: "example" };
     const renderer = new TemplateRenderer({ discovered, variables: { cli: false } });
     const source = "{{ var('shared') }}|{{ var('local') }}|{{ var('root_only') }}|{{ var('cli') }}";
-    assert.equal(renderer.render(packageNode, source).sql, "root scoped|package scoped|root scoped only|false");
-    assert.equal(renderer.render(packageNode, "{{ var.has_var('local') }}|{{ var.has_var('missing') }}").sql, "true|false");
+    assert.equal(renderer.render(packageNode, source).sql, "root scoped|package scoped|root scoped only|False");
+    assert.equal(renderer.render(packageNode, "{{ var.has_var('local') }}|{{ var.has_var('missing') }}").sql, "True|False");
     const comment = new TemplateRenderer({ discovered, variables: { cli: false }, queryCommentMode: true });
-    assert.equal(comment.render(packageNode, "{{ var('cli') }}|{{ var('local', 'fallback') }}|{{ var.has_var('shared') }}").sql, "false|fallback|false");
+    assert.equal(comment.render(packageNode, "{{ var('cli') }}|{{ var('local', 'fallback') }}|{{ var.has_var('shared') }}").sql, "False|fallback|False");
     assert.throws(() => comment.render(packageNode, "{{ var('shared') }}"), /Required var/);
     assert.throws(() => renderer.render(packageNode, "{{ var.has_var(3) }}"), /variable name/);
     assert.equal(renderer.render(node, "{{ var('shared') }}").sql, "root global");
@@ -3668,11 +3670,11 @@ test("handles non-iterable Jinja globals and serialization fallbacks", async () 
     const renderer = new TemplateRenderer({ discovered });
     const render = (expression) => renderer.render(node, "{{ " + expression + " }}").sql;
     for (const [expression, expected] of [
-      ["set(3) is none", "true"],
+      ["set(3) is none", "True"],
       ["set(3, default='fallback')", "fallback"],
       ["zip() | length", "0"],
       ["zip(3, default='fallback')", "fallback"],
-      ["zip(3) is none", "true"],
+      ["zip(3) is none", "True"],
       ["fromyaml('[', default='fallback')", "fallback"],
       ["fromjson('invalid', default='fallback')", "fallback"],
     ])
@@ -3688,7 +3690,7 @@ test("validates dictionary key defaults and integer ranges", async () => {
     const renderer = new TemplateRenderer({ discovered });
     const render = (expression) => renderer.render(node, "{{ " + expression + " }}").sql;
     for (const [expression, expected] of [
-      ["dict.fromkeys(['a']).a is none", "true"],
+      ["dict.fromkeys(['a']).a is none", "True"],
       ["dict.fromkeys(iterable=['a'], value=4).a", "4"],
       ["range(true, 4, true) | join(',')", "1,2,3"],
       ["range(3, 3) | length", "0"],
@@ -4014,10 +4016,10 @@ test("resolves incremental state and normalizes stored statement results", async
   await fixture(({ discovered, node }) => {
     const incremental = { ...node, config: { ...node.config, materialized: "incremental" } };
     const renderer = new TemplateRenderer({ discovered, incrementalModels: new Set([node.uniqueId]) });
-    assert.equal(renderer.render(incremental, "{{ is_incremental() }}").sql, "true");
-    assert.equal(renderer.render(node, "{{ is_incremental() }}").sql, "false");
+    assert.equal(renderer.render(incremental, "{{ is_incremental() }}").sql, "True");
+    assert.equal(renderer.render(node, "{{ is_incremental() }}").sql, "False");
     const overridden = new TemplateRenderer({ discovered, macroOverrides: { is_incremental: false }, incrementalModels: new Set([node.uniqueId]) });
-    assert.equal(overridden.render(incremental, "{{ is_incremental() }}").sql, "false");
+    assert.equal(overridden.render(incremental, "{{ is_incremental() }}").sql, "False");
     const source = [
       "{% do store_result('sample', {'code': 'OK'}, {'rows': [1]}) %}",
       "{{ load_result('sample').response.code }}|{{ load_result('sample').table.rows | join(',') }}",
@@ -4025,7 +4027,7 @@ test("resolves incremental state and normalizes stored statement results", async
       "{{ load_result('empty').response | length }}|{{ load_result('empty').table is none }}",
       "{{ run_query(none) is none }}|{{ run_query('   ') is none }}",
     ].join("");
-    assert.equal(renderer.render(node, source).sql.trim(), "OK|1" + "0|true" + "true|true");
+    assert.equal(renderer.render(node, source).sql.trim(), "OK|1" + "0|True" + "True|True");
   });
 });
 
@@ -4059,9 +4061,9 @@ test("bounds distinct queries and adapter operations during rendering", async ()
 test("renders statement results during symbolic and nonexecuting compilation", async () => {
   await fixture(({ discovered, node }) => {
     const source = "{% call statement('result', fetch_result=true) %}select 1{% endcall %}" + "{{ load_result('result').table is none }}";
-    assert.equal(new TemplateRenderer({ discovered }).render(node, source).sql, "true");
+    assert.equal(new TemplateRenderer({ discovered }).render(node, source).sql, "True");
     const renderer = new TemplateRenderer({ discovered });
-    assert.equal(renderer.render(node, "{{ statement() }}{{ load_result('statement').table is none }}").sql, "true");
+    assert.equal(renderer.render(node, "{{ statement() }}{{ load_result('statement').table is none }}").sql, "True");
     assert.equal(renderer.render(node, "{{ statement(7) }}{{ load_result('statement').response | length }}").sql, "0");
     const symbolic = new TemplateRenderer({ discovered, symbolicIntrospection: true });
     const sql = symbolic.render(node, source.replace("table is none", "table.rows[0].your_column")).sql;
@@ -4133,7 +4135,7 @@ test("classifies native iterables and encodes scalar and mapping values", async 
       },
     });
     const render = (source) => renderer.render(node, source).sql;
-    assert.equal(render("{% for value in values %}{{ value | is_list }} {% endfor %}"), "true true true false false false false false");
+    assert.equal(render("{% for value in values %}{{ value | is_list }} {% endfor %}"), "True True True False False False False False");
     assert.equal(render("{{ query | urlencode }}"), "None=False&a+b=x%2Fy&missing=");
     assert.equal(render("{{ none | urlencode }}|{{ true | urlencode }}|{{ 'a/b c' | urlencode }}"), "None|True|a/b%20c");
   });
@@ -4190,12 +4192,12 @@ test("renders filter dispatch, typed values and date settings consistently", asy
     });
     const render = (expression) => renderer.render(node, "{{ " + expression + " }}").sql;
     for (const [expression, expected] of [
-      ["even is number", "true"],
-      ["even is even", "true"],
-      ["odd is odd", "true"],
-      ["even is divisibleby(zero)", "false"],
-      ["even is divisibleby(even)", "true"],
-      ["typed is sequence", "true"],
+      ["even is number", "True"],
+      ["even is even", "True"],
+      ["odd is odd", "True"],
+      ["even is divisibleby(zero)", "False"],
+      ["even is divisibleby(even)", "True"],
+      ["typed is sequence", "True"],
       ["mapping | items | map(attribute=0) | join(',')", "first,second"],
       ["missing | list | length", "0"],
       ["[{'label':'one'}, {'label':'two'}] | map('label') | join(',')", "one,two"],
@@ -4311,14 +4313,14 @@ test("handles extreme numeric values in Jinja filters", async () => {
     });
     const render = (expression) => renderer.render(node, "{{ " + expression + " }}").sql;
     for (const [expression, expected] of [
-      ["(tiny | round(324)) == tiny", "true"],
-      ["(tiny | round(400)) == tiny", "true"],
-      ["(huge | round(-310)) == 0", "true"],
-      ["(huge | round(-400)) == 0", "true"],
-      ["(true | float) == 1", "true"],
-      ["(false | int) == 0", "true"],
-      ["('  -Infinity  ' | float) < 0", "true"],
-      ["('NaN' | float) is number", "true"],
+      ["(tiny | round(324)) == tiny", "True"],
+      ["(tiny | round(400)) == tiny", "True"],
+      ["(huge | round(-310)) == 0", "True"],
+      ["(huge | round(-400)) == 0", "True"],
+      ["(true | float) == 1", "True"],
+      ["(false | int) == 0", "True"],
+      ["('  -Infinity  ' | float) < 0", "True"],
+      ["('NaN' | float) is number", "True"],
     ]) {
       assert.equal(render(expression), expected, expression);
     }
@@ -4378,30 +4380,30 @@ test("compares and formats native values in Jinja filters", async () => {
     });
     const render = (expression) => renderer.render(node, `X{{ ${expression} }}X`).sql;
     for (const [expression, expected] of [
-      ["first_map is equalto(second_map)", "true"],
-      ["first_map is equalto(other_map)", "false"],
-      ["first_map is equalto(first_set)", "false"],
-      ["first_set is equalto(second_set)", "true"],
-      ["first_set is equalto(other_set)", "false"],
-      ["first_set is equalto([1, 2])", "false"],
-      ["first_map is equalto({'a': 1, 'b': 2})", "false"],
-      ["{'a': 1} is equalto({'b': 1})", "false"],
-      ["true is equalto(one)", "true"],
-      ["one is equalto(true)", "true"],
-      ["zero is equalto(false)", "true"],
-      ["nan | bool", "true"],
-      ["first_date is equalto(second_date)", "true"],
-      ["first_date is lessthan(later_date)", "true"],
-      ["later_date is greaterthan(first_date)", "true"],
-      ["integer is greaterthan(decimal)", "true"],
-      ["one is lessthan(fraction)", "true"],
-      ["fraction is greaterthan(one)", "true"],
-      ["zero is greaterthan(-0.5)", "true"],
-      ["one is lessthan(infinity)", "true"],
-      ["one is greaterthan(-infinity)", "true"],
-      ["2 is greaterthan(1)", "true"],
-      ["1 is lessthan(2)", "true"],
-      ["2 is equalto(2)", "true"],
+      ["first_map is equalto(second_map)", "True"],
+      ["first_map is equalto(other_map)", "False"],
+      ["first_map is equalto(first_set)", "False"],
+      ["first_set is equalto(second_set)", "True"],
+      ["first_set is equalto(other_set)", "False"],
+      ["first_set is equalto([1, 2])", "False"],
+      ["first_map is equalto({'a': 1, 'b': 2})", "False"],
+      ["{'a': 1} is equalto({'b': 1})", "False"],
+      ["true is equalto(one)", "True"],
+      ["one is equalto(true)", "True"],
+      ["zero is equalto(false)", "True"],
+      ["nan | bool", "True"],
+      ["first_date is equalto(second_date)", "True"],
+      ["first_date is lessthan(later_date)", "True"],
+      ["later_date is greaterthan(first_date)", "True"],
+      ["integer is greaterthan(decimal)", "True"],
+      ["one is lessthan(fraction)", "True"],
+      ["fraction is greaterthan(one)", "True"],
+      ["zero is greaterthan(-0.5)", "True"],
+      ["one is lessthan(infinity)", "True"],
+      ["one is greaterthan(-infinity)", "True"],
+      ["2 is greaterthan(1)", "True"],
+      ["1 is lessthan(2)", "True"],
+      ["2 is equalto(2)", "True"],
       ["['a', 'A'] | sort(case_sensitive=true) | join(',')", "A,a"],
       ["['a', 'A'] | sort(case_sensitive=false) | join(',')", "a,A"],
       ["first_map | pprint", "{'a': 1, 'b': 2}"],
@@ -4428,14 +4430,14 @@ test("matches Python numeric tests for boolean values", async () => {
     const renderer = new TemplateRenderer({ discovered });
     const render = (expression) => renderer.render(node, `X{{ ${expression} }}X`).sql;
     for (const [expression, expected] of [
-      ["true is number", "true"],
-      ["false is number", "true"],
-      ["true is integer", "false"],
-      ["false is integer", "false"],
-      ["true is odd", "true"],
-      ["false is odd", "false"],
-      ["true is even", "false"],
-      ["false is even", "true"],
+      ["true is number", "True"],
+      ["false is number", "True"],
+      ["true is integer", "False"],
+      ["false is integer", "False"],
+      ["true is odd", "True"],
+      ["false is odd", "False"],
+      ["true is even", "False"],
+      ["false is even", "True"],
       ["[true, false, 1, 0] | select('odd') | list | tojson", "[true, 1]"],
       ["[true, false, 1, 0] | reject('even') | list | tojson", "[true, 1]"],
     ]) {
@@ -4456,18 +4458,18 @@ test("compares equal and differently sized Jinja sequences and dates", async () 
     };
     const render = (expression) => renderer.render(node, `X{{ ${expression} }}X`, context).sql;
     for (const [expression, expected] of [
-      ["[1, 2] is ge([1, 2])", "true"],
-      ["[1, 2] is gt([1])", "true"],
-      ["[1] is lt([1, 2])", "true"],
-      ["[[1], [3]] is gt([[1], [2]])", "true"],
-      ["firstDate is le(sameDate)", "true"],
-      ["firstDate is gt(sameDate)", "false"],
-      ["whole is ge(decimal)", "true"],
-      ["decimal is le(whole)", "true"],
-      ["true is ge(1)", "true"],
-      ["42 is filter", "false"],
-      ["none is test", "false"],
-      ["values is in('123')", "false"],
+      ["[1, 2] is ge([1, 2])", "True"],
+      ["[1, 2] is gt([1])", "True"],
+      ["[1] is lt([1, 2])", "True"],
+      ["[[1], [3]] is gt([[1], [2]])", "True"],
+      ["firstDate is le(sameDate)", "True"],
+      ["firstDate is gt(sameDate)", "False"],
+      ["whole is ge(decimal)", "True"],
+      ["decimal is le(whole)", "True"],
+      ["true is ge(1)", "True"],
+      ["42 is filter", "False"],
+      ["none is test", "False"],
+      ["values is in('123')", "False"],
     ]) {
       assert.equal(render(expression), `X${expected}X`, expression);
     }
@@ -4552,7 +4554,7 @@ test("renders JSON, dates, and regular expressions through Jinja filters", async
     const render = (expression) => renderer.render(node, `X{{ ${expression} }}X`).sql;
     assert.equal(render(`('{"id": 7}' | fromjson).id`), "X7X");
     assert.equal(render(`('2025-01-02T03:04:05Z' | as_datetime).getUTCFullYear()`), "X2025X");
-    assert.equal(render(`'Orders' | regex_search('^orders$', 'i')`), "XtrueX");
+    assert.equal(render(`'Orders' | regex_search('^orders$', 'i')`), "XTrueX");
     assert.equal(render(`'a1 a2' | regex_replace('a[0-9]', 'item')`), "Xitem itemX");
     assert.throws(() => render(`'{' | fromjson`), { code: "TEMPLATE_RENDER_ERROR" });
     assert.throws(() => render(`'value' | regex_search('[')`), { code: "TEMPLATE_RENDER_ERROR" });
@@ -4650,7 +4652,7 @@ test("covers iterable, date, safe string, and empty input filter paths", async (
     assert.equal(render("'alpha,beta' | split(',', -2) | join('|')"), "Xalpha|betaX");
     assert.equal(render("'alpha,beta' | split(',', 1) | join('|')"), "Xalpha|betaX");
     assert.equal(render("empty | lines | length"), "X0X");
-    assert.equal(render("dates | min == second"), "XtrueX");
+    assert.equal(render("dates | min == second"), "XTrueX");
     assert.equal(render("values | sum(start=10)"), "X16X");
     assert.equal(render("mapping | dictsort(by='key') | map(attribute=0) | join(',')"), "Xa,zX");
     assert.equal(render("nullable | xmlattr(false)"), 'Xkeep="True"X');
@@ -4699,13 +4701,13 @@ test("covers collection equality and filter fallback results", async () => {
     };
     const render = (expression) => renderer.render(node, `X{{ ${expression} }}X`, context).sql;
 
-    assert.equal(render("aSet is equalto(sameSet)"), "XtrueX");
-    assert.equal(render("aSet is equalto(otherSet)"), "XfalseX");
-    assert.equal(render("aMap is equalto(sameMap)"), "XtrueX");
-    assert.equal(render("aMap is equalto(otherMap)"), "XfalseX");
-    assert.equal(render("dates | max == firstDate"), "XtrueX");
-    assert.equal(render("sameDates | max == firstDate"), "XtrueX");
-    assert.equal(render("noValues | min is none"), "XfalseX");
+    assert.equal(render("aSet is equalto(sameSet)"), "XTrueX");
+    assert.equal(render("aSet is equalto(otherSet)"), "XFalseX");
+    assert.equal(render("aMap is equalto(sameMap)"), "XTrueX");
+    assert.equal(render("aMap is equalto(otherMap)"), "XFalseX");
+    assert.equal(render("dates | max == firstDate"), "XTrueX");
+    assert.equal(render("sameDates | max == firstDate"), "XTrueX");
+    assert.equal(render("noValues | min is none"), "XFalseX");
     assert.equal(render("missing_value | pprint"), "XUndefinedX");
     assert.equal(render("boxed | pprint"), "X'text'X");
     assert.equal(render("symbolValue | pprint"), "X'Symbol(marker)'X");
@@ -4718,8 +4720,8 @@ test("covers collection equality and filter fallback results", async () => {
     assert.equal(render("aMap | join(',')"), "Xa,bX");
     assert.equal(render("aSet | pprint"), "X{1, 2}X");
     assert.equal(render("emptySet | pprint"), "Xset()X");
-    assert.equal(render("equalObject is equalto(sameObject)"), "XtrueX");
-    assert.equal(render("equalObject is equalto(differentObject)"), "XfalseX");
+    assert.equal(render("equalObject is equalto(sameObject)"), "XTrueX");
+    assert.equal(render("equalObject is equalto(differentObject)"), "XFalseX");
     assert.equal(render("(1.25 | round(1, 'ceil'))"), "X1.3X");
     assert.equal(render("(100000000000000000000 | round(0))"), "X100000000000000000000X");
     assert.equal(render("safeText | safe | center(13)"), "X <b>safe</b> X");
@@ -4836,7 +4838,7 @@ test("propagates iterator failures from Jinja collection helpers", async () => {
       assert.throws(() => renderer.render(node, `{{ ${expression} }}`, { broken }), /iterator failed/, expression);
     }
     assert.equal(renderer.render(node, "{{ set(broken, default='fallback') }}|{{ zip(broken, default='fallback') }}", { broken }).sql, "fallback|fallback");
-    assert.equal(renderer.render(node, "{{ set(1) is none }}|{{ zip(1) is none }}|{{ zip() | length }}").sql, "true|true|0");
+    assert.equal(renderer.render(node, "{{ set(1) is none }}|{{ zip(1) is none }}|{{ zip() | length }}").sql, "True|True|0");
   });
 });
 
@@ -4986,7 +4988,7 @@ test("uses project and node defaults without a warehouse profile", async () => {
   await fixture(({ discovered, node }) => {
     node.schema = "development";
     const renderer = new TemplateRenderer({ discovered });
-    assert.equal(renderer.render(node, "{{ var('project_value') }}|{{ var.has_var('project_value') }}|{{ var.has_var('absent') }}").sql, "7|true|false");
+    assert.equal(renderer.render(node, "{{ var('project_value') }}|{{ var.has_var('project_value') }}|{{ var.has_var('absent') }}").sql, "7|True|False");
     assert.equal(
       renderer.render(node, "{{ generate_schema_name(none) }}|{{ generate_schema_name(' sales ') }}|{{ generate_schema_name_for_env('sales') }}").sql,
       "development|development_sales|development",

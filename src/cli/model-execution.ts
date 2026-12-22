@@ -1859,7 +1859,7 @@ export async function executeSelectedModels(options: {
           retrying: options.retrying === true,
           empty: args.empty,
           hasResourceHooks: hasConfiguredResourceHooks(node),
-          create: () => adapter.loadSeed({ relation, filePath: path.resolve(node.rootPath, node.originalFilePath), config: node.config, empty: args.empty }),
+          create: () => adapter.loadSeed({ relation, filePath: path.resolve(node.rootPath, node.originalFilePath), config: node.config, empty: args.empty, fullRefresh: typeof node.config.fullRefresh === "boolean" ? node.config.fullRefresh : args.fullRefresh }),
         });
         await executeResourceHooks({
           phase: "post",

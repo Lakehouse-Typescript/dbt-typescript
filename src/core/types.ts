@@ -710,5 +710,5 @@ export interface DbtAdapter {
   createPythonModel?(options: PythonModelOptions): Promise<void>;
   createFunction?(options: { relation: RelationParts; body: string; metadata: DbtFunctionMetadata; config?: ModelConfig; description?: string }): Promise<void>;
   createSnapshot(options: SnapshotOptions): Promise<void>;
-  loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean }): Promise<void>;
+  loadSeed(options: { relation: RelationParts; filePath: string; config?: ModelConfig; empty?: boolean; fullRefresh?: boolean }): Promise<void>;
 }

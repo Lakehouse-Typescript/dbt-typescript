@@ -77,7 +77,7 @@ function usageStatsEnabled(session: ActiveUsageSession): boolean {
     recordValue(session.userSettingsFlags, "send_anonymous_usage_stats"),
     recordValue(session.profileConfig, "send_anonymous_usage_stats"),
   ];
-  return candidates.find((candidate): candidate is boolean => typeof candidate === "boolean") ?? true;
+  return candidates.find((candidate): candidate is boolean => typeof candidate === "boolean") ?? false;
 }
 
 function encodeVarint(value: number | bigint): Buffer {

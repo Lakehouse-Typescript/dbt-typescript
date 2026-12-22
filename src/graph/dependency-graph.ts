@@ -576,8 +576,20 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
     defaultIndirectSelection: IndirectSelectionMode,
   ): Set<string> {
     const selected = new Set<string>();
+    const exclusions: unknown[] = [];
     for (const definition of definitions) {
+      const mapping = selectorMapping(definition);
+      if (mapping && Object.keys(mapping).length === 1 && Array.isArray(mapping.exclude)) {
+        exclusions.push(...selectorList(mapping.exclude));
+        continue;
+      }
       for (const id of this.selectDefinition(definition, stateSelectors, namedSelectors, activeSelectors, criteria, defaultIndirectSelection)) selected.add(id);
+    }
+    if (exclusions.length) {
+      const excluded = this.unionDefinitions(
+        exclusions, stateSelectors, namedSelectors, activeSelectors, undefined, defaultIndirectSelection,
+      );
+      for (const id of excluded) selected.delete(id);
     }
     return selected;
   }

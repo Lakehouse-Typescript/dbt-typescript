@@ -2407,7 +2407,7 @@ function genericTestNodes(
           filePath: owner.originalFilePath,
         });
       const quote = args.quote !== false;
-      rawCode = `SELECT * FROM ${relation} WHERE ${where}${columnSql} NOT IN (${values.map((value) => sqlLiteral(value, quote)).join(", ")})`;
+      rawCode = `SELECT DISTINCT ${columnSql} AS value_field FROM ${relation} WHERE ${where}${columnSql} NOT IN (${values.map((value) => sqlLiteral(value, quote)).join(", ")})`;
     } else if (aggregatedBuiltIn) {
       rawCode = aggregatedGenericTestSql(
         resolved.name as "aggregated_not_null" | "aggregated_unique",
@@ -4154,7 +4154,7 @@ async function discoverProjectWithYamlParser(
       const rawCode = await readFile(filePath, "utf8");
       const check: CheckDefinition = {
         name,
-        uniqueId: `check.${resourceProject.config.name}.${fqn.slice(1).join(".")}`,
+        uniqueId: `check.${resourceProject.config.name}.${name}`,
         resourceType: "check",
         packageName: resourceProject.config.name,
         path: relativePath,
@@ -4393,7 +4393,7 @@ async function discoverProjectWithYamlParser(
         const alias = typeof config.alias === "string" ? config.alias : name;
         const node: DbtNode = {
           name,
-          uniqueId: `function.${resourceProject.config.name}.${fqn.slice(1).join(".")}`,
+          uniqueId: `function.${resourceProject.config.name}.${name}`,
           resourceType: "function",
           packageName: resourceProject.config.name,
           path: relativePath,
@@ -4603,7 +4603,7 @@ async function discoverProjectWithYamlParser(
         };
         const schema = inherited.schema ?? options.schema ?? "main";
         const alias = inherited.alias ?? (version ? `${name}_v${version.version}` : name);
-        const modelId = `model.${resourceProject.config.name}.${fqn.slice(1).join(".")}`;
+        const modelId = `model.${resourceProject.config.name}.${name}`;
         const uniqueId = version ? `${modelId}.v${version.version}` : modelId;
         const checksum = createHash("sha256").update(rawCode).digest("hex");
         const isLegacyMetricFlowTimeSpine =
@@ -4722,7 +4722,7 @@ async function discoverProjectWithYamlParser(
         Object.assign(inherited, mergeConfigs(inherited, property?.config ?? {}));
         const schema = typeof inherited.schema === "string" ? inherited.schema : (options.schema ?? "main");
         const alias = typeof inherited.alias === "string" ? inherited.alias : name;
-        const uniqueId = `analysis.${resourceProject.config.name}.${fqn.slice(1).join(".")}`;
+        const uniqueId = `analysis.${resourceProject.config.name}.${name}`;
         const node: DbtNode = {
           name,
           uniqueId,
@@ -4786,7 +4786,7 @@ async function discoverProjectWithYamlParser(
         };
         const schema = inherited.schema ?? options.schema ?? "main";
         const alias = inherited.alias ?? name;
-        const uniqueId = `seed.${resourceProject.config.name}.${fqn.slice(1).join(".")}`;
+        const uniqueId = `seed.${resourceProject.config.name}.${name}`;
         const node: DbtNode = {
           name,
           uniqueId,
@@ -4881,7 +4881,7 @@ async function discoverProjectWithYamlParser(
           const alias = inherited.alias ?? name;
           const node: DbtNode = {
             name,
-            uniqueId: `snapshot.${resourceProject.config.name}.${fqn.slice(1).join(".")}`,
+            uniqueId: `snapshot.${resourceProject.config.name}.${name}`,
             resourceType: "snapshot",
             packageName: resourceProject.config.name,
             path: relativePath,
@@ -5296,7 +5296,7 @@ async function discoverProjectWithYamlParser(
     };
     nodes.push({
       name: test.name,
-      uniqueId: `test.${test.packageName}.${fqn.slice(1).join(".")}`,
+      uniqueId: `test.${test.packageName}.${test.name}`,
       resourceType: "test",
       testType: "singular",
       packageName: test.packageName,

@@ -21,6 +21,9 @@ class SeedAdapter extends AdbcAdapter {
   async dropRelation(target, config) {
     this.events.push(["drop", target.identifier, config]);
   }
+  async getRelationMetadata() {
+    return this.seedExists ? { type: "table" } : null;
+  }
 }
 
 async function seedFile(content, run) {
@@ -49,6 +52,17 @@ test("loads typed seeds in batches and handles empty seeds", async () => {
     const empty = new SeedAdapter("bigquery");
     await empty.loadSeed({ relation, filePath, empty: true, config: { column_types: { id: "INTEGER" } } });
     assert.equal(empty.statements.length, 1);
+  });
+});
+
+test("truncates an existing seed before inserting rows", async () => {
+  await seedFile("id,label\n1,hello\n", async (filePath) => {
+    const adapter = new SeedAdapter("trino");
+    adapter.seedExists = true;
+    await adapter.loadSeed({ relation, filePath });
+    assert.match(adapter.statements[0], /^TRUNCATE TABLE /);
+    assert.match(adapter.statements[1], /^INSERT INTO /);
+    assert.equal(adapter.events.some(([event]) => event === "drop"), false);
   });
 });
 

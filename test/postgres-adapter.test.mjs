@@ -725,6 +725,10 @@ test("loads PostgreSQL seeds with parameterized rows and supports empty seed tab
     if (sql.includes("SELECT c.relkind FROM pg_class")) return { rows: [], fields: [], rowCount: 0 };
     return { rows: [], fields: [], rowCount: 0 };
   });
+  context.mock.method(Pool.prototype, "connect", async () => ({
+    query: (...args) => Pool.prototype.query(...args),
+    release() {},
+  }));
   const adapter = new PostgresAdapter();
   try {
     await writeFile(filePath, "id,name\n1,User01\n2,\n");
@@ -743,6 +747,42 @@ test("loads PostgreSQL seeds with parameterized rows and supports empty seed tab
     assert.ok(queries.some(({ sql, values }) => sql === 'INSERT INTO "staging"."people" ("id", "name") VALUES ($1, $2), ($3, $4)' && values[3] === null));
     assert.ok(queries.some(({ sql }) => sql === 'CREATE TABLE "staging"."people_empty" ("id" INTEGER, "name" TEXT)'));
     assert.equal(queries.filter(({ sql }) => sql.startsWith('INSERT INTO "staging"."people_empty"')).length, 0);
+  } finally {
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("preserves PostgreSQL seed tables on reload and rolls back failed inserts", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-postgres-reload-"));
+  const filePath = path.join(root, "seed.csv");
+  const queries = [];
+  let failInsert = false;
+  t.mock.method(Pool.prototype, "query", async (sql) => ({
+    rows: sql === "SHOW server_version_num" ? [{ server_version_num: "160000" }] : [], fields: [], rowCount: 0,
+  }));
+  t.mock.method(Pool.prototype, "connect", async () => ({
+    async query(sql) {
+      queries.push(sql);
+      if (sql.includes("SELECT c.relkind")) return { rows: [{ relkind: "r" }] };
+      if (sql.includes("AS matches")) return { rows: [{ matches: true }] };
+      if (failInsert && sql.startsWith("INSERT")) throw new Error("insert failed");
+      return { rows: [] };
+    },
+    release() {},
+  }));
+  const adapter = new PostgresAdapter();
+  try {
+    await writeFile(filePath, "id,name\n1,one\n");
+    await adapter.connect(postgresProfile());
+    const relation = { schema: "public", identifier: "seed" };
+    await adapter.loadSeed({ relation, filePath, fullRefresh: true });
+    assert.ok(queries.some((sql) => sql === 'TRUNCATE TABLE "public"."seed"'));
+    assert.equal(queries.at(-1), "COMMIT");
+    failInsert = true;
+    await assert.rejects(adapter.loadSeed({ relation, filePath }), /insert failed/);
+    assert.equal(queries.at(-1), "ROLLBACK");
+    assert.equal(queries.some((sql) => sql.startsWith('DROP TABLE IF EXISTS "public"."seed"')), false);
   } finally {
     await adapter.close();
     await rm(root, { recursive: true, force: true });
@@ -786,6 +826,10 @@ test("infers PostgreSQL seed types and validates CSV before writing", async (t) 
     queries.push({ sql, values });
     return { rows: sql === "SHOW server_version_num" ? [{ server_version_num: "160000" }] : [], fields: [], rowCount: 0 };
   });
+  t.mock.method(Pool.prototype, "connect", async () => ({
+    query: (...args) => Pool.prototype.query(...args),
+    release() {},
+  }));
   const adapter = new PostgresAdapter();
   try {
     await adapter.connect(postgresProfile());
