@@ -2576,3 +2576,14 @@ test("resolves positional exposure versions and rejects conflicting schema origi
     });
   });
 });
+
+test("reports duplicate model properties across YAML files", () =>
+  projectFixture(async ({ write, discover }) => {
+    await write("models/other.yml", "version: 2\nmodels:\n  - name: orders\n    data_tests: [unique]\n");
+    await assert.rejects(discover({ models: [{ name: "orders", data_tests: ["not_null"] }] }), (error) => {
+      assert.equal(error.code, "DUPLICATE_MODEL");
+      assert.match(error.message, /properties\.yml/);
+      assert.match(error.message, /other\.yml/);
+      return true;
+    });
+  }));

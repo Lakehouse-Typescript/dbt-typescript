@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
+import type { DuckDBInstance, DuckDBConnection } from "@duckdb/node-api";
+import { createDuckDbInstance } from "../adapter/duckdb/duckdb-runtime.js";
 import type { DbtAdapter, DbtAdapterQuery, DbtProfile, DbtProject } from "../core/types.js";
 import { DbtError } from "../core/errors.js";
 import { DBT_VERSION } from "../core/version.js";
@@ -1291,7 +1292,7 @@ export async function writeInformationSchemaArtifact(options: {
   });
   const namespaces: Array<[string, Map<string, ViewDefinition>]> = [["dbt", views]];
   if (options.runtime) namespaces.push(["dbt_rt", buildRuntimeViews(options.runtime, options.catalog, gitMetadata)]);
-  const instance = await DuckDBInstance.create(":memory:");
+  const instance = await createDuckDbInstance(":memory:");
   let connection: DuckDBConnection | undefined;
   try {
     connection = await instance.connect();
@@ -1405,7 +1406,7 @@ export async function queryInformationSchema(options: {
         });
       }
     }
-    instance = await DuckDBInstance.create(":memory:");
+    instance = await createDuckDbInstance(":memory:");
     connection = await instance.connect();
     let sql: string;
     if (options.renderQuery) {

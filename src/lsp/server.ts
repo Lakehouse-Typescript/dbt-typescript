@@ -1,3 +1,4 @@
+import { ENGINE_VERSION } from "../core/version.js";
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -614,7 +615,7 @@ class DbtLanguageServer {
             codeLensProvider: { resolveProvider: false },
             executeCommandProvider: { commands: ["dbt-typescript.previewCte"] },
           },
-          serverInfo: { name: "dbt-typescript", version: "0.1.0" },
+          serverInfo: { name: "dbt-typescript", version: ENGINE_VERSION },
         });
         return;
       }

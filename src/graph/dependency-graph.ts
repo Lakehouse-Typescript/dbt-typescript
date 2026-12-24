@@ -133,33 +133,42 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
 
   topologicalSort(selected?: Iterable<string>): T[] {
     const selection = selected === undefined ? new Set(this.nodes.keys()) : new Set(selected);
-    const state = new Map<string, 0 | 1 | 2>();
     const ordered: T[] = [];
-    const active: string[] = [];
+    const completed = new Set<string>();
+    const stack: { id: string; parents: Iterator<string> }[] = [];
+    const active = new Map<string, number>();
 
-    const visit = (id: string): void => {
-      const currentState = state.get(id) ?? 0;
-      if (currentState === 2) return;
-      if (currentState === 1) {
-        const cycleStart = active.indexOf(id);
-        const cycle = [...active.slice(cycleStart), id].map((entry) => this.nodes.get(entry)?.name ?? entry);
-        throw new DbtError(`Dependency cycle detected: ${cycle.join(" -> ")}`, { code: "DEPENDENCY_CYCLE" });
+    const enter = (id: string): void => {
+      if (completed.has(id)) return;
+      const cycleStart = active.get(id);
+      if (cycleStart !== undefined) {
+        const cycle = stack.slice(cycleStart).map((frame) => frame.id);
+        cycle.push(id);
+        const names = cycle.map((entry) => this.nodes.get(entry)?.name ?? entry);
+        throw new DbtError(`Dependency cycle detected: ${names.join(" -> ")}`, { code: "DEPENDENCY_CYCLE" });
       }
-
-      state.set(id, 1);
-      active.push(id);
-      for (const parentId of this.parents.get(id) ?? []) visit(parentId);
-      active.pop();
-      state.set(id, 2);
-      if (selection.has(id)) {
-        const node = this.nodes.get(id);
-        if (node) ordered.push(node);
-      }
+      active.set(id, stack.length);
+      stack.push({ id, parents: (this.parents.get(id) ?? []).values() });
     };
 
     for (const id of selection) {
       if (!this.nodes.has(id)) throw new DbtError(`Unknown selected resource ${id}`, { code: "RESOURCE_NOT_FOUND" });
-      visit(id);
+      enter(id);
+      while (stack.length > 0) {
+        const frame = stack[stack.length - 1]!;
+        const parent = frame.parents.next();
+        if (!parent.done) {
+          enter(parent.value);
+          continue;
+        }
+        stack.pop();
+        active.delete(frame.id);
+        completed.add(frame.id);
+        if (selection.has(frame.id)) {
+          const node = this.nodes.get(frame.id);
+          if (node) ordered.push(node);
+        }
+      }
     }
     return ordered;
   }

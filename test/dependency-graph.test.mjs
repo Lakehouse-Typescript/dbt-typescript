@@ -123,3 +123,18 @@ test("traverses and orders every three-model dependency graph", () => {
     }
   }
 });
+
+test("orders deep chains even when the last model comes first", () => {
+  const nodes = Array.from({ length: 20_000 }, (_, i) => resource(String(i), { dependsOn: i ? [`model.analytics.${i - 1}`] : [] }));
+  const graph = new DependencyGraph([...nodes].reverse());
+  assert.deepEqual(graph.topologicalSort(), nodes);
+  assert.deepEqual(graph.topologicalSort([nodes.at(-1).uniqueId, nodes[0].uniqueId]), [nodes[0], nodes.at(-1)]);
+});
+
+test("reports only the cycle reached through unselected parents", () => {
+  const graph = new DependencyGraph(["leaf", "a", "b"].map((name, i) => resource(name, { dependsOn: [`model.analytics.${i === 1 ? "b" : "a"}`] })));
+  assert.throws(() => graph.topologicalSort(["model.analytics.leaf"]), {
+    code: "DEPENDENCY_CYCLE",
+    message: "Dependency cycle detected: a -> b -> a",
+  });
+});

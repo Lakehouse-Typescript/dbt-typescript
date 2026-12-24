@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { DbtError } from "../../core/errors.js";
 import { enabled, mapping, optionMap, stringList, stringValue } from "./adbc-profile-options.js";
 import { renderContractTableSchema } from "../../core/model-contract.js";
 import { emitDbtWarning } from "../../core/warnings.js";
 import { incrementalMergeUpdateColumns, resolveIncrementalPredicates } from "../incremental-config.js";
-import { AthenaAwsResources, type AthenaGlueRelation } from "./athena-aws.js";
+import type { AthenaAwsResources, AthenaGlueRelation } from "./athena-aws.js";
 import type {
   DbtAdapter,
   DbtAdapterColumn,
@@ -53,6 +54,23 @@ import {
   databricksStreamingQueryFromCreateSql,
   databricksStringArrayValue,
 } from "./adbc-adapter-helpers.js";
+
+const requireAthenaModule = createRequire(import.meta.url);
+
+function loadAthenaResources(): typeof import("./athena-aws.js") {
+  try {
+    return requireAthenaModule("./athena-aws.js") as typeof import("./athena-aws.js");
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException;
+    if (failure.code === "MODULE_NOT_FOUND" && failure.message.includes("@aws-sdk/")) {
+      throw new DbtError("Install the Athena AWS SDK packages to use Athena resource operations", {
+        code: "MISSING_ADAPTER_DEPENDENCY",
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
 
 export type AdbcModelMaterializationContext = Pick<
   DbtAdapter,
@@ -298,6 +316,7 @@ export class AdbcModelMaterialization {
     const configuredAuthType = (stringValue(target.athena_auth_type) ?? options["athena.auth.type"] ?? "").toLowerCase();
     const authType = configuredAuthType || (profileName ? "profile" : accessKeyId || secretAccessKey || sessionToken ? "access_key" : "default");
     const region = stringValue(target.region_name ?? target.region ?? target.aws_region) ?? options["athena.aws.region"];
+    const { AthenaAwsResources } = loadAthenaResources();
     this.context.athenaAwsResources = new AthenaAwsResources({
       ...(region ? { region } : {}),
       ...(authType === "profile" && profileName ? { profileName } : {}),

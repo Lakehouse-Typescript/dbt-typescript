@@ -4,7 +4,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFile as execFileCallback } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
+import type { DuckDBInstance, DuckDBConnection } from "@duckdb/node-api";
+import { createDuckDbInstance } from "./duckdb-runtime.js";
 import { redactDbtSecretValues } from "../../config/environment.js";
 import { DbtError } from "../../core/errors.js";
 import { expandedColumnType } from "../../core/relation.js";
@@ -1413,7 +1414,7 @@ export class DuckDbAdapter implements DbtAdapter {
       let instance: DuckDBInstance | undefined;
       let connection: DuckDBConnection | undefined;
       try {
-        instance = await DuckDBInstance.create(databasePath, options);
+        instance = await createDuckDbInstance(databasePath, options);
         connection = await instance.connect();
         this.instance = instance;
         this.connection = connection;

@@ -2812,6 +2812,13 @@ function makeSourceNodes(
       const unrenderedModel = asMapping(list(unrenderedYaml.models)[modelIndex]);
       const name = string(model.name);
       if (!name) continue;
+      const previousProperty = modelProperties.get(name);
+      if (previousProperty) {
+        throw new DbtError(
+          `Model ${JSON.stringify(name)} has properties in both ${previousProperty.filePath} and ${filePath}`,
+          { code: "DUPLICATE_MODEL", filePath },
+        );
+      }
       const config = normalizeConfig({ ...(typeof model.access === "string" ? { access: model.access } : {}), ...asMapping(model.config) });
       const unrenderedConfig =
         parsedUnrenderedYaml && (Object.hasOwn(unrenderedModel, "config") || Object.hasOwn(unrenderedModel, "access"))

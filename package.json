@@ -89,13 +89,6 @@
   },
   "dependencies": {
     "@apache-arrow/adbc-driver-manager": "^0.25.0",
-    "@aws-sdk/client-athena": "^3.1189.0",
-    "@aws-sdk/client-glue": "^3.1189.0",
-    "@aws-sdk/client-lakeformation": "^3.1189.0",
-    "@aws-sdk/client-s3": "^3.1189.0",
-    "@aws-sdk/credential-providers": "^3.1189.0",
-    "@aws-sdk/lib-storage": "^3.1189.0",
-    "@duckdb/node-api": "^2.0.1-r.1",
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
     "@sindresorhus/slugify": "4.0.1",
@@ -121,6 +114,45 @@
     "@types/pg": "^8.23.1",
     "@types/semver": "^7.8.0",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@aws-sdk/client-athena": "^3.1189.0",
+    "@aws-sdk/client-glue": "^3.1189.0",
+    "@aws-sdk/client-lakeformation": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/credential-providers": "^3.1189.0",
+    "@aws-sdk/lib-storage": "^3.1189.0"
+  },
+  "peerDependencies": {
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@aws-sdk/client-athena": "^3.1189.0",
+    "@aws-sdk/client-glue": "^3.1189.0",
+    "@aws-sdk/client-lakeformation": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/credential-providers": "^3.1189.0",
+    "@aws-sdk/lib-storage": "^3.1189.0"
+  },
+  "peerDependenciesMeta": {
+    "@duckdb/node-api": {
+      "optional": true
+    },
+    "@aws-sdk/client-athena": {
+      "optional": true
+    },
+    "@aws-sdk/client-glue": {
+      "optional": true
+    },
+    "@aws-sdk/client-lakeformation": {
+      "optional": true
+    },
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/credential-providers": {
+      "optional": true
+    },
+    "@aws-sdk/lib-storage": {
+      "optional": true
+    }
   }
 }

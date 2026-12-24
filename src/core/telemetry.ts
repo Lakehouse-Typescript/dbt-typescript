@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DuckDBInstance } from "@duckdb/node-api";
+import { createDuckDbInstance } from "../adapter/duckdb/duckdb-runtime.js";
 import { ENGINE_VERSION } from "./version.js";
 import { redactDbtSecretData, redactDbtSecretValues } from "../config/environment.js";
 
@@ -450,7 +450,7 @@ export class DbtTelemetrySession {
       writeFileSync(inputPath, this.records.map((record) => JSON.stringify(record)).join("\n") + "\n", "utf8");
     }
 
-    const instance = await DuckDBInstance.create(":memory:");
+    const instance = await createDuckDbInstance(":memory:");
     const connection = await instance.connect();
     try {
       await unlink(outputPath).catch(() => undefined);
