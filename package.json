@@ -37,7 +37,6 @@
     "dist/",
     "!dist/**/*.map",
     "README.md",
-    "CHANGELOG.md",
     "docs/",
     "LICENSE",
     "UNICODE-DATA-LICENSE.txt"
