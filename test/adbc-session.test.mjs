@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { tableFromArrays } from "apache-arrow";
+import { tableFromArrays } from "arrow-typescript";
 
 test("initializes warehouse sessions and closes the database when initialization fails", async () => {
   let calls = [];

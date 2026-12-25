@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tableFromArrays } from "apache-arrow";
+import { tableFromArrays } from "arrow-typescript";
 import {
   adbcConnectOptions,
   arrowTableResult,
@@ -474,7 +474,7 @@ test("converts Arrow and BigQuery query rows into dbt results", () => {
   const table = tableFromArrays({ id: [1, 2], label: ["a", "b"] });
   assert.deepEqual(arrowTableResult(table, "duckdb"), {
     columns: ["id", "label"],
-    columnTypes: ["DOUBLE", "INTEGER"],
+    columnTypes: ["DOUBLE", "STRING"],
     rows: [
       [1, "a"],
       [2, "b"],

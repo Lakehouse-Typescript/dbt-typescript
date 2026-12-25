@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { tableFromArrays } from "apache-arrow";
+import { tableFromArrays } from "arrow-typescript";
 import { AdbcAdapter } from "../dist/adapter/adbc/adbc-adapter.js";
 
 const table = () => tableFromArrays({ id: [1, 2], label: ["a", "b"] });

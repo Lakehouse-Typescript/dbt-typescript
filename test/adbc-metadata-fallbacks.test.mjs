@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tableFromArrays } from "apache-arrow";
+import { tableFromArrays } from "arrow-typescript";
 import { AdbcAdapter } from "../dist/adapter/adbc/adbc-adapter.js";
 
 const relation = { database: "warehouse", schema: "sales", identifier: "orders" };

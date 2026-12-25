@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
-import type { AdbcDatabase, AdbcConnection } from "@apache-arrow/adbc-driver-manager";
-import { Table } from "apache-arrow";
+import type { AdbcDatabase, AdbcConnection as DriverConnection } from "@apache-arrow/adbc-driver-manager";
+import { queryBatches, type QueryTable } from "./adbc-adapter-helpers.js";
 import { DbtError } from "../../core/errors.js";
 import { enabled, isTrinoCompatible, mapping, optionMap, stringList, stringValue, type AdbcWarehouse } from "./adbc-profile-options.js";
 import { isAdbcBackpressureError, isBigQueryTransientJobReason, retryAdbcConnection, retryAdbcQuery } from "./retry.js";
@@ -36,6 +36,11 @@ import type {
   RelationParts,
   SnapshotOptions,
 } from "../../core/types.js";
+
+type ParametersTable = Parameters<DriverConnection["query"]>[1];
+type AdbcConnection = Omit<DriverConnection, "query"> & {
+  query(sql: string, params?: ParametersTable): Promise<QueryTable>;
+};
 
 async function loadAdbc() {
   try {
@@ -285,7 +290,7 @@ export class AdbcAdapter implements DbtAdapter {
     }
   }
 
-  private async executeLakeComputeQuery(connection: AdbcConnection, sql: string, params?: Table): Promise<Table> {
+  private async executeLakeComputeQuery(connection: AdbcConnection, sql: string, params?: ParametersTable): Promise<QueryTable> {
     const statement = await connection.createStatement();
     try {
       await statement.setSqlQuery(sql);
@@ -295,7 +300,7 @@ export class AdbcAdapter implements DbtAdapter {
         try {
           const batches = [];
           for await (const batch of reader) batches.push(batch);
-          return new Table(reader.schema, batches);
+          return queryBatches(reader.schema, batches);
         } catch (error) {
           await Promise.resolve(reader.cancel()).catch(() => undefined);
           throw error;
@@ -306,7 +311,7 @@ export class AdbcAdapter implements DbtAdapter {
     }
   }
 
-  private async executeLakeComputeUpdate(connection: AdbcConnection, sql: string, params?: Table): Promise<number> {
+  private async executeLakeComputeUpdate(connection: AdbcConnection, sql: string, params?: ParametersTable): Promise<number> {
     const statement = await connection.createStatement();
     try {
       await statement.setSqlQuery(sql);

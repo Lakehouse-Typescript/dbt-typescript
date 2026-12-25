@@ -95,7 +95,7 @@
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
     "@sindresorhus/slugify": "4.0.1",
-    "apache-arrow": "^21.2.0",
+    "arrow-typescript": ">=0.1.0",
     "entities": "^9.0.0",
     "ignore": "^7.0.17",
     "nunjucks": "^3.2.4",

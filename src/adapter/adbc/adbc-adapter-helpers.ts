@@ -1,4 +1,5 @@
-import { DataType, type Table } from "apache-arrow";
+import { RecordBatch, Table, type DataType, type Schema } from "arrow-typescript";
+import type { AdbcConnection as DriverConnection } from "@apache-arrow/adbc-driver-manager";
 import { parseDocument } from "yaml";
 import { DbtError } from "../../core/errors.js";
 import { resolveDbtCdnAdbcDriverForAdapter } from "./driver-installer.js";
@@ -408,20 +409,60 @@ export function bigQueryApiFieldSqlType(field: Record<string, unknown>): string 
   return stringValue(field.mode)?.toUpperCase() === "REPEATED" ? `ARRAY<${sqlType}>` : sqlType;
 }
 
-export function bigQueryArrowSqlType(type: DataType): string {
-  if (DataType.isStruct(type)) {
-    return `STRUCT<${type.children.map((field) => `${bigQueryTypeIdentifier(field.name)} ${bigQueryArrowSqlType(field.type)}`).join(", ")}>`;
+// The optional driver owns its tables and parameter serialization. Read its
+// batches through the public column API and keep native batches intact.
+type DriverTable = Awaited<ReturnType<DriverConnection["query"]>>;
+type DriverSchema = DriverTable["schema"];
+type DriverType = DriverSchema["fields"][number]["type"];
+type ArrowType = DataType | DriverType;
+type Batch = RecordBatch | DriverTable["batches"][number];
+export type QueryTable = Pick<Table, "schema" | "batches" | "numRows"> | {
+  schema: DriverSchema;
+  batches: readonly Batch[];
+  numRows: number;
+};
+
+export function queryBatches(schema: Schema | DriverSchema, batches: readonly Batch[]): QueryTable {
+  if (schema.metadata instanceof Map) {
+    return { schema: schema as DriverSchema, batches, numRows: batches.reduce((n, b) => n + b.numRows, 0) };
   }
-  if (DataType.isList(type) || DataType.isLargeList(type) || DataType.isFixedSizeList(type)) {
-    const elementType = type.children[0]?.type;
-    if (!elementType) throw new DbtError("BigQuery array metadata is missing its element type", { code: "BIGQUERY_SCHEMA_TYPE" });
-    return `ARRAY<${bigQueryArrowSqlType(elementType)}>`;
+  if (!batches.every((batch): batch is RecordBatch => batch instanceof RecordBatch)) {
+    throw new TypeError("Expected native Arrow record batches");
   }
-  return arrowSqlType(type.toString(), "bigquery");
+  return new Table(schema as Schema, batches);
 }
 
-export function arrowFieldSqlType(type: DataType, warehouse: AdbcWarehouse): string {
-  return warehouse === "bigquery" ? bigQueryArrowSqlType(type) : arrowSqlType(type.toString(), warehouse);
+function arrowName(type: ArrowType): string {
+  if (typeof type === "string") return type === "float64" ? "double" : type;
+  if ("kind" in type) {
+    if (type.kind === "decimal") return `decimal(${type.precision},${type.scale})`;
+    if (type.kind === "fixedSizeBinary") return `fixed_size_binary[${type.byteWidth}]`;
+    return type.kind;
+  }
+  // Dictionary index widths describe physical storage, not the SQL value.
+  if ("dictionary" in type) return arrowName(type.dictionary as DriverType);
+  return type.toString();
+}
+
+export function bigQueryArrowSqlType(type: ArrowType): string {
+  if (typeof type !== "string") {
+    const native = "kind" in type;
+    const kind = native ? type.kind : type.toString().split("<", 1)[0]?.toLowerCase();
+    if (kind === "struct") {
+      const fields: readonly {name: string; type: ArrowType}[] = native && type.kind === "struct" ? type.fields : !native ? type.children : [];
+      return `STRUCT<${fields.map((field) => `${bigQueryTypeIdentifier(field.name)} ${bigQueryArrowSqlType(field.type)}`).join(", ")}>`;
+    }
+    if (kind && /^(large|fixedsize)?list$/i.test(kind)) {
+      const elementType = native && "child" in type ? type.child.type : !native ? type.children[0]?.type : undefined;
+      if (!elementType) throw new DbtError("BigQuery array metadata is missing its element type", { code: "BIGQUERY_SCHEMA_TYPE" });
+      return `ARRAY<${bigQueryArrowSqlType(elementType)}>`;
+    }
+  }
+  return arrowSqlType(arrowName(type), "bigquery");
+}
+
+export function arrowFieldSqlType(type: ArrowType, warehouse: AdbcWarehouse): string {
+  return warehouse === "bigquery" ? bigQueryArrowSqlType(type) : arrowSqlType(arrowName(type), warehouse);
 }
 
 export function stringLiteral(value: string): string {
@@ -930,10 +971,14 @@ export function databricksStringArrayValue(value: string | undefined): string[] 
     .filter((entry) => entry.length > 0);
 }
 
-export function arrowTableResult(table: Table, warehouse: AdbcWarehouse): QueryResult {
+export function arrowTableResult(table: QueryTable, warehouse: AdbcWarehouse): QueryResult {
   const columns = table.schema.fields.map((field) => field.name);
   const columnTypes = table.schema.fields.map((field) => arrowFieldSqlType(field.type, warehouse));
-  const rows = Array.from({ length: table.numRows }, (_value, rowIndex) => columns.map((column) => table.getChild(column)?.get(rowIndex) ?? null));
+  const rows: unknown[][] = [];
+  for (const batch of table.batches) {
+    const vectors = columns.map((_, i) => batch.getChildAt(i));
+    for (let i = 0; i < batch.numRows; i++) rows.push(vectors.map((vector) => vector?.get(i) ?? null));
+  }
   return { columns, columnTypes, rows, rowCount: table.numRows };
 }
 

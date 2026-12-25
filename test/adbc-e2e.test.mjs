@@ -10,7 +10,7 @@ test("initializes warehouse sessions and closes the database when initialization
   skip: driverPath ? false : "Set DBT_TEST_ADBC_DRIVER to the SQLite ADBC shared library",
 }, async (t) => {
   const { AdbcDatabase } = await import("@apache-arrow/adbc-driver-manager");
-  const { tableFromArrays } = await import("apache-arrow");
+  const { tableFromArrays } = await import("arrow-typescript");
   const { AdbcAdapter } = await import("../dist/adapter/adbc/adbc-adapter.js");
   let calls = [];
   let fail = "";
