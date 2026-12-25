@@ -1,7 +1,7 @@
 {
   "name": "dbt-typescript",
   "version": "0.2.0",
-  "description": "A TypeScript implementation of dbt's project compiler and execution engine.",
+  "description": "Compile dbt projects and run SQL models in TypeScript.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -17,7 +17,9 @@
     "data-transformation",
     "sql",
     "typescript",
-    "warehouse"
+    "warehouse",
+    "jinja",
+    "data-warehouse"
   ],
   "type": "module",
   "sideEffects": false,
@@ -33,6 +35,7 @@
   },
   "files": [
     "dist/",
+    "!dist/**/*.map",
     "README.md",
     "CHANGELOG.md",
     "docs/",
@@ -78,7 +81,9 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node dist/build-docs.js",
+    "prepack": "npm run build -- --sourceMap false",
+    "build": "tsc -p tsconfig.json",
+    "postbuild": "node dist/build-docs.js",
     "test": "npm run build && node --test",
     "coverage": "npm run build && node --experimental-test-coverage --test",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -88,7 +93,6 @@
     "format:check": "biome format src test"
   },
   "dependencies": {
-    "@apache-arrow/adbc-driver-manager": "^0.25.0",
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
     "@sindresorhus/slugify": "4.0.1",
@@ -104,9 +108,17 @@
     "yaml": "^2.8.1"
   },
   "devDependencies": {
+    "@apache-arrow/adbc-driver-manager": "^0.25.0",
+    "@aws-sdk/client-athena": "^3.1189.0",
+    "@aws-sdk/client-glue": "^3.1189.0",
+    "@aws-sdk/client-lakeformation": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/credential-providers": "^3.1189.0",
+    "@aws-sdk/lib-storage": "^3.1189.0",
     "@babel/parser": ">=7.29.21",
     "@biomejs/biome": "^2.6.11",
     "@duckdb/duckdb-wasm": "^1.32.0",
+    "@duckdb/node-api": "^2.0.1-r.1",
     "@electric-sql/pglite": "0.6.3",
     "@electric-sql/pglite-socket": "0.3.4",
     "@types/node": "^24.10.1",
@@ -114,26 +126,22 @@
     "@types/pg": "^8.23.1",
     "@types/semver": "^7.8.0",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2",
-    "@duckdb/node-api": "^2.0.1-r.1",
-    "@aws-sdk/client-athena": "^3.1189.0",
-    "@aws-sdk/client-glue": "^3.1189.0",
-    "@aws-sdk/client-lakeformation": "^3.1189.0",
-    "@aws-sdk/client-s3": "^3.1189.0",
-    "@aws-sdk/credential-providers": "^3.1189.0",
-    "@aws-sdk/lib-storage": "^3.1189.0"
+    "typescript": "^7.0.2"
   },
   "peerDependencies": {
-    "@duckdb/node-api": "^2.0.1-r.1",
+    "@duckdb/duckdb-wasm": "^1.32.0",
+    "@apache-arrow/adbc-driver-manager": "^0.25.0",
     "@aws-sdk/client-athena": "^3.1189.0",
     "@aws-sdk/client-glue": "^3.1189.0",
     "@aws-sdk/client-lakeformation": "^3.1189.0",
     "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/credential-providers": "^3.1189.0",
-    "@aws-sdk/lib-storage": "^3.1189.0"
+    "@aws-sdk/lib-storage": "^3.1189.0",
+    "@duckdb/node-api": "^2.0.1-r.1"
   },
   "peerDependenciesMeta": {
-    "@duckdb/node-api": {
+    "@duckdb/duckdb-wasm": { "optional": true },
+    "@apache-arrow/adbc-driver-manager": {
       "optional": true
     },
     "@aws-sdk/client-athena": {
@@ -152,6 +160,9 @@
       "optional": true
     },
     "@aws-sdk/lib-storage": {
+      "optional": true
+    },
+    "@duckdb/node-api": {
       "optional": true
     }
   }

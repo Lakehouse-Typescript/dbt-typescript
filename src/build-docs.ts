@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir } from "node:fs/promises";
+import { cp, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -6,8 +6,7 @@ import { build } from "esbuild";
 const distributionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(distributionDirectory, "..");
 const assetsDirectory = path.join(distributionDirectory, "docs-assets");
-const wasmPackageDirectory = path.join(projectDirectory, "node_modules", "@duckdb", "duckdb-wasm", "dist");
-
+await rm(assetsDirectory, { recursive: true, force: true });
 await mkdir(assetsDirectory, { recursive: true });
 await build({
   entryPoints: [path.join(projectDirectory, "src", "project", "docs-browser.ts")],
@@ -18,9 +17,5 @@ await build({
   minify: true,
   outfile: path.join(assetsDirectory, "app.js"),
 });
-
-for (const asset of ["duckdb-browser-mvp.worker.js", "duckdb-mvp.wasm"]) {
-  await copyFile(path.join(wasmPackageDirectory, asset), path.join(assetsDirectory, asset));
-}
 
 await cp(path.join(projectDirectory, "src", "project", "state-proto"), path.join(distributionDirectory, "project", "state-proto"), { recursive: true });

@@ -1,5 +1,7 @@
 # dbt-typescript
 
+Node.js 22.15.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+
 `dbt-typescript` is a TypeScript implementation of dbt's project compiler and execution engine. It reads standard dbt project files, builds SQL dependency graphs, renders Jinja models and macros, and runs selected resources through warehouse adapters.
 
 [Quick start](#install-and-run) · [Guides](docs/README.md) · [Development](#development) · [License](LICENSE)
@@ -44,6 +46,15 @@ dbt-typescript parse
 dbt-typescript run
 ```
 
+Interactive documentation uses DuckDB WebAssembly in the browser. Install it alongside dbt before generating a site. ADBC connections use a separate native driver manager.
+
+```sh
+# Interactive docs
+npm install @duckdb/duckdb-wasm
+# ADBC adapters
+npm install @apache-arrow/adbc-driver-manager
+```
+
 DuckDB and the Athena AWS SDKs are optional peer dependencies. Install them alongside the package when using those integrations. PostgreSQL and project parsing work with the default installation. For a local project, use `npm install dbt-typescript @duckdb/node-api`. Athena resource operations also use `@aws-sdk/client-athena`, `@aws-sdk/client-glue`, `@aws-sdk/client-lakeformation`, `@aws-sdk/client-s3`, `@aws-sdk/credential-providers`, and `@aws-sdk/lib-storage`.
 
 `init` creates a DuckDB profile by default and guides you through setup in an interactive terminal. The CLI also supports PostgreSQL and the listed ADBC warehouse connections. Use `dbt-typescript --help` to see available commands. The `dbt-ts` alias is available for shorter commands, and `mf-typescript` runs semantic-layer commands. You can also import the engine from JavaScript or TypeScript with `import { DbtRunner, runDbtCommand } from "dbt-typescript"`.
@@ -74,3 +85,6 @@ The command-line guide covers project selection, common workflows, the semantic-
 ## License
 
 Apache-2.0.
+
+[lh-pkg]: https://www.npmjs.com/package/dbt-typescript
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs

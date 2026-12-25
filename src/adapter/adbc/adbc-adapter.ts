@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
-import { AdbcDatabase, type AdbcConnection } from "@apache-arrow/adbc-driver-manager";
+import type { AdbcDatabase, AdbcConnection } from "@apache-arrow/adbc-driver-manager";
 import { Table } from "apache-arrow";
 import { DbtError } from "../../core/errors.js";
 import { enabled, isTrinoCompatible, mapping, optionMap, stringList, stringValue, type AdbcWarehouse } from "./adbc-profile-options.js";
@@ -36,6 +36,14 @@ import type {
   RelationParts,
   SnapshotOptions,
 } from "../../core/types.js";
+
+async function loadAdbc() {
+  try {
+    return await import("@apache-arrow/adbc-driver-manager");
+  } catch (cause) {
+    throw new DbtError("For ADBC connections, install @apache-arrow/adbc-driver-manager alongside dbt-typescript.", { cause });
+  }
+}
 
 export type { AdbcWarehouse } from "./adbc-profile-options.js";
 
@@ -371,6 +379,7 @@ export class AdbcAdapter implements DbtAdapter {
   async connect(profile: DbtProfile): Promise<void> {
     if (this.connection) return;
     const options = await adbcConnectOptions(profile, this.type);
+    const { AdbcDatabase } = await loadAdbc();
     const database = new AdbcDatabase(options);
     this.profile = profile;
     this.configureNodeConcurrency(profile);
@@ -866,6 +875,7 @@ export class AdbcAdapter implements DbtAdapter {
     const locationProfile: DbtProfile = { ...profile, target: { ...profile.target, location } };
     const options = await adbcConnectOptions(locationProfile, "bigquery");
     options.databaseOptions["adbc.bigquery.sql.location"] = location;
+    const { AdbcDatabase } = await loadAdbc();
     const database = new AdbcDatabase(options);
     let connection: AdbcConnection | undefined;
     try {

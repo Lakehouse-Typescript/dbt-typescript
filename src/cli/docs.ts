@@ -3,6 +3,7 @@ import type { Stats } from "node:fs";
 import { createReadStream } from "node:fs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import path from "node:path";
 import { DbtError } from "../core/errors.js";
@@ -138,9 +139,18 @@ export function docsAppHtml(project: DbtProject): string {
 }
 
 export async function refreshDocumentationAssets(directory: string): Promise<void> {
+  const resolve = createRequire(import.meta.url).resolve;
+  const runtime = ["duckdb-browser-mvp.worker.js", "duckdb-mvp.wasm"].map((name) => {
+    try {
+      return { name, file: resolve(`@duckdb/duckdb-wasm/dist/${name}`) };
+    } catch (cause) {
+      throw new DbtError("For interactive docs, run npm install @duckdb/duckdb-wasm alongside dbt-typescript.", { cause });
+    }
+  });
   const destination = path.join(directory, "assets");
   await rm(destination, { recursive: true, force: true });
   await cp(new URL("../docs-assets/", import.meta.url), destination, { recursive: true, force: true });
+  for (const { name, file } of runtime) await copyFile(file, path.join(destination, name));
 }
 
 export async function copyProjectAssets(project: DbtProject, targetDirectory: string): Promise<void> {
