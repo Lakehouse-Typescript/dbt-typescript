@@ -416,11 +416,13 @@ type DriverSchema = DriverTable["schema"];
 type DriverType = DriverSchema["fields"][number]["type"];
 type ArrowType = DataType | DriverType;
 type Batch = RecordBatch | DriverTable["batches"][number];
-export type QueryTable = Pick<Table, "schema" | "batches" | "numRows"> | {
-  schema: DriverSchema;
-  batches: readonly Batch[];
-  numRows: number;
-};
+export type QueryTable =
+  | Pick<Table, "schema" | "batches" | "numRows">
+  | {
+      schema: DriverSchema;
+      batches: readonly Batch[];
+      numRows: number;
+    };
 
 export function queryBatches(schema: Schema | DriverSchema, batches: readonly Batch[]): QueryTable {
   if (schema.metadata instanceof Map) {
@@ -449,7 +451,7 @@ export function bigQueryArrowSqlType(type: ArrowType): string {
     const native = "kind" in type;
     const kind = native ? type.kind : type.toString().split("<", 1)[0]?.toLowerCase();
     if (kind === "struct") {
-      const fields: readonly {name: string; type: ArrowType}[] = native && type.kind === "struct" ? type.fields : !native ? type.children : [];
+      const fields: readonly { name: string; type: ArrowType }[] = native && type.kind === "struct" ? type.fields : !native ? type.children : [];
       return `STRUCT<${fields.map((field) => `${bigQueryTypeIdentifier(field.name)} ${bigQueryArrowSqlType(field.type)}`).join(", ")}>`;
     }
     if (kind && /^(large|fixedsize)?list$/i.test(kind)) {

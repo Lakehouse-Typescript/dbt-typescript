@@ -8,6 +8,7 @@
 ## Run selected resources
 
 - Select resources from the graph and run them with DuckDB, PostgreSQL or an Arrow ADBC adapter.
+- Use ADBC driver batches or `arrow-typescript` tables for query results.
 - Use the command line or consume structured runner results from TypeScript.
 
 ## Inspect SQL and artifacts
