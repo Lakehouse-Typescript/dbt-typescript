@@ -411,17 +411,29 @@ test("aborts stalled anonymous usage delivery within the CLI shutdown budget", a
   workspace(async (root) => {
     await environment({ VORTEX_DEV_MODE: undefined, DO_NOT_TRACK: undefined }, async () => {
       const timeout = t.mock.method(AbortSignal, "timeout");
-      t.mock.method(globalThis, "fetch", async (_, { signal }) =>
-        new Promise((_, reject) => {
-          const guard = setTimeout(() => reject(new Error("delivery stalled")), 2000);
-          signal.addEventListener("abort", () => {
-            clearTimeout(guard);
-            reject(signal.reason);
-          }, { once: true });
-        }));
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (_, { signal }) =>
+          new Promise((_, reject) => {
+            const guard = setTimeout(() => reject(new Error("delivery stalled")), 2000);
+            signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(guard);
+                reject(signal.reason);
+              },
+              { once: true },
+            );
+          }),
+      );
       const restore = beginAnonymousUsageTelemetry({
-        invocationId: "offline", command: "parse", projectRoot: root, profilesDirectory: root,
-        invocationStartedAt: new Date(), sendAnonymousUsageStats: true,
+        invocationId: "offline",
+        command: "parse",
+        projectRoot: root,
+        profilesDirectory: root,
+        invocationStartedAt: new Date(),
+        sendAnonymousUsageStats: true,
       });
       try {
         await assert.rejects(finishAnonymousUsageTelemetry(0), { name: "TimeoutError" });

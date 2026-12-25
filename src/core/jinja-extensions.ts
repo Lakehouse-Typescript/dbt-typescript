@@ -244,8 +244,11 @@ function installJinjaCompilerCompatibility(): void {
   const floatLiterals = new WeakSet<object>();
   const floatOutput = (node: unknown): boolean => {
     const expression = node as { typename: string; target?: unknown };
-    return floatLiterals.has(expression) || expression.typename === "Div" ||
-      ((expression.typename === "Neg" || expression.typename === "Pos") && floatOutput(expression.target));
+    return (
+      floatLiterals.has(expression) ||
+      expression.typename === "Div" ||
+      ((expression.typename === "Neg" || expression.typename === "Pos") && floatOutput(expression.target))
+    );
   };
   compilerPrototype.compileConcat = function (this: NunjucksCompilerInstance, node: unknown, frame: unknown): void {
     const { left, right } = node as { left: unknown; right: unknown };

@@ -1,9 +1,7 @@
 import type { DuckDBInstance } from "@duckdb/node-api";
 import { DbtError } from "../../core/errors.js";
 
-export async function createDuckDbInstance(
-  ...args: Parameters<typeof DuckDBInstance.create>
-): Promise<DuckDBInstance> {
+export async function createDuckDbInstance(...args: Parameters<typeof DuckDBInstance.create>): Promise<DuckDBInstance> {
   let duckdb: typeof import("@duckdb/node-api");
   try {
     duckdb = await import("@duckdb/node-api");
