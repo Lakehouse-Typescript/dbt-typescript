@@ -1,6 +1,6 @@
 {
   "name": "dbt-typescript",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Compile dbt projects and run SQL models in TypeScript.",
   "license": "Apache-2.0",
   "repository": {
