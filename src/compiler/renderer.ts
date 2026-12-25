@@ -2038,7 +2038,8 @@ function jinjaFormat(value: unknown, arguments_: unknown[]): string {
         });
       const precision = precisionValue === undefined ? undefined : Number(precisionValue);
       let formatted: string;
-      if (conversion === "s" || conversion === "a") formatted = String(formatValue);
+      if (conversion === "s") formatted = jinjaTextValue(formatValue);
+      else if (conversion === "a") formatted = String(formatValue);
       else if (conversion === "r") formatted = typeof formatValue === "string" ? JSON.stringify(formatValue) : String(formatValue);
       else if (conversion === "c")
         formatted = typeof formatValue === "number" ? String.fromCodePoint(Math.trunc(formatValue)) : String(formatValue).slice(0, 1);

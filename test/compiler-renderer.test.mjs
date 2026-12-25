@@ -391,6 +391,10 @@ test("covers Jinja collection filters and their optional paths", async () => {
     assert.equal(render("'a b' | indent('>', first=true, blank=true)"), ">a b");
     assert.equal(render("'%(name)s' | format({name: 'id'})"), "id");
     assert.equal(render("'%04d' | format(7)"), "0007");
+    assert.equal(render("'%s' | format([1, 2])"), "[1, 2]");
+    assert.equal(render("'x' ~ true"), "xTrue");
+    assert.equal(render("1.0"), "1.0");
+    assert.equal(render("4 / 2"), "2.0");
     assert.equal(render("'abc' | reverse"), "cba");
     assert.equal(render("var('mapping') | items | sort | first | join(':')"), "alpha:1");
     assert.equal(render("'{}' | fromjson | items | first | join(':')"), "");

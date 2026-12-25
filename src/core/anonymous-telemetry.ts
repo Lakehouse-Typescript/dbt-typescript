@@ -314,7 +314,7 @@ async function sendVortexEvents(events: VortexEvent[]): Promise<void> {
       "x-vortex-client-platform": `dbt-typescript/${ENGINE_VERSION} vortex-client-typescript/${ENGINE_VERSION} proto-typescript/1`,
     },
     body: payload,
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(500),
   });
   if (!response.ok) throw new Error(`Vortex endpoint returned HTTP ${response.status}`);
 }

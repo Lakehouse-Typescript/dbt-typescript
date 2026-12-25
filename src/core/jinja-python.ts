@@ -69,13 +69,14 @@ function representation(value: unknown, active = new Set<object>()): string {
   }
 }
 
-export function jinjaPythonText(value: unknown): unknown {
+export function jinjaPythonText(value: unknown, float = false): unknown {
   if (value instanceof nunjucks.runtime.SafeString) return value;
   if (value === undefined) return "";
   if (typeof value === "string") return value;
   if (Array.isArray(value) || value instanceof Map || value instanceof Set || mapping(value) || value === null || typeof value === "boolean")
     return representation(value);
   if (typeof value === "number" && Object.is(value, -0)) return "-0.0";
+  if (float && typeof value === "number" && Number.isInteger(value) && Math.abs(value) < 1e16) return value.toFixed(1);
   return value;
 }
 

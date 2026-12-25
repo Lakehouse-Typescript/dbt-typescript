@@ -240,6 +240,24 @@ function installJinjaCompilerCompatibility(): void {
     this.compile(operation.right, frame);
     this._emit("))");
   };
+  // Keep numbers numeric until they reach a text boundary.
+  const floatLiterals = new WeakSet<object>();
+  const floatOutput = (node: unknown): boolean => {
+    const expression = node as { typename: string; target?: unknown };
+    return floatLiterals.has(expression) || expression.typename === "Div" ||
+      ((expression.typename === "Neg" || expression.typename === "Pos") && floatOutput(expression.target));
+  };
+  compilerPrototype.compileConcat = function (this: NunjucksCompilerInstance, node: unknown, frame: unknown): void {
+    const { left, right } = node as { left: unknown; right: unknown };
+    this._emit("(");
+    for (const [index, operand] of [left, right].entries()) {
+      this._emit("String((env.__dbtJinjaText || function(x){return x;})(");
+      this.compile(operand, frame);
+      this._emit(`, ${floatOutput(operand)}))`);
+      if (index === 0) this._emit(" + ");
+    }
+    this._emit(")");
+  };
   const originalOutput = compilerPrototype.compileOutput;
   if (typeof originalOutput === "function") {
     compilerPrototype.compileOutput = function (this: NunjucksCompilerInstance, node: unknown, frame: unknown): void {
@@ -252,7 +270,7 @@ function installJinjaCompilerCompatibility(): void {
         }
         this._emit("(env.__dbtJinjaText || function(x){return x;})(");
         compile.call(this, child, childFrame);
-        this._emit(")");
+        this._emit(`, ${floatOutput(child)})`);
       };
       try {
         originalOutput.call(this, node, frame);
@@ -335,6 +353,15 @@ function installJinjaCompilerCompatibility(): void {
       }
       const result = new nunjucks.nodes.Is(left.lineno, left.colno, left, right);
       return negate ? new nunjucks.nodes.Not(left.lineno, left.colno, result) : result;
+    };
+  }
+  const originalPrimary = parserPrototype?.parsePrimary;
+  if (parserPrototype && typeof originalPrimary === "function") {
+    parserPrototype.parsePrimary = function (this: NunjucksParserInstance, ...args: unknown[]): unknown {
+      const float = this.peekToken()?.type === nunjucks.lexer.TOKEN_FLOAT;
+      const node = originalPrimary.call(this, ...args);
+      if (float && node instanceof nunjucks.nodes.Literal) floatLiterals.add(node);
+      return node;
     };
   }
   const originalParseFor = parserPrototype?.parseFor;
