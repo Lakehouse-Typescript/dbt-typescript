@@ -34,6 +34,21 @@ The package also includes a namespaced Snowflake Account Usage analytics compani
 - [SQL formatting and linting](docs/sql-quality.md)
 - [License](#license)
 
+## Run from TypeScript
+
+Install `dbt-typescript` in your project. In the directory containing
+`dbt_project.yml`, use the runner to keep the structured result and errors.
+
+```ts
+import { DbtRunner } from 'dbt-typescript';
+
+const run = await new DbtRunner().invoke(['parse']);
+if (run.success) console.log(run.result ?? []);
+else console.error(run.exitCode, run.exception?.message);
+```
+
+For a command-line wrapper, `runDbtCommand` returns the numeric exit code.
+
 ## Install and run
 
 Use Node.js 22.15 or newer. Install the package globally, create a project, and run it:
