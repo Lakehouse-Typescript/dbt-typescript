@@ -366,3 +366,14 @@ test("renders inferred command help and collects repeated man schema values", ()
   ]);
   assert.deepEqual(parseArguments(["man", "--schema=core", "adapter", "--pre-schema=types", "runtime"]).preSchema, ["types", "runtime"]);
 });
+
+test("validates show and check limits before loading a project", () => {
+  for (const command of ["show", "check"]) {
+    for (const limit of ["1.5", "Infinity", "NaN", "9007199254740992", "-2"]) {
+      assert.throws(() => parseArguments([command, "--limit", limit]), { code: "CLI_USAGE" });
+    }
+    assert.equal(parseArguments([command, "--limit", "0"]).limit, "0");
+  }
+  assert.throws(() => parseArguments(["show", "--limit", "-1"]), { code: "CLI_USAGE" });
+  assert.equal(parseArguments(["check", "--limit", "-1"]).limit, "-1");
+});

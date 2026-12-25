@@ -897,6 +897,13 @@ export function parseArguments(args: string[]): CliArguments {
   if (output.packageSource && (!output.addPackages?.length || output.command !== "deps")) {
     throw new DbtError("--source requires --add-package with deps", { code: "CLI_USAGE" });
   }
+  if (output.limit !== undefined && (output.command === "show" || output.command === "check")) {
+    const all = output.command === "check" && output.limit === "-1";
+    if (!all && (!/^\d+$/.test(output.limit) || !Number.isSafeInteger(Number(output.limit)))) {
+      const range = output.command === "check" ? "a non-negative integer or -1" : "a non-negative integer";
+      throw new DbtError(`--limit must be ${range}`, { code: "CLI_USAGE" });
+    }
+  }
   return output;
 }
 
