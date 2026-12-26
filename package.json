@@ -1,7 +1,7 @@
 {
   "name": "dbt-typescript",
   "version": "0.4.0",
-  "description": "Compile dbt projects and run SQL models in TypeScript.",
+  "description": "Compile dbt projects, render Jinja models and macros, and run SQL transformations from TypeScript.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

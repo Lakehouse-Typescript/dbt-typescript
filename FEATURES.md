@@ -1,4 +1,6 @@
-# dbt features
+# dbt TypeScript features
+
+[Quick start](README.md#install-and-run) · [dbt-typescript](README.md)
 
 ## Compile a project
 

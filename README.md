@@ -1,11 +1,10 @@
-# dbt-typescript
+# dbt TypeScript — SQL models and data transformations
 
-Node.js 22.15.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+Compile dbt projects, render Jinja models and macros, and run SQL transformations from TypeScript. The compiler reads standard dbt project files and builds a dependency graph so you can select the resources to run.
 
-`dbt-typescript` is a TypeScript implementation of dbt's project compiler and execution engine. It reads standard dbt project files, builds SQL dependency graphs, renders Jinja models and macros, and runs selected resources through warehouse adapters.
+Node.js 22.15.0+ · [`dbt-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#install-and-run) · [Features](https://github.com/Lakehouse-Typescript/dbt-typescript/blob/main/FEATURES.md) · [Guides](docs/README.md) · [Development](#development) · [License](LICENSE)
-
 
 The project follows dbt v2 project and artifact conventions, validates
 configuration during parsing, and runs models through DuckDB, PostgreSQL, or
