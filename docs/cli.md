@@ -1,18 +1,19 @@
 # Command line
 
 Use Node.js 22.15 or newer. Install `dbt-typescript` globally or use the
-package in a project. `dbt-typescript` and `dbt-ts` are equivalent command
-names. Use `mf-typescript` for semantic-layer commands.
+package in a project. Run `dbt` for project commands and `mf` for MetricFlow.
+The aliases are `dbt-ts` and `dbt-typescript` for dbt, and `mf-ts` and
+`mf-typescript` for MetricFlow.
 
 ## Create and run a project
 
 ```sh
-dbt-typescript init analytics
+dbt init analytics
 cd analytics
-dbt-typescript parse
-dbt-typescript compile
-dbt-typescript run
-dbt-typescript test
+dbt parse
+dbt compile
+dbt run
+dbt test
 ```
 
 `init` creates a starter project and uses DuckDB by default. Interactive setup
@@ -33,26 +34,26 @@ Artifacts default to `target/`. `--target-path` takes precedence over
 ## Common commands
 
 ```sh
-dbt-typescript build
-dbt-typescript run --select tag:nightly
-dbt-typescript run --empty
-dbt-typescript retry
-dbt-typescript freshness --resource-type source
-dbt-typescript docs generate
-dbt-typescript format --check
-dbt-typescript lint --changed
+dbt build
+dbt run --select tag:nightly
+dbt run --empty
+dbt retry
+dbt freshness --resource-type source
+dbt docs generate
+dbt format --check
+dbt lint --changed
 ```
 
-Use `dbt-typescript --help` to list commands and options. For a machine-readable
-runtime version, run `dbt-typescript --version --format json`.
+Use `dbt --help` to list commands and options. For a machine-readable
+runtime version, run `dbt --version --format json`.
 
 Semantic-layer examples include listing metrics and running a saved query:
 
 ```sh
-mf-typescript list metrics
-mf-typescript query --metrics revenue --group-by metric_time__month \
+mf list metrics
+mf query --metrics revenue --group-by metric_time__month \
   --start-time 2025-01-01 --end-time 2026-01-01
-dbt-typescript mf query --saved-query monthly_revenue --output csv
+dbt mf query --saved-query monthly_revenue --output csv
 ```
 
 ## Use the command engine from TypeScript
@@ -74,7 +75,7 @@ for (const resource of result.result ?? []) {
 
 ## Language server
 
-Start the project-aware editor language server with `dbt-typescript lsp`. It
+Start the project-aware editor language server with `dbt lsp`. It
 communicates over stdio and provides SQL diagnostics, Jinja and SQL
 completions, documentation navigation, expression types, column lineage,
 relation and CTE hover details, CTE preview code lenses, definitions,

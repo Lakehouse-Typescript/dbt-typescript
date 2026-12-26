@@ -136,14 +136,14 @@ test("applies environment defaults and lets explicit flags override them", (t) =
 
 test("renders help for subcommands and aliases and validates their options", () => {
   for (const [command, positional, usage] of [
-    ["docs", ["generate"], /dbt-typescript docs generate/],
-    ["docs", ["serve"], /dbt-typescript docs serve/],
-    ["source", ["freshness"], /dbt-typescript source freshness/],
-    ["state", ["explain"], /dbt-typescript state explain/],
-    ["system", ["install-drivers"], /dbt-typescript system install-drivers/],
-    ["login", ["status"], /dbt-typescript login status/],
-    ["fmt", [], /dbt-typescript format/],
-    ["ls", [], /dbt-typescript ls\|list/],
+    ["docs", ["generate"], /dbt docs generate/],
+    ["docs", ["serve"], /dbt docs serve/],
+    ["source", ["freshness"], /dbt source freshness/],
+    ["state", ["explain"], /dbt state explain/],
+    ["system", ["install-drivers"], /dbt system install-drivers/],
+    ["login", ["status"], /dbt login status/],
+    ["fmt", [], /dbt format/],
+    ["ls", [], /dbt ls\|list/],
   ]) {
     assert.match(commandHelpText(command, positional), usage, command);
   }
@@ -357,7 +357,7 @@ test("guides users from removed model selectors to select", () => {
 });
 
 test("renders inferred command help and collects repeated man schema values", () => {
-  assert.match(commandHelpText("build"), /Usage: dbt-typescript build/);
+  assert.match(commandHelpText("build"), /Usage: dbt build/);
   assert.match(commandHelpText("build"), /Build selected models and execute their data tests/);
   assert.deepEqual(parseArguments(["man", "--schema=core", "adapter", "--pre-schema=types", "runtime", "--schema", "warehouse"]).schema, [
     "core",

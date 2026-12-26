@@ -234,7 +234,7 @@ function matchesSelector(record: ExplainRecord, input: string, kind: string): bo
   const selector = methodSeparator >= 0 ? input.slice(methodSeparator + 1) : input;
   if (method !== undefined && method !== "fqn") {
     throw new DbtError(
-      `\`dbt-typescript state explain\` does not support ${kind} selector '${input}'. Use plain node names, unique ids, fqn: selectors, or glob patterns.`,
+      `\`dbt state explain\` does not support ${kind} selector '${input}'. Use plain node names, unique ids, fqn: selectors, or glob patterns.`,
       { code: "CLI_USAGE" },
     );
   }

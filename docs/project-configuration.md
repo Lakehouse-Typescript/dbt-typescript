@@ -49,7 +49,7 @@ The capability keys control relation rebuilds, schema drops, transactions, forei
 
 DuckLake models can set `partitioned_by` (alias `partition_by`) and `sorted_by` (alias `sort_by`) to define physical table layout. Initial builds and full refreshes apply the layout before loading rows; later incremental writes use the table's configured layout.
 
-`dbt-typescript debug` reports the project, profile, runtime, Git, adapter, and warehouse connection status. Use `--connection` for a focused connection check, or `--config-dir` to print the profiles directory used by the project.
+`dbt debug` reports the project, profile, runtime, Git, adapter, and warehouse connection status. Use `--connection` for a focused connection check, or `--config-dir` to print the profiles directory used by the project.
 
 When you run a command from a directory containing `.env`, the CLI loads its variables before reading CLI environment defaults, profiles, and Jinja. Variables already set in the shell keep precedence over values in `.env`.
 
@@ -77,13 +77,13 @@ flags:
 Feature flags can also be set for one command with repeatable `--feature name[=value]` options, or through the comma-separated `DBT_ENGINE_FEATURES` environment variable. Values accept `true` or `false` (also `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f`, and `y`/`n`). Feature settings resolve in this order: `--feature`, `DBT_ENGINE_FEATURES`, the matching legacy environment variable, `flags:` in `dbt_project.yml`, `flags:` in `~/.dbt/user_settings.yml`, then the default. For example:
 
 ```sh
-dbt-typescript run --feature require_ref_searches_node_package_before_root=false
-DBT_ENGINE_FEATURES=latest_version_pointer_enabled_by_default=false dbt-typescript run
+dbt run --feature require_ref_searches_node_package_before_root=false
+DBT_ENGINE_FEATURES=latest_version_pointer_enabled_by_default=false dbt run
 ```
 
 `require_ref_searches_node_package_before_root` defaults to `true` and controls whether `ref()` searches the calling package before the root project. Its legacy environment variable is `DBT_ENGINE_REQUIRE_REF_SEARCHES_NODE_PACKAGE_BEFORE_ROOT`. `latest_version_pointer_enabled_by_default` defaults to `true` and controls pointer views for versioned models; its legacy environment variable is `DBT_LATEST_VERSION_POINTER_ENABLED_BY_DEFAULT`. Both can also be configured under `flags:` in the project or user settings file. The package installer also recognizes `git_deps_fast_path` (default `false`) through `--feature`, `DBT_ENGINE_FEATURES`, or its legacy `DBT_DEPS_GIT_FAST_PATH` environment variable.
 
-dbt-typescript populates relation metadata for project schemas before an execution compile. Set `flags.cache_selected_only` or use `--cache-selected-only` to populate schemas used by the current selection. Set `flags.populate_cache` to `false` or use `--no-populate-cache` to load metadata on demand. `DBT_ENGINE_CACHE_SELECTED_ONLY` and `DBT_ENGINE_POPULATE_CACHE` (and the corresponding `DBT_` environment variable names) set command defaults.
+dbt populates relation metadata for project schemas before an execution compile. Set `flags.cache_selected_only` or use `--cache-selected-only` to populate schemas used by the current selection. Set `flags.populate_cache` to `false` or use `--no-populate-cache` to load metadata on demand. `DBT_ENGINE_CACHE_SELECTED_ONLY` and `DBT_ENGINE_POPULATE_CACHE` (and the corresponding `DBT_` environment variable names) set command defaults.
 
 Set `flags.allow_jinja_file_extensions: true` to use Jinja suffixes such as `.sql.j2`, `.sql.jinja`, `.sql.jinja2`, `.md.j2`, `.md.jinja`, and `.md.jinja2` on SQL resources and documentation files.
 
@@ -99,9 +99,9 @@ Anonymous usage statistics are available by opting in. Events include command ou
 
 Define project-wide Jinja variables in `vars.yml` with a top-level `vars:` mapping, or in the `vars:` section of `dbt_project.yml`. `vars.yml` is loaded before project configuration, so `{{ var('name') }}` can set project config values. Use `var.has_var('name')` to check whether a CLI, project, or package-scoped variable is defined before rendering a conditional. Use `--vars '{name: value}'` to override project defaults; package-scoped values in `vars.yml` can provide different defaults for installed projects. Variables inside the `vars:` section are literal YAML values.
 
-Partial parsing is enabled by default. Repeated commands reuse cached discovery data and Jinja parse results from `target/partial_parse.bin`; changed resources and their downstream dependents are parsed again. Project, profile, package, macro, variable, and environment changes refresh the relevant parse state. Set `flags.partial_parse` in `dbt_project.yml`, or use `DBT_ENGINE_PARTIAL_PARSE` or `DBT_PARTIAL_PARSE` to choose the setting for each environment. For large builds, the experimental `dbt-typescript build --use-fast-test-edges` option reduces test-ordering edges; set `DBT_ENGINE_USE_FAST_TEST_EDGES` to choose this behavior from the environment. Configure the native SQL scanner used for ephemeral CTE injection with `--sqlparse '{MAX_GROUPING_DEPTH: 200, MAX_GROUPING_TOKENS: 20000}'` or `DBT_ENGINE_SQLPARSE`; omitted limits remain unset.
+Partial parsing is enabled by default. Repeated commands reuse cached discovery data and Jinja parse results from `target/partial_parse.bin`; changed resources and their downstream dependents are parsed again. Project, profile, package, macro, variable, and environment changes refresh the relevant parse state. Set `flags.partial_parse` in `dbt_project.yml`, or use `DBT_ENGINE_PARTIAL_PARSE` or `DBT_PARTIAL_PARSE` to choose the setting for each environment. For large builds, the experimental `dbt build --use-fast-test-edges` option reduces test-ordering edges; set `DBT_ENGINE_USE_FAST_TEST_EDGES` to choose this behavior from the environment. Configure the native SQL scanner used for ephemeral CTE injection with `--sqlparse '{MAX_GROUPING_DEPTH: 200, MAX_GROUPING_TOKENS: 20000}'` or `DBT_ENGINE_SQLPARSE`; omitted limits remain unset.
 
-Run `dbt-typescript parse --show-all-deprecations` to see every deprecation notice found while parsing the project.
+Run `dbt parse --show-all-deprecations` to see every deprecation notice found while parsing the project.
 
 Use a project-root `.dbtignore` file with `.gitignore` patterns to omit local-only and generated files from project discovery, SQL quality scans, documentation assets, and skill installation. Changes to `.dbtignore` refresh partial-parse input state.
 

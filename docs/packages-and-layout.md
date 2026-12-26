@@ -2,13 +2,13 @@
 
 ## Packages
 
-Declare dependencies in `packages.yml` or `dependencies.yml`, then run `dbt-typescript deps`. Package Hub, Git, private Git, local project, and tarball dependencies are installed under `dbt_packages/` by default. A tarball dependency can set `name` to choose its folder inside that directory. The command writes `package-lock.yml` with resolved versions and revisions so future installs use the same package set. Set `packages-install-path` in `dbt_project.yml` to choose another installation directory.
+Declare dependencies in `packages.yml` or `dependencies.yml`, then run `dbt deps`. Package Hub, Git, private Git, local project, and tarball dependencies are installed under `dbt_packages/` by default. A tarball dependency can set `name` to choose its folder inside that directory. The command writes `package-lock.yml` with resolved versions and revisions so future installs use the same package set. Set `packages-install-path` in `dbt_project.yml` to choose another installation directory.
 
 For native private Git packages, set `private:` and a `provider` of `github`, `gitlab`, or `ado`; cloning uses the system's SSH configuration. Azure DevOps package paths use `org/project/repo` with `provider: ado`.
 
-Use `dbt-typescript deps --add-package dbt-labs/dbt_utils@1.0.0` to add or update a Hub package directly. Add `--source git` or `--source local` to select a Git URL or local project path.
+Use `dbt deps --add-package dbt-labs/dbt_utils@1.0.0` to add or update a Hub package directly. Add `--source git` or `--source local` to select a Git URL or local project path.
 
-Installed package models, sources, tests, seeds, and macros are included in project discovery and compilation. Use `dbt-typescript deps --upgrade` to resolve package versions again, or `dbt-typescript deps --lock` to update the lockfile without installing packages.
+Installed package models, sources, tests, seeds, and macros are included in project discovery and compilation. Use `dbt deps --upgrade` to resolve package versions again, or `dbt deps --lock` to update the lockfile without installing packages.
 
 ## Project layout
 
@@ -25,7 +25,7 @@ src/
 
 The engine is organized around dbt projects, resource nodes, manifest artifacts, graph selection, Jinja rendering, data tests, and adapters. This keeps SQL authoring independent from warehouse-specific connection and relation behavior.
 
-Jinja models and macros can use the `{% do expression %}` tag to run adapter or macro calls without adding output, the `{% with name=value %}` block to scope values locally, and `{% autoescape true %}` or `{% autoescape false %}` blocks to scope escaping. They can also use the dbt JSON and YAML serializers, local MD5 checksums, unique-set and zip helpers, parsed graph metadata, native values from `return()`, and the `builtins` references for `ref`, `source`, and `config`. Project parsing keeps `execute` false; `dbt-typescript compile`, docs generation, and resource execution run Jinja with the active command context. Those execution passes support adapter-backed `run_query`, `statement`, `load_result`, and `store_result` calls with table rows and columns, and expose the full-refresh setting through `flags.FULL_REFRESH`. `DBT_ENGINE_FULL_REFRESH`, `--full-refresh`, and `--no-full-refresh` set the invocation setting, with the CLI option taking precedence over the environment. The current model exposes its manifest metadata, alongside target schema and engine version. PostgreSQL schedules independent selected resources up to the profile's `threads` setting.
+Jinja models and macros can use the `{% do expression %}` tag to run adapter or macro calls without adding output, the `{% with name=value %}` block to scope values locally, and `{% autoescape true %}` or `{% autoescape false %}` blocks to scope escaping. They can also use the dbt JSON and YAML serializers, local MD5 checksums, unique-set and zip helpers, parsed graph metadata, native values from `return()`, and the `builtins` references for `ref`, `source`, and `config`. Project parsing keeps `execute` false; `dbt compile`, docs generation, and resource execution run Jinja with the active command context. Those execution passes support adapter-backed `run_query`, `statement`, `load_result`, and `store_result` calls with table rows and columns, and expose the full-refresh setting through `flags.FULL_REFRESH`. `DBT_ENGINE_FULL_REFRESH`, `--full-refresh`, and `--no-full-refresh` set the invocation setting, with the CLI option taking precedence over the environment. The current model exposes its manifest metadata, alongside target schema and engine version. PostgreSQL schedules independent selected resources up to the profile's `threads` setting.
 
 Use Jinja's `namespace()` helper to keep mutable values available across loops. It accepts keyword values or an initial mapping, and its attributes can be updated with `{% set ns.value = ... %}`.
 

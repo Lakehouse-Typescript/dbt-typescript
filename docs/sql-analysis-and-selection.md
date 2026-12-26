@@ -2,7 +2,7 @@
 
 ## Static analysis
 
-Rendered model SQL uses `baseline` analysis by default. Baseline checks SQL syntax and reports findings as warnings. Use `--static-analysis strict` to validate selected models and their upstream model schemas before materialization; strict analysis also derives column types and column lineage for Information Schema artifacts. Seed types are inferred from the full CSV, with configured `column_types` and YAML column types taking precedence. During `dbt-typescript test` and `dbt-typescript build`, strict analysis checks unit-test model SQL against each test's fixture schema and analyzes SQL fixtures before execution. Use `--static-analysis off` to skip analysis for a command. The CLI flag overrides model configuration, and `DBT_STATIC_ANALYSIS` sets the command-wide mode.
+Rendered model SQL uses `baseline` analysis by default. Baseline checks SQL syntax and reports findings as warnings. Use `--static-analysis strict` to validate selected models and their upstream model schemas before materialization; strict analysis also derives column types and column lineage for Information Schema artifacts. Seed types are inferred from the full CSV, with configured `column_types` and YAML column types taking precedence. During `dbt test` and `dbt build`, strict analysis checks unit-test model SQL against each test's fixture schema and analyzes SQL fixtures before execution. Use `--static-analysis off` to skip analysis for a command. The CLI flag overrides model configuration, and `DBT_STATIC_ANALYSIS` sets the command-wide mode.
 
 Configure individual models or resource paths with `static_analysis`:
 
@@ -25,7 +25,7 @@ models:
 
 Remote source schemas use adapter column metadata and the project schema cache. Set `+sync.schema_refresh_interval` to choose how often cached schemas refresh. During `compile` and `check`, `get_relation` and `load_relation` answer a local model's lookup of its own target as a table relation.
 
-When strict mode has run, `dbt-typescript compile --static-analysis strict --generate-info-schema` writes inferred column types to `dbt.node_columns` and lineage to `dbt.column_lineage`. Static analysis uses the target adapter's SQL dialect; DuckDB, PostgreSQL, Athena, BigQuery, Snowflake, Redshift, Databricks, Spark, Trino, and Starburst dialects are supported. Snowflake model function calls (`model!method(...)`) are analyzed with a `VARIANT` return type while their arguments remain available for schema checks.
+When strict mode has run, `dbt compile --static-analysis strict --generate-info-schema` writes inferred column types to `dbt.node_columns` and lineage to `dbt.column_lineage`. Static analysis uses the target adapter's SQL dialect; DuckDB, PostgreSQL, Athena, BigQuery, Snowflake, Redshift, Databricks, Spark, Trino, and Starburst dialects are supported. Snowflake model function calls (`model!method(...)`) are analyzed with a `VARIANT` return type while their arguments remain available for schema checks.
 
 ## State, deferral, and selection
 
@@ -33,13 +33,13 @@ Pass `--state <manifest-or-directory> --defer` to resolve unselected `ref()` cal
 
 Use `--defer-state <manifest-or-directory>` with `--defer --state` when change comparison and deferred relation lookup should use different saved manifests. Without it, deferral uses the `--state` manifest. The `DBT_ENGINE_STATE`, `DBT_ENGINE_DEFER`, and `DBT_ENGINE_DEFER_STATE` environment variables provide the same defaults for automated runs.
 
-Use `dbt-typescript clone --state <manifest-or-directory>` to create pointer views for selected models from a saved manifest. Existing target relations are reused; `--full-refresh` replaces them with views over the saved relations.
+Use `dbt clone --state <manifest-or-directory>` to create pointer views for selected models from a saved manifest. Existing target relations are reused; `--full-refresh` replaces them with views over the saved relations.
 
 Use `--state <manifest-or-directory>` with `--select state:new`, `state:old`, `state:modified`, or `state:unmodified` to compare current resources with a saved manifest. `state:modified` also supports the `body`, `configs`, `relation`, `contract`, `persisted_descriptions`, and `macros` subselectors.
 
 Seed state comparison checks contents below 1 MiB and file paths for seeds at least 1 MiB.
 
-Run freshness in the current and saved environments to write `sources.json` in both artifact directories, then use `dbt-typescript build --select source_status:fresher+ --state <saved-artifacts>` to build sources with newer loaded timestamps and their downstream resources.
+Run freshness in the current and saved environments to write `sources.json` in both artifact directories, then use `dbt build --select source_status:fresher+ --state <saved-artifacts>` to build sources with newer loaded timestamps and their downstream resources.
 
 Select models and functions by filename with `--select file:stg_orders.sql` or the shorthand `--select stg_orders.sql`. Use `--select unit_test:orders_with_zero_items` to select a unit test; graph operators compose with both methods.
 

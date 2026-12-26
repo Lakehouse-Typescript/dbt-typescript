@@ -410,7 +410,7 @@ function initProfileTarget(adapterType: string, projectName: string): Record<str
         schema: environmentValue("STARBURST_SCHEMA"),
       };
     default:
-      throw new DbtError(`Adapter ${JSON.stringify(adapterType)} is not available in dbt-typescript init`, { code: "INVALID_ADAPTER_TYPE" });
+      throw new DbtError(`Adapter ${JSON.stringify(adapterType)} is not available in dbt init`, { code: "INVALID_ADAPTER_TYPE" });
   }
 }
 

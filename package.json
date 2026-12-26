@@ -29,9 +29,12 @@
     "node": ">=22.15.0"
   },
   "bin": {
-    "dbt-typescript": "dist/cli.js",
+    "dbt": "dist/cli.js",
     "dbt-ts": "dist/cli.js",
-    "mf-typescript": "dist/cli.js"
+    "dbt-typescript": "dist/cli.js",
+    "mf": "dist/mf.js",
+    "mf-ts": "dist/mf.js",
+    "mf-typescript": "dist/mf.js"
   },
   "files": [
     "dist/",

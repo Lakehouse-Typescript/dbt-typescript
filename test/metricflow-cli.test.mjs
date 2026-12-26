@@ -303,7 +303,7 @@ test("rejects options outside their supported MetricFlow commands", async () => 
 test("prints MetricFlow help, version and tutorial without loading a project", async (t) => {
   const logs = [];
   t.mock.method(console, "log", (line) => logs.push(line));
-  for (const args of [[], ["--help"], ["--version"], ["list", "--help"], ["tutorial"]]) {
+  for (const args of [[], ["--help"], ["--version"], ["list", "--help"], ["query", "-h"], ["query", "--help"], ["list", "dimension-values", "--help"], ["tutorial"]]) {
     assert.equal(await runMetricFlowCommand(args), 0);
   }
   assert.match(logs[0], /query/i);

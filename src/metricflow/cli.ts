@@ -1,3 +1,4 @@
+import { dbtName, mfName } from "../cli/command-name.js";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseDocument } from "yaml";
@@ -60,9 +61,9 @@ interface MetricFlowContext {
 
 const MF_HELP = `MetricFlow
 
-Usage: mf-typescript <command> [options]
-       dbt-typescript mf <command> [options]
-       dbt-typescript sl <command> [options]
+Usage: ${mfName} <command> [options]
+       ${dbtName} mf <command> [options]
+       ${dbtName} sl <command> [options]
 
 Commands:
   query                 Query semantic metrics
@@ -106,7 +107,8 @@ Project options:
   --vars <yaml>           Project variables as a YAML mapping
   --version-check         Check project and package dbt version compatibility
   --no-version-check      Skip project and package dbt version compatibility checks
-  --help                  Display this help`;
+  -h, --help              Display this help
+  -V, --version           Print the MetricFlow version`;
 
 function splitNames(value: string): string[] {
   return value
@@ -272,6 +274,7 @@ function parseArguments(argv: string[]): MetricFlowArguments {
   if (command === "list" && !["metrics", "dimensions", "entities", "saved-queries", "dimension-values"].includes(resource ?? "")) {
     throw new DbtError(`Unknown MetricFlow list resource ${JSON.stringify(resource)}`, { code: "CLI_USAGE" });
   }
+  if (output.help || output.version) return output;
   const isQuery = command === "query";
   const isDimensionValues = command === "list" && resource === "dimension-values";
   const isMetricList = command === "list" && resource === "metrics";
@@ -598,7 +601,7 @@ async function runDimensionValues(args: MetricFlowArguments, context: MetricFlow
   const profile = context.profile;
   if (!adapter || !profile) throw new DbtError("Listing dimension values requires a configured adapter", { code: "PROFILE_NOT_FOUND" });
   const dimension = args.dimension;
-  if (!dimension) throw new DbtError("mf-typescript list dimension-values requires --dimension", { code: "CLI_USAGE" });
+  if (!dimension) throw new DbtError(`${mfName} list dimension-values requires --dimension`, { code: "CLI_USAGE" });
   const sql = planDimensionValuesQuery(dimension, args.metrics, args.where, context.discovered, adapter, {
     ...(args.startTime === undefined ? {} : { startTime: args.startTime }),
     ...(args.endTime === undefined ? {} : { endTime: args.endTime }),
@@ -644,7 +647,7 @@ export async function runMetricFlowCommand(argv: string[]): Promise<number> {
     return 0;
   }
   if (args.command === "tutorial") {
-    console.log("Query a semantic metric with: dbt-typescript sl query --metrics revenue --group-by metric_time__month");
+    console.log("Query a semantic metric with: dbt sl query --metrics revenue --group-by metric_time__month");
     console.log("Add --where \"{{ Dimension('country') }} = 'DE'\" to filter results.");
     return 0;
   }
