@@ -138,3 +138,67 @@ test("reports only the cycle reached through unselected parents", () => {
     message: "Dependency cycle detected: a -> b -> a",
   });
 });
+
+test("treats selector method names as ordinary resources without a colon", () => {
+  const names = ["state", "result", "source_status", "selector", "config", "metric"];
+  const nodes = names.map((name) => resource(name));
+  const graph = new DependencyGraph(nodes);
+  for (const node of nodes) assert.deepEqual([...graph.select(node.name)], [node.uniqueId]);
+  assert.deepEqual([...graph.select("config.sql")], ["model.analytics.config"]);
+  assert.deepEqual(
+    [...graph.select(names.join(" "), "state result")],
+    nodes.slice(2).map((node) => node.uniqueId),
+  );
+  assert.throws(() => graph.select("state:modified"), { code: "STATE_REQUIRED" });
+  assert.throws(() => graph.select("selector:missing"), { code: "SELECTOR_NOT_FOUND" });
+  assert.throws(() => graph.select("config:"), { code: "INVALID_SELECTOR" });
+});
+
+test("bulk selection preserves term order, ambiguous names, version aliases and graph expansion", () => {
+  const base = resource("base", { tags: ["daily"] });
+  const other = { ...base, tags: [], uniqueId: "model.other.base", packageName: "other", fqn: ["other", "base"] };
+  const stage = { ...resource("stage", { dependsOn: [base.uniqueId] }), version: 2, originalFilePath: "models\\stg.sql" };
+  const mart = resource("mart", { dependsOn: [stage.uniqueId] });
+  const graph = new DependencyGraph([base, other, stage, mart]);
+  const terms = [
+    ["mart", [mart]],
+    ["base", [base, other]],
+    ["stage.v2", [stage]],
+    ["stage_v2", [stage]],
+    ["stg.sql", [stage]],
+    ["stg", [stage]],
+    ["analytics.base", [base]],
+    [other.uniqueId, [other]],
+    ["base+1", [base, other, stage]],
+    ["+stage", [stage, base]],
+    ["@base", [base, other, stage, mart]],
+    ["ma*", [mart]],
+    ["base", [base, other]],
+  ];
+  const expression = terms.map(([term]) => term).join(" ");
+  const selection = graph.selectDetailed(expression, undefined, undefined, undefined, undefined, "cautious");
+  assert.deepEqual([...selection.ids], [mart.uniqueId, base.uniqueId, other.uniqueId, stage.uniqueId]);
+  assert.deepEqual(
+    selection.criteria.map(({ ids }) => [...ids]),
+    terms.map(([, nodes]) => nodes.map((node) => node.uniqueId)),
+  );
+  assert.ok(selection.criteria.every(({ mode }) => mode === "cautious"));
+  assert.deepEqual([...graph.select("base,tag:daily stage,ma*")], [base.uniqueId]);
+  stage.originalFilePath = "models/new_stage.sql";
+  assert.deepEqual([...graph.select("new_stage mart")], [stage.uniqueId, mart.uniqueId]);
+});
+
+test("looks up a list of exact names in a single pass over the graph", () => {
+  let reads = 0;
+  const nodes = Array.from({ length: 100 }, (_, index) => ({
+    ...resource(`orders_${index}`),
+    get fqn() {
+      reads++;
+      return ["analytics", `orders_${index}`];
+    },
+  }));
+  const graph = new DependencyGraph(nodes);
+  const selected = graph.select(nodes.map((node) => node.name).join(" "));
+  assert.equal(selected.size, nodes.length);
+  assert.ok(reads <= nodes.length, `read ${reads} qualified names for ${nodes.length} resources`);
+});

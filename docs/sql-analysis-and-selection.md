@@ -43,6 +43,8 @@ Run freshness in the current and saved environments to write `sources.json` in b
 
 Select models and functions by filename with `--select file:stg_orders.sql` or the shorthand `--select stg_orders.sql`. Use `--select unit_test:orders_with_zero_items` to select a unit test; graph operators compose with both methods.
 
+To select several models, quote the space-separated names together, as in `dbt-typescript ls --select "state result config.sql"`. A bare name such as `state` selects a resource. The colon in `state:modified` invokes the state selector and requires `--state`.
+
 Define reusable selections in a project-root `selectors.yml` file and reference them with `--select selector:<name>`. Definitions support CLI-style expressions, method/value mappings, unions, intersections, exclusions, and graph expansion. A selector marked `default: true` supplies selection criteria to unqualified commands, including `docs generate`.
 
 Property YAML and `selectors.yml` can call custom project macros. Selector defaults can use `target` and the `as_bool` filter to choose criteria for the active profile target.

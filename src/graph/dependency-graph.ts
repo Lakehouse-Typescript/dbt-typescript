@@ -90,14 +90,45 @@ function compareVersions(left: string | number, right: string | number, order: "
   return order === "numeric" ? leftNumber - rightNumber : String(left).localeCompare(String(right));
 }
 
-function matchesFile(node: GraphResource, pattern: RegExp): boolean {
-  if (node.resourceType !== "model" && node.resourceType !== "function") return false;
+function fileNames(node: GraphResource): string[] {
+  if (node.resourceType !== "model" && node.resourceType !== "function") return [];
   const sourcePath = (node.originalFilePath ?? node.path).replaceAll("\\", "/");
   const filename = sourcePath.slice(sourcePath.lastIndexOf("/") + 1);
   const extensionIndex = filename.lastIndexOf(".");
   const stem = extensionIndex > 0 ? filename.slice(0, extensionIndex) : filename;
-  return pattern.test(filename) || pattern.test(stem);
+  return [filename, stem];
 }
+
+function alternateNames(node: GraphResource): string[] {
+  const names = fileNames(node);
+  names.push(node.fqn.join("."));
+  if (node.version !== undefined) names.push(`${node.name}.v${node.version}`, `${node.name}_v${node.version}`);
+  return names;
+}
+
+function parseGraphTerm(rawTerm: string) {
+  let term = rawTerm;
+  const includeChildAncestors = term.startsWith("@");
+  if (includeChildAncestors) term = term.slice(1);
+
+  let parentDepth: number | undefined;
+  let childDepth: number | undefined;
+  if (!includeChildAncestors) {
+    const prefix = /^(\d*)\+/.exec(term);
+    if (prefix) {
+      parentDepth = prefix[1] ? Number(prefix[1]) : Number.POSITIVE_INFINITY;
+      term = term.slice(prefix[0].length);
+    }
+    const suffix = /\+(\d*)$/.exec(term);
+    if (suffix) {
+      childDepth = suffix[1] ? Number(suffix[1]) : Number.POSITIVE_INFINITY;
+      term = term.slice(0, -suffix[0].length);
+    }
+  }
+  return { rawTerm, term, includeChildAncestors, parentDepth, childDepth };
+}
+
+type GraphTerm = ReturnType<typeof parseGraphTerm>;
 
 function matchesUnitTest(node: GraphResource, pattern: RegExp): boolean {
   return node.resourceType === "unit_test" && (pattern.test(node.name) || pattern.test(node.fqn.join(".")) || pattern.test(node.uniqueId));
@@ -240,11 +271,12 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
     if (selector.length === 0) {
       for (const id of this.nodes.keys()) union.add(id);
     } else {
-      for (const term of selector.split(/\s+/)) {
-        if (term.length === 0) continue;
-        const intersection = term
-          .split(",")
-          .map((part) => this.selectTerm(part, stateSelectors, namedSelectors, activeSelectors, criteria, defaultIndirectSelection));
+      const groups = selector.split(/\s+/).map((group) => group.split(",").map(parseGraphTerm));
+      const exactMatches = this.matchExactNames(groups);
+      for (const group of groups) {
+        const intersection = group.map((part) =>
+          this.selectTerm(part, exactMatches.get(part.term), stateSelectors, namedSelectors, activeSelectors, criteria, defaultIndirectSelection),
+        );
         const result = intersectSets(intersection);
         for (const id of result) union.add(id);
       }
@@ -271,39 +303,40 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
     return union;
   }
 
+  // Index only the names requested by this expression. Keep matches in graph order.
+  private matchExactNames(groups: GraphTerm[][]): Map<string, Set<string>> {
+    const matches = new Map<string, Set<string>>();
+    for (const group of groups) {
+      for (const { term } of group) {
+        if (term && !/[:*?[]/.test(term)) matches.set(term, new Set());
+      }
+    }
+    if (matches.size === 0) return matches;
+    for (const [id, node] of this.nodes) {
+      matches.get(node.name)?.add(id);
+      matches.get(id)?.add(id);
+      for (const name of alternateNames(node)) matches.get(name)?.add(id);
+    }
+    return matches;
+  }
+
   private selectTerm(
-    rawTerm: string,
+    { rawTerm, term, includeChildAncestors, parentDepth, childDepth }: GraphTerm,
+    exactMatches: ReadonlySet<string> | undefined,
     stateSelectors?: StateSelectorMap,
     namedSelectors?: NamedSelectorMap,
     activeSelectors: readonly string[] = [],
     criteria?: Array<{ ids: ReadonlySet<string>; mode: IndirectSelectionMode }>,
     defaultIndirectSelection: IndirectSelectionMode = "eager",
   ): Set<string> {
-    let term = rawTerm;
-    const includeChildAncestors = term.startsWith("@");
-    if (includeChildAncestors) term = term.slice(1);
-
-    let parentDepth: number | undefined;
-    let childDepth: number | undefined;
-    if (!includeChildAncestors) {
-      const prefix = /^(\d*)\+/.exec(term);
-      if (prefix) {
-        parentDepth = prefix[1] ? Number(prefix[1]) : Number.POSITIVE_INFINITY;
-        term = term.slice(prefix[0].length);
-      }
-      const suffix = /\+(\d*)$/.exec(term);
-      if (suffix) {
-        childDepth = suffix[1] ? Number(suffix[1]) : Number.POSITIVE_INFINITY;
-        term = term.slice(0, -suffix[0].length);
-      }
-    }
     if (term.length === 0) throw new DbtError(`Invalid selector ${JSON.stringify(rawTerm)}`, { code: "INVALID_SELECTOR" });
 
-    const matching = new Set<string>();
-    const [method, ...valueParts] = term.split(":");
-    const value = valueParts.join(":");
-    if (valueParts.length > 0 && !value) throw new DbtError(`Invalid selector ${JSON.stringify(rawTerm)}`, { code: "INVALID_SELECTOR" });
-    if (valueParts.length > 0 && !SELECTOR_METHODS.has(method!) && !method!.startsWith("config.")) {
+    const matching = new Set(exactMatches);
+    const separator = term.indexOf(":");
+    const method = separator < 0 ? undefined : term.slice(0, separator);
+    const value = term.slice(separator + 1);
+    if (method !== undefined && !value) throw new DbtError(`Invalid selector ${JSON.stringify(rawTerm)}`, { code: "INVALID_SELECTOR" });
+    if (method !== undefined && !SELECTOR_METHODS.has(method) && !method.startsWith("config.")) {
       throw new DbtError(`'${method}' is not a valid method name`, { code: "INVALID_SELECTOR" });
     }
     let configPath: string[] | undefined;
@@ -314,7 +347,6 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
       configPath = value.slice(0, separator).split(".");
       configPattern = value.slice(separator + 1);
     } else if (method?.startsWith("config.")) {
-      if (valueParts.length === 0) throw new DbtError(`Invalid selector ${JSON.stringify(rawTerm)}`, { code: "INVALID_SELECTOR" });
       configPath = method.slice("config.".length).split(".");
     }
     if (configPath?.some((segment) => segment.length === 0)) throw new DbtError(`Invalid selector ${JSON.stringify(rawTerm)}`, { code: "INVALID_SELECTOR" });
@@ -346,7 +378,6 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
       if (activeSelectors.includes(value))
         throw new DbtError(`Named selector cycle detected: ${[...activeSelectors, value].join(" -> ")}`, { code: "SELECTOR_CYCLE" });
     }
-    const pattern = globToRegExp(configPath ? configPattern : valueParts.length > 0 ? value : (method ?? ""));
 
     if (method === "selector") {
       const entry = namedSelectors?.get(value);
@@ -354,24 +385,18 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
       const definition = record && Object.hasOwn(record, "definition") ? record.definition : entry;
       for (const id of this.selectDefinition(definition, stateSelectors, namedSelectors, [...activeSelectors, value], criteria, defaultIndirectSelection))
         matching.add(id);
-    } else
+    } else if (!exactMatches) {
+      const pattern = globToRegExp(configPath ? configPattern : value);
       for (const [id, node] of this.nodes) {
-        const versionName = node.version === undefined ? undefined : `${node.name}.v${node.version}`;
-        const versionAlias = node.version === undefined ? undefined : `${node.name}_v${node.version}`;
         const matched =
-          valueParts.length === 0
-            ? pattern.test(node.name) ||
-              pattern.test(id) ||
-              pattern.test(node.fqn.join(".")) ||
-              Boolean(versionName && pattern.test(versionName)) ||
-              Boolean(versionAlias && pattern.test(versionAlias)) ||
-              matchesFile(node, pattern)
+          method === undefined
+            ? pattern.test(node.name) || pattern.test(id) || alternateNames(node).some((name) => pattern.test(name))
             : method === "tag"
               ? node.tags.some((tag) => pattern.test(tag))
               : method === "resource_type"
                 ? pattern.test(node.resourceType)
                 : method === "file"
-                  ? matchesFile(node, pattern)
+                  ? fileNames(node).some((name) => pattern.test(name))
                   : method === "path"
                     ? pattern.test(node.path)
                     : method === "fqn"
@@ -428,6 +453,7 @@ export class DependencyGraph<T extends GraphResource = DbtNode> {
                                                       : false;
         if (matched) matching.add(id);
       }
+    }
 
     if (matching.size === 0 && method !== "selector") {
       emitDbtWarningOnce("NoNodesForSelectionCriteria", `The selection criterion ${JSON.stringify(rawTerm)} does not match any enabled nodes`);
