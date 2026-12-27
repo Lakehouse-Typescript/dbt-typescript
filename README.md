@@ -92,6 +92,13 @@ to call `close()` on scope exit.
 Keep the adapter in scope across compilation and execution so the connection stays open
 for the full run.
 
+## Narrow caught errors
+
+Import `isDbtError` from `dbt-typescript` or `dbt-typescript/errors`.
+`isDbtError(error, 'MODEL_NOT_FOUND')` narrows `error.code` to
+`'MODEL_NOT_FOUND'`. Pass several values to match any of them, or just `error`
+to match the class.
+
 ## Development
 
 ```sh

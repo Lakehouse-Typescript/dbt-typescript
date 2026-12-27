@@ -51,3 +51,4 @@ export { resolveDependencies } from "./project/dependencies.js";
 export type * from "./core/types.js";
 export type { DbtSyncConfig } from "./core/schema-refresh-interval.js";
 export type { DbtAdapterFactory } from "./adapter/registry.js";
+export { isDbtError } from "./error-definitions.js";
