@@ -67,6 +67,10 @@ dbt parse
 dbt run
 ```
 
+To check model selection before running a larger project, use `dbt ls --resource-type model`
+from the project directory. Choose a name from the output and run
+`dbt run --select MODEL_NAME` with that name to build just that model.
+
 Interactive documentation uses DuckDB WebAssembly in the browser. Install it alongside dbt before generating a site. ADBC connections use a separate native driver manager.
 
 ```sh
