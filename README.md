@@ -115,6 +115,18 @@ creation on Node.js 22 and 24.
 Biome formats the full TypeScript source and test trees. Run `npm run format` to apply the style, `npm run format:check` to verify formatting, and `npm run lint` to run static checks across both trees. CI runs formatting and lint checks on both supported Node.js versions.
 
 The command-line guide covers project selection, common workflows, the semantic-layer commands, and the language server. See [CLI usage](docs/cli.md), [project configuration](docs/project-configuration.md), and [warehouse support](docs/warehouse-support.md) for details.
+
+### Trace a partial parse
+
+Change one input and follow its dependents. The cache tests distinguish nodes
+that can be reused from those that need parsing again and cover interrupted
+cache writes.
+
+```sh
+npm run build
+node --test test/partial-parse-cache.test.mjs
+```
+
 ## License
 
 Apache-2.0.
