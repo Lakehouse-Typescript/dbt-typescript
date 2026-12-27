@@ -188,6 +188,11 @@ export class SalesforceData360Adapter implements DbtAdapter {
     await this.authenticate();
   }
 
+  /** Calls `close()` at the end of an `await using` scope. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
   async close(): Promise<void> {
     this.accessToken = undefined;
     this.instanceUrl = undefined;
