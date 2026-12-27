@@ -254,7 +254,11 @@ export function inferSeedType(values: string[], warehouse: AdbcWarehouse): strin
     if (nonEmpty.length === 0) return "VARCHAR(2000000)";
     if (nonEmpty.every((value) => /^(true|false)$/i.test(value))) return "BOOLEAN";
     if (nonEmpty.every((value) => /^[-+]?\d+$/.test(value))) {
-      const precision = Math.max(...nonEmpty.map((value) => value.replace(/^[-+]/, "").length));
+      let precision = 0;
+      for (const value of nonEmpty) {
+        const sign = value[0] === "-" || value[0] === "+" ? 1 : 0;
+        precision = Math.max(precision, value.length - sign);
+      }
       return precision <= 36 ? `DECIMAL(${Math.max(1, precision)}, 0)` : "VARCHAR(2000000)";
     }
     if (nonEmpty.every((value) => /^[-+]?(?:\d+\.\d*|\d*\.\d+|\d+)(?:[eE][-+]?\d+)?$/.test(value))) return "DOUBLE";

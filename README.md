@@ -35,14 +35,19 @@ The package also includes a namespaced Snowflake Account Usage analytics compani
 ## Run from TypeScript
 
 Install `dbt-typescript` in your project. In the directory containing
-`dbt_project.yml`, use the runner to keep the structured result and errors.
+`dbt_project.yml`, save the example as `parse.mjs` and run `node parse.mjs`.
+The runner checks the project before you run models. A failed parse sets
+a nonzero exit code so a shell script can stop before the warehouse step.
 
 ```ts
 import { DbtRunner } from 'dbt-typescript';
 
 const run = await new DbtRunner().invoke(['parse']);
 if (run.success) console.log(run.result ?? []);
-else console.error(run.exitCode, run.exception?.message);
+else {
+  console.error(run.exception?.message);
+  process.exitCode = run.exitCode || 1;
+}
 ```
 
 For a command-line wrapper, `runDbtCommand` returns the numeric exit code.
