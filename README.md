@@ -4,7 +4,7 @@ Compile dbt projects, render Jinja models and macros, and run SQL transformation
 
 Node.js 22.15.0+ · [`dbt-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#install-and-run) · [Features](https://github.com/Lakehouse-Typescript/dbt-typescript/blob/main/FEATURES.md) · [Guides](docs/README.md) · [Development](#development) · [License](LICENSE)
+[Quick start](#install-and-run) · [TypeScript API](#run-from-typescript) · [Partial parsing](#trace-a-partial-parse) · [Features](https://github.com/Lakehouse-Typescript/dbt-typescript/blob/main/FEATURES.md) · [Guides](docs/README.md) · [Development](#development) · [License](LICENSE)
 
 The project follows dbt v2 project and artifact conventions, validates
 configuration during parsing, and runs models through DuckDB, PostgreSQL, or
@@ -36,8 +36,8 @@ The package also includes a namespaced Snowflake Account Usage analytics compani
 
 Install `dbt-typescript` in your project. In the directory containing
 `dbt_project.yml`, save the example as `parse.mjs` and run `node parse.mjs`.
-The runner checks the project before you run models. A failed parse sets
-a nonzero exit code so a shell script can stop before the warehouse step.
+The runner checks your project before model execution. Use the exit code to run the warehouse step
+only after a successful parse, for example `node parse.mjs && npx dbt run`.
 
 ```ts
 import { DbtRunner } from 'dbt-typescript';
@@ -113,8 +113,7 @@ npm test
 project parsing and execution, selectors, incremental models, seeds, macros,
 adapter behavior, artifacts, and editor navigation. Temporary projects exercise
 DuckDB, PostgreSQL, and SQLite ADBC flows. Use `npm run coverage` to view line,
-branch, and function coverage, or `npm run typecheck` to check TypeScript
-without emitting build output. CI also checks formatting, lint, and package
+branch, and function coverage, or `npm run typecheck` for a type-only check. CI also checks formatting, lint, and package
 creation on Node.js 22 and 24.
 
 ### Source formatting and linting

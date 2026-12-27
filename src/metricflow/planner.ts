@@ -876,52 +876,45 @@ function safeJoinTarget(entity: Record<string, unknown>): boolean {
   return ["primary", "unique", "natural"].includes(text(entity.type) ?? "");
 }
 
+function joinEdges(fromModel: SemanticModelDefinition, toModel: SemanticModelDefinition): SemanticJoinStep[] {
+  if (fromModel.modelUniqueId === toModel.modelUniqueId || fromModel.uniqueId === toModel.uniqueId) return [];
+  const edges: SemanticJoinStep[] = [];
+  for (const fromEntity of fromModel.entities) {
+    const entityName = text(fromEntity.name);
+    if (!entityName) continue;
+    const toEntity = toModel.entities.find((candidate) => text(candidate.name) === entityName && safeJoinTarget(candidate));
+    if (toEntity) edges.push({ fromModel, toModel, entityName, fromEntity, toEntity });
+  }
+  return edges;
+}
+
 function joinStepsBetween(
   starts: SemanticModelDefinition[],
   target: SemanticModelDefinition,
   models: SemanticModelDefinition[],
 ): SemanticJoinStep[] | undefined {
   if (starts.some((model) => model.modelUniqueId === target.modelUniqueId)) return [];
-  const paths: SemanticJoinStep[][] = [];
+  let result: SemanticJoinStep[] | undefined;
+  function accept(path: SemanticJoinStep[]): void {
+    if (result) throw new DbtError(`Semantic model ${target.name} has multiple equally short join paths`, { code: "AMBIGUOUS_SEMANTIC_JOIN" });
+    result = path;
+  }
+
+  // Only competing paths of the shortest length to the requested model are ambiguous.
   for (const start of starts) {
-    const queue: Array<{ model: SemanticModelDefinition; path: SemanticJoinStep[]; visited: Set<string> }> = [
-      { model: start, path: [], visited: new Set([start.uniqueId]) },
-    ];
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      if (current.path.length >= 2) continue;
-      for (const next of models) {
-        if (current.visited.has(next.uniqueId) || next.modelUniqueId === current.model.modelUniqueId) continue;
-        const matchingEntities = current.model.entities.flatMap((fromEntity) => {
-          const name = text(fromEntity.name);
-          if (!name) return [];
-          const toEntity = next.entities.find((candidate) => text(candidate.name) === name && safeJoinTarget(candidate));
-          return toEntity ? [{ fromEntity, toEntity, name }] : [];
-        });
-        if (matchingEntities.length === 0) continue;
-        if (matchingEntities.length > 1) {
-          throw new DbtError(`Semantic models ${current.model.name} and ${next.name} share multiple join entities`, { code: "AMBIGUOUS_SEMANTIC_JOIN" });
-        }
-        const match = matchingEntities[0]!;
-        const step: SemanticJoinStep = {
-          fromModel: current.model,
-          toModel: next,
-          entityName: match.name,
-          fromEntity: match.fromEntity,
-          toEntity: match.toEntity,
-        };
-        const path = [...current.path, step];
-        if (next.uniqueId === target.uniqueId) paths.push(path);
-        else queue.push({ model: next, path, visited: new Set([...current.visited, next.uniqueId]) });
+    for (const edge of joinEdges(start, target)) accept([edge]);
+  }
+  if (result) return result;
+  for (const bridge of models) {
+    const last = joinEdges(bridge, target);
+    if (last.length === 0) continue;
+    for (const start of starts) {
+      for (const first of joinEdges(start, bridge)) {
+        for (const second of last) accept([first, second]);
       }
     }
   }
-  if (paths.length === 0) return undefined;
-  const shortest = Math.min(...paths.map((path) => path.length));
-  const candidates = paths.filter((path) => path.length === shortest);
-  const signatures = new Set(candidates.map((path) => path.map((step) => `${step.fromModel.uniqueId}:${step.entityName}:${step.toModel.uniqueId}`).join("/")));
-  if (signatures.size > 1) throw new DbtError(`Semantic model ${target.name} has multiple equally short join paths`, { code: "AMBIGUOUS_SEMANTIC_JOIN" });
-  return candidates[0];
+  return result;
 }
 
 function dimensionMatchesModel(value: string, model: SemanticModelDefinition): Record<string, unknown> | undefined {

@@ -710,6 +710,28 @@ test("executes a two-hop semantic join while retaining unmatched orders", async 
   }
 });
 
+test("a direct semantic join ignores ambiguity in an unrelated model", () => {
+  const { discovered, adapter, semanticModel } = fixture();
+  semanticModel.entities = [
+    { name: "customer", type: "foreign", expr: "customer_id" },
+    { name: "supplier", type: "foreign", expr: "supplier_id" },
+  ];
+  addJoinModel(
+    discovered,
+    semanticModel,
+    "unrelated",
+    [
+      { name: "customer", type: "primary" },
+      { name: "supplier", type: "unique" },
+    ],
+    [],
+  );
+  addJoinModel(discovered, semanticModel, "customers", [{ name: "customer", type: "primary", expr: "id" }], [{ name: "region", type: "categorical" }]);
+  const plan = planMetricFlowQuery({ metrics: ["revenue"], groupBy: ["region"], where: [], orderBy: [] }, discovered, adapter);
+  assert.match(plan.sql, /"customers"/);
+  assert.doesNotMatch(plan.sql, /"unrelated"/);
+});
+
 test("rejects ambiguous and unsafe semantic join paths", () => {
   const request = { metrics: ["revenue"], groupBy: ["region"], where: [], orderBy: [] };
   const setup = () => {
