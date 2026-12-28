@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DuckDBInstance } from "@duckdb/node-api";
 import { AdbcAdapter } from "../dist/adapter/adbc/adbc-adapter.js";
 
 const relation = { database: "warehouse", schema: "sales", identifier: "history" };
@@ -131,6 +132,40 @@ test("merges snapshots with checks, hard deletes and new columns across warehous
       assert.match(sql, /MERGE INTO/);
     }
     if (warehouse === "spark" || warehouse === "databricks") assert.match(sql, /DROP VIEW IF EXISTS/);
+  }
+});
+
+test("executes the Redshift snapshot staging SQL locally through delete, restore and replay", async () => {
+  const db = await DuckDBInstance.create(":memory:");
+  const connection = await db.connect();
+  try {
+    for (const mode of ["new_record", "invalidate"]) {
+      const adapter = new SnapshotAdapter("redshift");
+      adapter.exists = false;
+      adapter.execute = (sql) => connection.run(sql);
+      adapter.targetColumns = [...columns, ...metadata, { name: "dbt_is_deleted", type: "BOOLEAN" }];
+      const relation = { schema: "main", identifier: `orders_${mode}` };
+      const step = async (status, time) => {
+        const sql = `select 1 as id, '${status}' as status, timestamp '${time}' as changed_at${status ? "" : " where false"}`;
+        await adapter.createSnapshot({ ...snapshot({ hard_deletes: mode }), relation, sql });
+        adapter.exists = true;
+      };
+      await step("new", "2021-01-01");
+      await step("", "2021-01-01");
+      await step("restored", "2021-01-01");
+      await step("paid", "2021-01-02");
+      await step("paid", "2021-01-02");
+      const result = await connection.runAndReadAll(
+        `select count(*), count(distinct dbt_scd_id), count(*) filter (where dbt_valid_to is null and status = 'paid'),
+          bool_and(dbt_valid_from < dbt_valid_to), bool_and(dbt_valid_from >= previous_end)
+         from (select *, lag(dbt_valid_to) over (order by dbt_valid_from) as previous_end from ${relation.identifier})`,
+      );
+      const count = mode === "new_record" ? 4n : 3n;
+      assert.deepEqual(result.getRowsJS(), [[count, count, 1n, true, true]]);
+    }
+  } finally {
+    connection.closeSync();
+    db.closeSync();
   }
 });
 

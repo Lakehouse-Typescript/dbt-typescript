@@ -8,7 +8,26 @@ DuckDB `table_function` models create late-bound table macros for reusable param
 
 DuckDB table and incremental models accept `indexes` entries with a `columns` list and optional `unique: true`, for example `indexes: [{ columns: ["customer_id"], unique: true }]`.
 
+With automatic transactions enabled on a transactional DuckDB catalog, a replacement table, view or table function becomes visible when the run commits. If the query or index creation fails, the previous version stays available. When you start a transaction through the adapter, you control the final commit or rollback.
+
+DuckDB and PostgreSQL match incremental columns by name, so you can reorder a model’s select list. Give each output a distinct name. For example, `select amount, id from new_orders` writes each value to its own column in an existing `orders(id, amount)` table. On transactional catalogs each run commits schema changes, row replacements and indexes together. A failed write leaves the previous data available for a retry.
+
+| `on_schema_change` | DuckDB and PostgreSQL behavior for built-in incremental strategies |
+| --- | --- |
+| `ignore` (default for models without a contract) | Keep the target schema, require each target column and skip extra source columns. |
+| `fail` | Require matching names and types. |
+| `append_new_columns` | Add new columns and keep existing ones. |
+| `sync_all_columns` | Match the model’s names and types, including column removals. |
+
 PostgreSQL table and incremental models also accept `indexes` entries with `columns`, `unique`, and `type`; configured indexes are reconciled on each run.
+
+## Snapshot history
+
+Use `hard_deletes: new_record` to follow a key through deletion and restoration. When a restored row carries an older `updated_at`, its new validity interval starts when the snapshot observes it. The source timestamp stays in `dbt_updated_at`, so a later source change still creates a version. The new `dbt_scd_id` uses the start of that interval.
+
+With the timestamp strategy, a row first seen with a null `updated_at` keeps its version across reruns. The first supplied timestamp starts a new version. Use the check strategy to track changes to other columns independently of time.
+
+DuckDB and PostgreSQL create both validity columns as `TIMESTAMPTZ`. For a fixed open end across session time zones, set `dbt_valid_to_current` to an expression such as `TIMESTAMPTZ '9999-12-31 00:00:00+00'`. Existing tables keep their column types. When upgrading a date-only end column, widen it to `TIMESTAMPTZ` in the original writer's time zone to preserve sub-day boundaries on future runs.
 
 ## Python models and distributed execution
 

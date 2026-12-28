@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DuckDbAdapter } from "../dist/adapter/duckdb/duckdb-adapter.js";
 
-async function fixture(run) {
+async function fixture(run, capabilities = {}) {
   const adapter = new DuckDbAdapter();
   const profile = {
     profileName: "test",
@@ -13,7 +13,7 @@ async function fixture(run) {
     schema: "main",
     threads: 1,
     credentials: {},
-    target: { type: "duckdb" },
+    target: { type: "duckdb", capabilities },
   };
   try {
     await adapter.connect(profile);
@@ -236,4 +236,139 @@ test("applies incremental predicates to matching rows and microbatch deletes", (
         incrementalStrategy,
       );
     }
+  }));
+
+test("appends reordered columns by name, evaluating the SQL header once", () =>
+  fixture(async (adapter) => {
+    await adapter.execute('create table events ("Id" integer, "order amount" integer)');
+    const options = { relation, materialized: "incremental", sql: 'select 100 as "order amount", 2 as id' };
+    await adapter.createModel({ ...options, sqlHeader: "create temp table header_ran as select 1;" });
+    await adapter.createModel({ ...options, incrementalStrategy: "append", onSchemaChange: "fail" });
+    assert.deepEqual(await rows(adapter, "select * from events"), [
+      [2, 100],
+      [2, 100],
+    ]);
+  }));
+
+for (const incrementalStrategy of ["append", "delete+insert"]) {
+  test(`${incrementalStrategy} honors each schema change mode and matches column names across case changes`, () =>
+    fixture(async (adapter) => {
+      const create = (sql, onSchemaChange) =>
+        adapter.createModel({ relation, materialized: "incremental", incrementalStrategy, uniqueKey: "ID", sql, onSchemaChange });
+      await create("select 1 as id, 50 as amount");
+      const changed = "select 'open' as status, 100 as amount, 2 as ID";
+      await assert.rejects(create(changed, "invalid"), { code: "UNSUPPORTED_SCHEMA_CHANGE_MODE" });
+      await assert.rejects(create(changed, "fail"), { code: "INCREMENTAL_SCHEMA_CHANGED" });
+      await assert.rejects(create("select 2 as id, 100::bigint as amount", "fail"), { code: "INCREMENTAL_SCHEMA_CHANGED" });
+      await assert.rejects(create("select 2 as id"), { code: "INCREMENTAL_SCHEMA_CHANGED" });
+      await create(changed);
+      assert.deepEqual(await rows(adapter, "select * from events order by id"), [
+        [1, 50],
+        [2, 100],
+      ]);
+      await create("select 'pending' as status, 3 as id", "append_new_columns");
+      assert.deepEqual(await rows(adapter, "select * from events order by id"), [
+        [1, 50, null],
+        [2, 100, null],
+        [3, null, "pending"],
+      ]);
+      await create("select 4::bigint as id, 20 as total", "sync_all_columns");
+      assert.deepEqual(await rows(adapter, "select * from events order by id"), [
+        [1n, null],
+        [2n, null],
+        [3n, null],
+        [4n, 20],
+      ]);
+    }));
+}
+
+for (const incrementalStrategy of ["append", "merge", "delete+insert", "microbatch"]) {
+  test(`${incrementalStrategy} rolls back schema changes and preserves rows on conversion failure`, () =>
+    fixture(async (adapter) => {
+      await adapter.execute("create table events as select 1 as id, date '2025-01-01' as event_time, 50 as amount");
+      const options = {
+        relation,
+        materialized: "incremental",
+        incrementalStrategy,
+        uniqueKey: "id",
+        onSchemaChange: "append_new_columns",
+        ...(incrementalStrategy === "microbatch" ? { microbatch: batch } : {}),
+      };
+      await assert.rejects(
+        adapter.createModel({ ...options, sql: "select 1 as id, date '2025-01-01' as event_time, 'bad' as amount, 1 as extra" }),
+        /conversion/i,
+      );
+      assert.deepEqual(await rows(adapter, "select id, amount from events"), [[1, 50]]);
+      assert.deepEqual(
+        (await adapter.getColumnsInRelation(relation)).map((column) => column.name),
+        ["id", "event_time", "amount"],
+      );
+      assert.deepEqual(await rows(adapter, "select table_name from duckdb_tables() where table_name like '__dbt_incremental_%'"), []);
+      await adapter.createModel({ ...options, sql: "select 1 as id, date '2025-01-01' as event_time, 90 as amount, 1 as extra" });
+      assert.deepEqual(await rows(adapter, "select amount from events order by amount"), incrementalStrategy === "append" ? [[50], [90]] : [[90]]);
+    }));
+}
+
+test("keeps delete+insert inside a caller-owned transaction and validates composite keys before schema changes", () =>
+  fixture(async (adapter) => {
+    await adapter.execute("create table events as select 1 as id, 2 as part, 50 as amount union all select 1, 3, 60");
+    const options = { relation, materialized: "incremental", incrementalStrategy: "delete+insert", uniqueKey: ["id", "part"] };
+    await assert.rejects(adapter.createModel({ ...options, sql: "select 1 as id, 90 as amount", onSchemaChange: "sync_all_columns" }), {
+      code: "INVALID_INCREMENTAL_CONFIG",
+    });
+    await adapter.beginTransaction();
+    await adapter.createModel({ ...options, sql: "select 90 as amount, 2 as part, 1 as id" });
+    assert.deepEqual(await rows(adapter, "select amount from events order by part"), [[90], [60]]);
+    await adapter.rollbackTransaction();
+    assert.deepEqual(await rows(adapter, "select amount from events order by part"), [[50], [60]]);
+  }));
+
+test("runs a microbatch SQL header once during initialization, refresh and replacement", () =>
+  fixture(async (adapter) => {
+    for (const id of [1, 2, 3]) {
+      await adapter.createModel({
+        relation,
+        materialized: "incremental",
+        incrementalStrategy: "microbatch",
+        microbatch: batch,
+        fullRefresh: id === 2,
+        sqlHeader: `create temporary table batch_${id} as select ${id} as id, date '2025-01-01' as event_time;`,
+        sql: `select * from batch_${id}`,
+      });
+      assert.deepEqual(await rows(adapter, "select id from events"), [[id]]);
+    }
+  }));
+
+test("reports the original type conversion error when an indexed table rolls back", () =>
+  fixture(
+    async (adapter) => {
+      const options = { relation, materialized: "incremental", modelConfig: { indexes: [{ columns: ["id"] }] } };
+      await adapter.createModel({ ...options, sql: "select 1 as id, 'open' as status" });
+      await assert.rejects(adapter.createModel({ ...options, onSchemaChange: "sync_all_columns", sql: "select 2 as id, 3 as status" }), /conversion.*open/i);
+      assert.deepEqual(await rows(adapter, "select * from events"), [[1, "open"]]);
+      assert.deepEqual(await rows(adapter, "select count(*) from duckdb_indexes() where table_name = 'events'"), [[1n]]);
+    },
+    { rebuild_indexes_on_alter: true },
+  ));
+
+test("rejects ambiguous column names before creating, replacing or updating a table", () =>
+  fixture(async (adapter) => {
+    const options = { relation, materialized: "incremental", sql: "select 1 as id, 2 as ID, 100 as amount" };
+    await assert.rejects(adapter.createModel(options), { code: "INCREMENTAL_SCHEMA_CHANGED" });
+    await adapter.execute("create table events as select 1 as id, 50 as amount");
+    await assert.rejects(adapter.createModel({ ...options, fullRefresh: true }), { code: "INCREMENTAL_SCHEMA_CHANGED" });
+    for (const incrementalStrategy of ["append", "delete+insert"]) {
+      await assert.rejects(adapter.createModel({ ...options, incrementalStrategy, uniqueKey: "id" }), { code: "INCREMENTAL_SCHEMA_CHANGED" });
+    }
+    assert.deepEqual(await rows(adapter, "select * from events"), [[1, 50]]);
+  }));
+
+test("uses DuckDB identifier rules for merge inclusions and exclusions", () =>
+  fixture(async (adapter) => {
+    const options = { relation, materialized: "incremental", incrementalStrategy: "merge", uniqueKey: "ID" };
+    await adapter.createModel({ ...options, sql: 'select 1 as id, 10 as "Å", 20 as "å"' });
+    await adapter.createModel({ ...options, sql: 'select 1 as id, 11 as "Å", 22 as "å"', modelConfig: { merge_update_columns: ["Å"] } });
+    assert.deepEqual(await rows(adapter, "select * from events"), [[1, 11, 20]]);
+    await adapter.createModel({ ...options, sql: 'select 1 as id, 12 as "Å", 23 as "å"', modelConfig: { merge_exclude_columns: ["Å"] } });
+    assert.deepEqual(await rows(adapter, "select * from events"), [[1, 11, 23]]);
   }));

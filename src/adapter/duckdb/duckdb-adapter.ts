@@ -10,7 +10,7 @@ import { redactDbtSecretValues } from "../../config/environment.js";
 import { DbtError } from "../../core/errors.js";
 import { expandedColumnType } from "../../core/relation.js";
 import { renderContractTableSchema } from "../../core/model-contract.js";
-import { incrementalMergeUpdateColumns, resolveIncrementalPredicates } from "../incremental-config.js";
+import { duckDbColumnKey, incrementalMergeUpdateColumns, planIncrementalSchema, resolveIncrementalPredicates } from "../incremental-config.js";
 import { normalizeSeedCsv, seedCsvNeedsNormalization } from "../seed-csv.js";
 import { renderCreateFunctionSql } from "../function-sql.js";
 import { buildSnapshotSqlPlan, normalizeSnapshotConfig } from "../snapshot-sql.js";
@@ -1212,7 +1212,7 @@ export class DuckDbAdapter implements DbtAdapter {
         withSqlHeader(sqlHeader, `CREATE TABLE ${relationName} AS SELECT * FROM (\n${query}\n) AS __dbt_initial_load WHERE FALSE`),
       );
       await this.applyDuckLakeLayout(relation, modelConfig);
-      await this.requireConnection().run(withSqlHeader(sqlHeader, `INSERT INTO ${relationName} BY NAME\n${query}`));
+      await this.requireConnection().run(`INSERT INTO ${relationName} BY NAME\n${query}`);
       return;
     }
     await this.requireConnection().run(
@@ -1239,11 +1239,16 @@ export class DuckDbAdapter implements DbtAdapter {
       };
       await connection.run(`DROP INDEX IF EXISTS ${this.renderRelation(indexRelation)}`);
     }
+    let result: T;
     try {
-      return await action();
-    } finally {
-      await this.ensureDuckDbIndexes(relation, modelConfig);
+      result = await action();
+    } catch (error) {
+      // Rollback restores indexes in a transaction. Preserve the ALTER error if cleanup also fails.
+      if (!this.transactionActive) await this.ensureDuckDbIndexes(relation, modelConfig).catch(() => undefined);
+      throw error;
     }
+    await this.ensureDuckDbIndexes(relation, modelConfig);
+    return result;
   }
 
   setQueryCommentRuntime(runtime: DbtQueryCommentRuntime): void {
@@ -1911,264 +1916,37 @@ export class DuckDbAdapter implements DbtAdapter {
       });
       return;
     }
-    if (options.materialized === "table_function") {
-      const parameters = tableFunctionParameters(options.modelConfig?.parameters);
-      await this.dropRelation(options.relation);
-      await connection.run(`CREATE OR REPLACE FUNCTION ${relation}(${parameters}) AS TABLE (${sql})`);
-      return;
-    }
-    if (options.materialized === "view") {
-      await this.dropRelation(options.relation);
-      await connection.run(withSqlHeader(options.sqlHeader, `CREATE VIEW ${relation} AS\n${sql}`));
-      return;
+    // Keep the previous relation available until its replacement and indexes are ready.
+    const replace = (action: () => Promise<void>) => (this.transactionsAutoBegin ? this.withCatalogTransaction(options.relation, action) : action());
+    if (options.materialized === "table_function" || options.materialized === "view") {
+      const statement =
+        options.materialized === "table_function"
+          ? `CREATE OR REPLACE FUNCTION ${relation}(${tableFunctionParameters(options.modelConfig?.parameters)}) AS TABLE (${sql})`
+          : withSqlHeader(options.sqlHeader, `CREATE VIEW ${relation} AS\n${sql}`);
+      return replace(async () => {
+        await this.dropRelation(options.relation);
+        await connection.run(statement);
+      });
     }
     if (options.materialized === "materialized_view") {
       throw new DbtError("DuckDB does not support materialized_view models", { code: "UNSUPPORTED_MATERIALIZATION" });
     }
     if (options.materialized === "table") {
-      if (options.contract) await this.createContractTable(options.relation, sql, options.contract, options.modelConfig, options.sqlHeader);
-      else {
-        await this.dropRelation(options.relation);
-        await this.createTableFromQuery(options.relation, sql, options.modelConfig, options.sqlHeader);
-      }
-      await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
-      return;
-    }
-    if (options.materialized === "incremental") {
-      const configuredStrategy = options.incrementalStrategy ?? "append";
-      const customMicrobatchWithoutBatch =
-        configuredStrategy === "microbatch" && options.microbatch === undefined && options.renderIncrementalStrategySql !== undefined;
-      let batchQueryColumns: DbtAdapterColumn[] | undefined;
-      if (configuredStrategy === "microbatch" && !customMicrobatchWithoutBatch) {
-        if (!options.microbatch) throw new DbtError("DuckDB microbatch execution requires a batch context", { code: "INVALID_MICROBATCH_CONFIG" });
-        const eventTime = options.microbatch.eventTime.trim();
-        batchQueryColumns = await this.getColumnsInQuery(sql, options.sqlHeader);
-        if (!eventTime || !batchQueryColumns.some((column) => column.name.toLowerCase() === eventTime.toLowerCase())) {
-          throw new DbtError(`DuckDB microbatch event_time ${JSON.stringify(eventTime)} must be returned by the model query`, {
-            code: "INVALID_INCREMENTAL_CONFIG",
-          });
-        }
-      } else if (options.microbatch) {
-        throw new DbtError("DuckDB batch context requires incremental_strategy='microbatch'", { code: "INVALID_MICROBATCH_CONFIG" });
-      }
-      if (options.fullRefresh || !(await this.relationExists(options.relation))) {
+      return replace(async () => {
         if (options.contract) await this.createContractTable(options.relation, sql, options.contract, options.modelConfig, options.sqlHeader);
         else {
           await this.dropRelation(options.relation);
           await this.createTableFromQuery(options.relation, sql, options.modelConfig, options.sqlHeader);
         }
         await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      const strategy = configuredStrategy;
-      const incrementalPredicates = ["merge", "delete+insert", "microbatch"].includes(strategy) ? resolveIncrementalPredicates(options.modelConfig) : [];
-      if (strategy === "microbatch" && options.renderIncrementalStrategySql) {
-        await this.executeCustomIncrementalStrategy({
-          relation: options.relation,
-          sql,
-          ...(options.uniqueKey === undefined ? {} : { uniqueKey: options.uniqueKey }),
-          ...(options.modelConfig === undefined ? {} : { modelConfig: options.modelConfig }),
-          ...(options.onSchemaChange === undefined ? {} : { onSchemaChange: options.onSchemaChange }),
-          ...(options.microbatch === undefined ? {} : { microbatch: options.microbatch }),
-          ...(options.sqlHeader === undefined ? {} : { sqlHeader: options.sqlHeader }),
-          renderSql: options.renderIncrementalStrategySql,
-        });
-        await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if (strategy === "microbatch") {
-        const batch = options.microbatch!;
-        const eventTime = batch.eventTime.trim();
-        const targetColumns = await this.getColumnsInRelation(options.relation);
-        if (!targetColumns.some((column) => column.name.toLowerCase() === eventTime.toLowerCase())) {
-          throw new DbtError(`DuckDB microbatch event_time ${JSON.stringify(eventTime)} does not exist in the target table`, {
-            code: "INVALID_INCREMENTAL_CONFIG",
-          });
-        }
-        const sourceColumns = batchQueryColumns ?? [];
-        const sourceByName = new Map(sourceColumns.map((column) => [column.name, column]));
-        const targetByName = new Map(targetColumns.map((column) => [column.name, column]));
-        const newColumns = sourceColumns.filter((column) => !targetByName.has(column.name));
-        const removedColumns = targetColumns.filter((column) => !sourceByName.has(column.name));
-        const changedTypes = targetColumns.filter(
-          (column) => sourceByName.has(column.name) && sourceByName.get(column.name)?.type.toLowerCase() !== column.type.toLowerCase(),
-        );
-        const schemaChange = options.onSchemaChange ?? "ignore";
-        if (!["ignore", "fail", "append_new_columns", "sync_all_columns"].includes(schemaChange)) {
-          throw new DbtError(`DuckDB incremental schema change mode ${JSON.stringify(schemaChange)} is not supported`, {
-            code: "UNSUPPORTED_SCHEMA_CHANGE_MODE",
-          });
-        }
-        if (schemaChange === "fail" && (newColumns.length > 0 || removedColumns.length > 0 || changedTypes.length > 0)) {
-          throw new DbtError(`Incremental model ${options.relation.identifier} has a changed column set`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
-        }
-        if (schemaChange === "append_new_columns" || schemaChange === "sync_all_columns") {
-          await this.withDuckDbIndexesRebuilt(options.relation, options.modelConfig, async () => {
-            for (const column of newColumns) await connection.run(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
-            if (schemaChange === "sync_all_columns") {
-              for (const column of changedTypes) {
-                const type = sourceByName.get(column.name)?.type;
-                if (type) await connection.run(`ALTER TABLE ${relation} ALTER ${quoteIdentifier(column.name)} TYPE ${type}`);
-              }
-              for (const column of removedColumns) await connection.run(`ALTER TABLE ${relation} DROP COLUMN ${quoteIdentifier(column.name)}`);
-            }
-          });
-        }
-        const start = batch.eventTimeStart.replaceAll("'", "''");
-        const end = batch.eventTimeEnd.replaceAll("'", "''");
-        const eventTimeColumn = quoteIdentifier(eventTime);
-        const targetEventTime = `DBT_INTERNAL_DEST.${eventTimeColumn}`;
-        const predicateSql = incrementalPredicates.map((predicate) => ` AND (${predicate})`).join("");
-        await this.withCatalogTransaction(options.relation, async () => {
-          await connection.run(
-            `DELETE FROM ${relation} AS DBT_INTERNAL_DEST WHERE ${targetEventTime} >= '${start}' AND ${targetEventTime} < '${end}'${predicateSql}`,
-          );
-          await connection.run(withSqlHeader(options.sqlHeader, `INSERT INTO ${relation} BY NAME\n${sql}`));
-        });
-        await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if (strategy === "append") {
-        if (options.contractEnforced) {
-          const queryColumns = await this.getColumnsInQuery(sql, options.sqlHeader);
-          const targetColumns = await this.getColumnsInRelation(options.relation);
-          const targetNames = new Set(targetColumns.map((column) => column.name));
-          if (options.onSchemaChange === "append_new_columns") {
-            for (const column of queryColumns) {
-              if (!targetNames.has(column.name)) await connection.run(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
-            }
-          }
-          const queryNames = new Set(queryColumns.map((column) => column.name));
-          if (targetColumns.some((column) => !queryNames.has(column.name))) {
-            throw new DbtError(`Incremental model ${options.relation.identifier} has columns outside its enforced contract`, {
-              code: "MODEL_CONTRACT_MISMATCH",
-            });
-          }
-          await connection.run(withSqlHeader(options.sqlHeader, `INSERT INTO ${relation} BY NAME\n${sql}`));
-        } else {
-          await connection.run(withSqlHeader(options.sqlHeader, `INSERT INTO ${relation}\n${sql}`));
-        }
-        await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if (strategy === "merge" && options.uniqueKey) {
-        const keys = Array.isArray(options.uniqueKey) ? options.uniqueKey : [options.uniqueKey];
-        if (keys.length === 0 || keys.some((key) => key.trim().length === 0)) {
-          throw new DbtError(`Incremental model ${options.relation.identifier} requires non-empty unique_key columns`, { code: "INVALID_INCREMENTAL_CONFIG" });
-        }
-        const staging = await this.createStagingTable(options.relation, "__dbt_incremental_", sql, options.sqlHeader);
-        const stagingName = staging.sqlName;
-        try {
-          const stageDescription = await connection.runAndReadAll(`DESCRIBE ${stagingName}`);
-          const stageColumns = (await stageDescription.getRowsJS()).map((row) => ({ name: String(row[0] ?? ""), type: String(row[1] ?? "") }));
-          const targetDescription = await connection.runAndReadAll(`DESCRIBE ${relation}`);
-          let targetColumns = (await targetDescription.getRowsJS()).map((row) => ({ name: String(row[0] ?? ""), type: String(row[1] ?? "") }));
-          const sourceNames = new Set(stageColumns.map((column) => column.name));
-          const targetNames = new Set(targetColumns.map((column) => column.name));
-          const newColumns = stageColumns.filter((column) => !targetNames.has(column.name));
-          const removedColumns = targetColumns.filter((column) => !sourceNames.has(column.name));
-          const stageTypes = new Map(stageColumns.map((column) => [column.name, column.type.toLowerCase()]));
-          const changedTypes = targetColumns.filter((column) => stageTypes.has(column.name) && stageTypes.get(column.name) !== column.type.toLowerCase());
-          const schemaChange = options.onSchemaChange ?? "ignore";
-          if (!["ignore", "fail", "append_new_columns", "sync_all_columns"].includes(schemaChange)) {
-            throw new DbtError(`DuckDB incremental schema change mode ${JSON.stringify(schemaChange)} is not supported`, {
-              code: "UNSUPPORTED_SCHEMA_CHANGE_MODE",
-            });
-          }
-          if (schemaChange === "fail" && (newColumns.length > 0 || removedColumns.length > 0 || changedTypes.length > 0)) {
-            throw new DbtError(`Incremental model ${options.relation.identifier} has a changed column set`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
-          }
-          if (schemaChange === "append_new_columns" || schemaChange === "sync_all_columns") {
-            await this.withDuckDbIndexesRebuilt(options.relation, options.modelConfig, async () => {
-              for (const column of newColumns) await connection.run(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
-              if (schemaChange === "sync_all_columns") {
-                for (const column of changedTypes) {
-                  const type = stageColumns.find((entry) => entry.name === column.name)?.type;
-                  if (type) await connection.run(`ALTER TABLE ${relation} ALTER ${quoteIdentifier(column.name)} TYPE ${type}`);
-                }
-                for (const column of removedColumns) await connection.run(`ALTER TABLE ${relation} DROP COLUMN ${quoteIdentifier(column.name)}`);
-              }
-            });
-          }
-          const stageNameSet = new Set(stageColumns.map((column) => column.name));
-          const targetNow = await connection.runAndReadAll(`DESCRIBE ${relation}`);
-          targetColumns = (await targetNow.getRowsJS()).map((row) => ({ name: String(row[0] ?? ""), type: String(row[1] ?? "") }));
-          const mergeColumns = targetColumns.filter((column) => stageNameSet.has(column.name)).map((column) => column.name);
-          if (keys.some((key) => !mergeColumns.includes(key)))
-            throw new DbtError(`Incremental model ${options.relation.identifier} is missing a unique key column`, { code: "INVALID_INCREMENTAL_CONFIG" });
-          const matchPredicates = [
-            ...keys.map((key) =>
-              options.nullSafeKeyEquality === true
-                ? `DBT_INTERNAL_DEST.${quoteIdentifier(key)} IS NOT DISTINCT FROM DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`
-                : `DBT_INTERNAL_DEST.${quoteIdentifier(key)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`,
-            ),
-            ...incrementalPredicates.map((predicate) => `(${predicate})`),
-          ].join(" AND ");
-          const updateColumns = incrementalMergeUpdateColumns(mergeColumns, options.modelConfig);
-          const matched =
-            updateColumns.length > 0
-              ? `WHEN MATCHED THEN UPDATE SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")}`
-              : "";
-          const sourceColumns = mergeColumns.map(quoteIdentifier).join(", ");
-          await connection.run(
-            `MERGE INTO ${relation} AS DBT_INTERNAL_DEST USING (SELECT ${sourceColumns} FROM ${stagingName}) AS DBT_INTERNAL_SOURCE ON ${matchPredicates} ${matched} WHEN NOT MATCHED THEN INSERT BY NAME`,
-          );
-        } finally {
-          await staging.drop();
-        }
-        await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if (strategy === "delete+insert" && options.uniqueKey) {
-        const keys = Array.isArray(options.uniqueKey) ? options.uniqueKey : [options.uniqueKey];
-        if (keys.length === 0 || keys.some((key) => key.trim().length === 0)) {
-          throw new DbtError(`Incremental model ${options.relation.identifier} requires non-empty unique_key columns`, { code: "INVALID_INCREMENTAL_CONFIG" });
-        }
-        const staging = await this.createStagingTable(options.relation, "__dbt_incremental_", sql, options.sqlHeader);
-        const stagingName = staging.sqlName;
-        try {
-          if (options.contractEnforced && options.onSchemaChange === "append_new_columns") {
-            const stageDescription = await connection.runAndReadAll(`DESCRIBE ${stagingName}`);
-            const stageColumns = (await stageDescription.getRowsJS()).map((row) => ({ name: String(row[0] ?? ""), type: String(row[1] ?? "") }));
-            const targetColumns = await this.getColumnsInRelation(options.relation);
-            const targetNames = new Set(targetColumns.map((column) => column.name));
-            const newColumns = stageColumns.filter((column) => !targetNames.has(column.name));
-            if (newColumns.length > 0) {
-              await this.withDuckDbIndexesRebuilt(options.relation, options.modelConfig, async () => {
-                for (const column of newColumns) await connection.run(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
-              });
-            }
-          }
-          const matchPredicates = [
-            ...keys.map((key) => `DBT_INTERNAL_DEST.${quoteIdentifier(key)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`),
-            ...incrementalPredicates.map((predicate) => `(${predicate})`),
-          ].join(" AND ");
-          await connection.run(
-            `DELETE FROM ${relation} AS DBT_INTERNAL_DEST WHERE EXISTS (SELECT 1 FROM ${stagingName} AS DBT_INTERNAL_SOURCE WHERE ${matchPredicates})`,
-          );
-          await connection.run(`INSERT INTO ${relation} BY NAME SELECT * FROM ${stagingName}`);
-        } finally {
-          await staging.drop();
-        }
-        await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if (options.renderIncrementalStrategySql) {
-        await this.executeCustomIncrementalStrategy({
-          relation: options.relation,
-          sql,
-          ...(options.uniqueKey === undefined ? {} : { uniqueKey: options.uniqueKey }),
-          ...(options.modelConfig === undefined ? {} : { modelConfig: options.modelConfig }),
-          ...(options.onSchemaChange === undefined ? {} : { onSchemaChange: options.onSchemaChange }),
-          ...(options.sqlHeader === undefined ? {} : { sqlHeader: options.sqlHeader }),
-          renderSql: options.renderIncrementalStrategySql,
-        });
-        await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      throw new DbtError(`DuckDB incremental strategy ${JSON.stringify(strategy)} requires implementation support`, {
-        code: "UNSUPPORTED_INCREMENTAL_STRATEGY",
       });
+    }
+    if (options.materialized === "incremental") {
+      await this.withCatalogTransaction(options.relation, async () => {
+        await this.writeIncremental({ ...options, sql });
+        await this.ensureDuckDbIndexes(options.relation, options.modelConfig);
+      });
+      return;
     }
     throw new DbtError(`DuckDB materialization ${JSON.stringify(options.materialized)} is not implemented`, { code: "UNSUPPORTED_MATERIALIZATION" });
   }
@@ -2267,69 +2045,121 @@ export class DuckDbAdapter implements DbtAdapter {
     }
   }
 
-  private async executeCustomIncrementalStrategy(options: {
-    relation: RelationParts;
-    sql: string;
-    uniqueKey?: string | string[];
-    modelConfig?: ModelConfig;
-    onSchemaChange?: string;
-    microbatch?: DbtMicrobatchExecution;
-    sqlHeader?: string;
-    renderSql: DbtIncrementalStrategySqlRenderer;
-  }): Promise<void> {
+  private async writeIncremental(options: Parameters<DuckDbAdapter["createModel"]>[0]): Promise<void> {
+    const { sql, sqlHeader, microbatch, incrementalStrategy: strategy = "append" } = options;
     const connection = this.requireConnection();
-    const staging = await this.createStagingTable(options.relation, "__dbt_incremental_", options.sql, options.sqlHeader);
-    const stagingName = staging.sqlName;
     const relation = this.renderRelation(options.relation);
-    try {
-      const stageDescription = await connection.runAndReadAll(`DESCRIBE ${stagingName}`);
-      const stageColumns = (await stageDescription.getRowsJS()).map((row) => ({ name: String(row[0] ?? ""), type: String(row[1] ?? "") }));
-      let targetColumns = await this.getColumnsInRelation(options.relation);
-      const stageNames = new Set(stageColumns.map((column) => column.name));
-      const sourceNames = new Set(stageColumns.map((column) => column.name));
-      const targetNames = new Set(targetColumns.map((column) => column.name));
-      const newColumns = stageColumns.filter((column) => !targetNames.has(column.name));
-      const removedColumns = targetColumns.filter((column) => !sourceNames.has(column.name));
-      const stageTypes = new Map(stageColumns.map((column) => [column.name, column.type.toLowerCase()]));
-      const changedTypes = targetColumns.filter((column) => stageTypes.has(column.name) && stageTypes.get(column.name) !== column.type.toLowerCase());
-      const schemaChange = options.onSchemaChange ?? "ignore";
-      if (!["ignore", "fail", "append_new_columns", "sync_all_columns"].includes(schemaChange)) {
-        throw new DbtError(`DuckDB incremental schema change mode ${JSON.stringify(schemaChange)} is not supported`, {
-          code: "UNSUPPORTED_SCHEMA_CHANGE_MODE",
-        });
+    const keyed = strategy === "merge" || strategy === "delete+insert";
+    const custom = !keyed && strategy !== "append" ? options.renderIncrementalStrategySql : undefined;
+    if (microbatch && strategy !== "microbatch") {
+      throw new DbtError("DuckDB batch context requires incremental_strategy='microbatch'", { code: "INVALID_MICROBATCH_CONFIG" });
+    }
+    if (strategy === "microbatch" && !microbatch && !custom) {
+      throw new DbtError("DuckDB microbatch execution requires a batch context", { code: "INVALID_MICROBATCH_CONFIG" });
+    }
+    const eventTime = microbatch?.eventTime.trim();
+    const validateEventTime = (columns: DbtAdapterColumn[], location: string) => {
+      if (microbatch && (!eventTime || !columns.some((column) => duckDbColumnKey(column.name) === duckDbColumnKey(eventTime)))) {
+        throw new DbtError(`DuckDB microbatch event_time ${JSON.stringify(eventTime)} is missing from the ${location}`, { code: "INVALID_INCREMENTAL_CONFIG" });
       }
-      if (schemaChange === "fail" && (newColumns.length > 0 || removedColumns.length > 0 || changedTypes.length > 0)) {
-        throw new DbtError(`Incremental model ${options.relation.identifier} has a changed column set`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
+    };
+    // Run the header once on this connection and inspect names before DuckDB can rename duplicate columns.
+    const source = await this.getColumnsInQuery(sql, sqlHeader);
+    validateEventTime(source, "model query");
+    if (new Set(source.map((column) => duckDbColumnKey(column.name))).size !== source.length) {
+      throw new DbtError(`Incremental model ${options.relation.identifier} returns duplicate column names`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
+    }
+    if (options.fullRefresh || !(await this.relationExists(options.relation))) {
+      if (options.contract) await this.createContractTable(options.relation, sql, options.contract, options.modelConfig);
+      else {
+        await this.dropRelation(options.relation);
+        await this.createTableFromQuery(options.relation, sql, options.modelConfig);
       }
-      if (schemaChange === "append_new_columns" || schemaChange === "sync_all_columns") {
-        await this.withDuckDbIndexesRebuilt(options.relation, options.modelConfig, async () => {
-          for (const column of newColumns) await connection.run(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
-          if (schemaChange === "sync_all_columns") {
-            for (const column of changedTypes) {
-              const type = stageColumns.find((entry) => entry.name === column.name)?.type;
-              if (type) await connection.run(`ALTER TABLE ${relation} ALTER ${quoteIdentifier(column.name)} TYPE ${type}`);
-            }
-            for (const column of removedColumns) await connection.run(`ALTER TABLE ${relation} DROP COLUMN ${quoteIdentifier(column.name)}`);
-          }
-        });
-      }
-      const targetNow = await this.getColumnsInRelation(options.relation);
-      targetColumns = targetNow.filter((column) => stageNames.has(column.name));
-      if (targetColumns.length === 0)
-        throw new DbtError(`Incremental model ${options.relation.identifier} has no shared columns with its existing table`, {
-          code: "INCREMENTAL_SCHEMA_CHANGED",
-        });
-      const customSql = await options.renderSql({
-        targetRelation: options.relation,
-        tempRelation: staging.relation,
-        ...(options.uniqueKey === undefined ? {} : { uniqueKey: options.uniqueKey }),
-        destColumns: targetColumns,
-        incrementalPredicates: resolveIncrementalPredicates(options.modelConfig),
-        ...(options.microbatch === undefined ? {} : { microbatch: options.microbatch }),
+      return;
+    }
+    if (!keyed && strategy !== "append" && !microbatch && !custom) {
+      throw new DbtError(`DuckDB incremental strategy ${JSON.stringify(strategy)} requires implementation support`, {
+        code: "UNSUPPORTED_INCREMENTAL_STRATEGY",
       });
-      await connection.run(customSql);
+    }
+    const keys = keyed ? (typeof options.uniqueKey === "string" ? [options.uniqueKey] : (options.uniqueKey ?? [])) : [];
+    if (keyed && (!keys.length || keys.some((key) => typeof key !== "string" || !key.trim()))) {
+      throw new DbtError(`Incremental model ${options.relation.identifier} requires non-empty unique_key columns`, { code: "INVALID_INCREMENTAL_CONFIG" });
+    }
+
+    // An ordinary append can stream directly. Freeze the input before modifying a table the query may also read.
+    const direct = strategy === "append" && !["append_new_columns", "sync_all_columns"].includes(options.onSchemaChange ?? "ignore");
+    const staging = direct ? undefined : await this.createStagingTable(options.relation, "__dbt_incremental_", sql);
+    let failed = false;
+    try {
+      const target = await this.getColumnsInQuery(`SELECT * FROM ${relation}`);
+      if (!custom) validateEventTime(target, "target table");
+      const { columns, add, alter, drop } = planIncrementalSchema({
+        ...options,
+        identifier: options.relation.identifier,
+        source,
+        target,
+        keys,
+        custom: !!custom,
+        columnKey: duckDbColumnKey,
+      });
+      if (add.length || alter.length || drop.length) {
+        await this.withDuckDbIndexesRebuilt(options.relation, options.modelConfig, async () => {
+          for (const column of add) await connection.run(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
+          for (const column of alter) await connection.run(`ALTER TABLE ${relation} ALTER ${quoteIdentifier(column.name)} TYPE ${column.type}`);
+          for (const column of drop) await connection.run(`ALTER TABLE ${relation} DROP COLUMN ${quoteIdentifier(column.name)}`);
+        });
+      }
+      const predicates = strategy === "append" ? [] : resolveIncrementalPredicates(options.modelConfig);
+      if (custom) {
+        const customSql = await custom({
+          targetRelation: options.relation,
+          tempRelation: staging!.relation,
+          ...(options.uniqueKey === undefined ? {} : { uniqueKey: options.uniqueKey }),
+          destColumns: columns,
+          incrementalPredicates: predicates,
+          ...(microbatch === undefined ? {} : { microbatch }),
+        });
+        await connection.run(customSql);
+        return;
+      }
+
+      const names = columns.map((column) => column.name);
+      const projection = names.map(quoteIdentifier).join(", ");
+      const input = staging?.sqlName ?? `(\n${sql}\n) AS DBT_INTERNAL_SOURCE`;
+      const selected = `SELECT ${projection} FROM ${input}`;
+      if (microbatch) {
+        const field = `DBT_INTERNAL_DEST.${quoteIdentifier(eventTime!)}`;
+        const filter = predicates.map((predicate) => ` AND (${predicate})`).join("");
+        await connection.run(
+          `DELETE FROM ${relation} AS DBT_INTERNAL_DEST WHERE ${field} >= ${quoteLiteral(microbatch.eventTimeStart)} AND ${field} < ${quoteLiteral(microbatch.eventTimeEnd)}${filter}`,
+        );
+      } else if (keyed) {
+        const equality = options.nullSafeKeyEquality ? "IS NOT DISTINCT FROM" : "=";
+        const match = [
+          ...keys.map((key) => `DBT_INTERNAL_DEST.${quoteIdentifier(key)} ${equality} DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`),
+          ...predicates.map((predicate) => `(${predicate})`),
+        ].join(" AND ");
+        if (strategy === "merge") {
+          const updates = incrementalMergeUpdateColumns(names, options.modelConfig, duckDbColumnKey);
+          const matched = updates.length
+            ? `WHEN MATCHED THEN UPDATE SET ${updates.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")}`
+            : "";
+          await connection.run(
+            `MERGE INTO ${relation} AS DBT_INTERNAL_DEST USING (${selected}) AS DBT_INTERNAL_SOURCE ON ${match} ${matched} WHEN NOT MATCHED THEN INSERT BY NAME`,
+          );
+          return;
+        }
+        await connection.run(`DELETE FROM ${relation} AS DBT_INTERNAL_DEST WHERE EXISTS (SELECT 1 FROM ${input} AS DBT_INTERNAL_SOURCE WHERE ${match})`);
+      }
+      await connection.run(`INSERT INTO ${relation} (${projection}) ${selected}`);
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
-      await staging.drop();
+      // An aborted transaction may reject cleanup too. Preserve the original write error.
+      if (failed) await staging?.drop().catch(() => undefined);
+      else await staging?.drop();
     }
   }
 
@@ -2405,16 +2235,25 @@ export class DuckDbAdapter implements DbtAdapter {
         options.relation.identifier,
       );
       await this.withCatalogTransaction(options.relation, async () => {
+        // CURRENT_TIMESTAMP is stable within a transaction. Autocommit catalogs need
+        // a single observation time shared by the close and insert statements.
+        let observedAt = "CURRENT_TIMESTAMP";
+        if (!this.capabilitiesFor(options.relation).supportsTransactions) {
+          const clock = await connection.runAndReadAll("SELECT epoch_us(CURRENT_TIMESTAMP)");
+          const micros = (await clock.getRowsJS())[0]?.[0];
+          if (typeof micros !== "bigint") throw new DbtError("Expected a DuckDB snapshot timestamp", { code: "INVALID_SNAPSHOT_TARGET" });
+          observedAt = `make_timestamptz(${micros})`;
+        }
+        const plan = buildSnapshotSqlPlan({
+          ...snapshot,
+          relation,
+          stage: stageName,
+          sourceColumns: sourceColumns.map((column) => column.name),
+          stringType: "VARCHAR",
+          nullSafeKeyEquality: options.nullSafeKeyEquality === true,
+          observedAt,
+        });
         if (!(await this.relationExists(options.relation))) {
-          const plan = buildSnapshotSqlPlan({
-            ...snapshot,
-            relation,
-            stage: stageName,
-            sourceColumns: sourceColumns.map((column) => column.name),
-            stringType: "VARCHAR",
-            nullTimestamp: "CAST(NULL AS TIMESTAMP)",
-            nullSafeKeyEquality: options.nullSafeKeyEquality === true,
-          });
           await connection.run(plan.createTable);
         } else {
           const targetColumns = await this.getColumnsInRelation(options.relation);
@@ -2437,15 +2276,6 @@ export class DuckDbAdapter implements DbtAdapter {
             }
             await connection.run(`UPDATE ${relation} SET ${quoteIdentifier(snapshot.isDeleted)} = FALSE WHERE ${quoteIdentifier(snapshot.isDeleted)} IS NULL`);
           }
-          const plan = buildSnapshotSqlPlan({
-            ...snapshot,
-            relation,
-            stage: stageName,
-            sourceColumns: sourceColumns.map((column) => column.name),
-            stringType: "VARCHAR",
-            nullTimestamp: "CAST(NULL AS TIMESTAMP)",
-            nullSafeKeyEquality: options.nullSafeKeyEquality === true,
-          });
           await connection.run(plan.closeChangedRows);
           await connection.run(plan.insertSourceRows);
           if (plan.insertDeletedRows) await connection.run(plan.insertDeletedRows);

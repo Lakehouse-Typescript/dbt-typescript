@@ -1580,6 +1580,36 @@ export class AdbcAdapter implements DbtAdapter {
     return format;
   }
 
+  // Keep adjacent versions distinct even when the source clock is ahead of the warehouse.
+  private snapshotAfter(start: string, now: string): string {
+    let next: string;
+    switch (this.type) {
+      case "clickhouse":
+        next = `addMicroseconds(${start}, 1)`;
+        break;
+      case "bigquery":
+        next = `TIMESTAMP_ADD(${start}, INTERVAL 1 MICROSECOND)`;
+        break;
+      case "exasol":
+        next = `ADD_SECONDS(${start}, 0.001)`;
+        break;
+      case "athena":
+      case "trino":
+      case "starburst":
+        next = `date_add('millisecond', 1, ${start})`;
+        break;
+      case "redshift":
+        next = `${start} + INTERVAL '1 microsecond'`;
+        break;
+      case "snowflake":
+        next = `DATEADD(microsecond, 1, ${start})`;
+        break;
+      default:
+        next = `${start} + INTERVAL 1 MICROSECOND`;
+    }
+    return `GREATEST(${now}, ${next})`;
+  }
+
   private snapshotScdExpression(uniqueKey: string[], alias: string, timestampExpression: string): string {
     const inputs = uniqueKey.map((key) => `${alias}.${this.quote(key)}`);
     inputs.push(timestampExpression);
@@ -1668,11 +1698,11 @@ export class AdbcAdapter implements DbtAdapter {
     await this.createSchema(snapshot.relation.schema ?? this.profile?.schema ?? "default");
     const source = "dbt_source";
     const target = "dbt_target";
+    const snapshotTimestamp = this.type === "clickhouse" ? "now64(6)" : "CAST(CURRENT_TIMESTAMP AS TIMESTAMP)";
+    const rawTimestamp = `${source}.${this.quote(updatedAt)}`;
     const timestampExpression = updatedAt
-      ? `CAST(${source}.${this.quote(updatedAt)} AS ${this.type === "clickhouse" ? "DateTime64(6)" : "TIMESTAMP"})`
-      : this.type === "clickhouse"
-        ? "now64(6)"
-        : "CURRENT_TIMESTAMP";
+      ? `COALESCE(CAST(${rawTimestamp} AS ${this.type === "clickhouse" ? "Nullable(DateTime64(6))" : "TIMESTAMP"}), ${snapshotTimestamp})`
+      : snapshotTimestamp;
     const active =
       validToCurrent === undefined
         ? `${target}.${this.quote(validTo)} IS NULL`
@@ -1680,7 +1710,7 @@ export class AdbcAdapter implements DbtAdapter {
     const keyMatch = this.modelMaterialization.keyMatch(uniqueKey, target, source, snapshot.nullSafeKeyEquality === true);
     const changed =
       strategy === "timestamp"
-        ? `${timestampExpression} > ${target}.${this.quote(updatedAtColumn)}`
+        ? `${rawTimestamp} IS NOT NULL AND (${target}.${this.quote(updatedAt)} IS NULL OR ${timestampExpression} > ${target}.${this.quote(updatedAtColumn)})`
         : checkColumns.map((column) => this.distinctPredicate(`${target}.${this.quote(column)}`, `${source}.${this.quote(column)}`)).join(" OR ");
     const sourceScd = this.snapshotScdExpression(uniqueKey, source, timestampExpression);
     const snapshotHasDeletes = hardDeletes === "new_record";
@@ -1689,7 +1719,20 @@ export class AdbcAdapter implements DbtAdapter {
     const changeType = "__dbt_change_type";
     const sourceRefs = sourceNames.map((name) => `${source}.${this.quote(name)}`);
     const targetRefs = sourceNames.map((name) => `${target}.${this.quote(name)}`);
-    const snapshotTimestamp = this.type === "clickhouse" ? "now64(6)" : "CURRENT_TIMESTAMP";
+    const start = `${target}.${this.quote(validFrom)}`;
+    const observed = this.snapshotAfter(start, snapshotTimestamp);
+    const boundary = `CASE WHEN ${timestampExpression} <= ${start} THEN ${observed} ELSE ${timestampExpression} END`;
+    // Invalidate mode leaves a gap between deletion and restoration. A restored
+    // key has no active row to join, so look up its previous closing time.
+    let priorJoin = "";
+    let insertTime = boundary;
+    if (hardDeletes === "invalidate" && updatedAt) {
+      const keys = uniqueKey.map((key) => this.quote(key)).join(", ");
+      const priorMatch = this.modelMaterialization.keyMatch(uniqueKey, "dbt_prior", source, snapshot.nullSafeKeyEquality === true);
+      const end = this.quote(validTo);
+      priorJoin = ` LEFT JOIN (SELECT ${keys}, MAX(${end}) AS ${end} FROM ${relation} AS ${target} WHERE NOT (${active}) GROUP BY ${keys}) AS dbt_prior ON ${priorMatch}`;
+      insertTime = `CASE WHEN ${target}.${this.quote(scdId)} IS NULL AND ${timestampExpression} < dbt_prior.${end} THEN GREATEST(${snapshotTimestamp}, dbt_prior.${end}) ELSE ${boundary} END`;
+    }
     const activeTargetMatch = `${active} AND ${keyMatch}`;
     const sourceInsertCondition = [
       `${target}.${this.quote(scdId)} IS NULL`,
@@ -1698,13 +1741,13 @@ export class AdbcAdapter implements DbtAdapter {
     ].join(" OR ");
     const sourceInsert = `SELECT ${[
       ...sourceRefs,
-      `${sourceScd} AS ${this.quote(scdId)}`,
+      `${this.snapshotScdExpression(uniqueKey, source, insertTime)} AS ${this.quote(scdId)}`,
       `${timestampExpression} AS ${this.quote(updatedAtColumn)}`,
-      `${timestampExpression} AS ${this.quote(validFrom)}`,
+      `${insertTime} AS ${this.quote(validFrom)}`,
       `${validToOpen} AS ${this.quote(validTo)}`,
       ...(snapshotHasDeletes ? [`FALSE AS ${this.quote(isDeleted)}`] : []),
       `${stringLiteral("insert")} AS ${this.quote(changeType)}`,
-    ].join(", ")} FROM dbt_snapshot_source AS ${source} LEFT JOIN ${relation} AS ${target} ON ${activeTargetMatch} WHERE ${sourceInsertCondition}`;
+    ].join(", ")} FROM dbt_snapshot_source AS ${source} LEFT JOIN ${relation} AS ${target} ON ${activeTargetMatch}${priorJoin} WHERE ${sourceInsertCondition}`;
 
     const sourceUpdateCondition = snapshotHasDeletes ? `((${changed}) OR COALESCE(${target}.${this.quote(isDeleted)}, FALSE) = TRUE)` : `(${changed})`;
     const sourceUpdate = `SELECT ${[
@@ -1712,7 +1755,7 @@ export class AdbcAdapter implements DbtAdapter {
       `${target}.${this.quote(scdId)} AS ${this.quote(scdId)}`,
       `${target}.${this.quote(updatedAtColumn)} AS ${this.quote(updatedAtColumn)}`,
       `${target}.${this.quote(validFrom)} AS ${this.quote(validFrom)}`,
-      `${timestampExpression} AS ${this.quote(validTo)}`,
+      `${boundary} AS ${this.quote(validTo)}`,
       ...(snapshotHasDeletes ? [`COALESCE(${target}.${this.quote(isDeleted)}, FALSE) AS ${this.quote(isDeleted)}`] : []),
       `${stringLiteral("update")} AS ${this.quote(changeType)}`,
     ].join(", ")} FROM ${relation} AS ${target} INNER JOIN dbt_snapshot_source AS ${source} ON ${activeTargetMatch} WHERE ${sourceUpdateCondition}`;
@@ -1724,7 +1767,7 @@ export class AdbcAdapter implements DbtAdapter {
         `${target}.${this.quote(scdId)} AS ${this.quote(scdId)}`,
         `${target}.${this.quote(updatedAtColumn)} AS ${this.quote(updatedAtColumn)}`,
         `${target}.${this.quote(validFrom)} AS ${this.quote(validFrom)}`,
-        `${snapshotTimestamp} AS ${this.quote(validTo)}`,
+        `${observed} AS ${this.quote(validTo)}`,
         ...(snapshotHasDeletes ? [`COALESCE(${target}.${this.quote(isDeleted)}, FALSE) AS ${this.quote(isDeleted)}`] : []),
         `${stringLiteral("update")} AS ${this.quote(changeType)}`,
       ];
@@ -1733,13 +1776,13 @@ export class AdbcAdapter implements DbtAdapter {
       branches.push(`SELECT ${sourceNamesAndMetadata.join(", ")} FROM ${relation} AS ${target} WHERE ${active} AND ${missingFromSource}${deletedFilter}`);
 
       if (snapshotHasDeletes) {
-        const deletedScd = this.snapshotScdExpression(uniqueKey, target, snapshotTimestamp);
+        const deletedScd = this.snapshotScdExpression(uniqueKey, target, observed);
         branches.push(
           `SELECT ${[
             ...targetRefs,
             `${deletedScd} AS ${this.quote(scdId)}`,
-            `${snapshotTimestamp} AS ${this.quote(updatedAtColumn)}`,
-            `${snapshotTimestamp} AS ${this.quote(validFrom)}`,
+            `${observed} AS ${this.quote(updatedAtColumn)}`,
+            `${observed} AS ${this.quote(validFrom)}`,
             `${validToOpen} AS ${this.quote(validTo)}`,
             `TRUE AS ${this.quote(isDeleted)}`,
             `${stringLiteral("insert")} AS ${this.quote(changeType)}`,

@@ -32,7 +32,7 @@ test("returns the final PostgreSQL result for multi-statement queries", async (t
   const results = [
     [
       { fields: [], rows: [], rowCount: 0 },
-      { fields: [{ name: "id", dataTypeID: 23 }], rows: [{ id: 7 }], rowCount: null },
+      { fields: [{ name: "id", dataTypeID: 23 }], rows: [[7]], rowCount: null },
     ],
     [],
     { fields: [{ name: "id", dataTypeID: 23 }], rows: [{ id: 7 }], rowCount: 1 },
@@ -298,7 +298,8 @@ test("cancels an active PostgreSQL query and releases the transaction", async (t
   let released = 0;
   const client = {
     processID: 1234,
-    query: async (sql) => {
+    query: async (query) => {
+      const sql = typeof query === "string" ? query : query.text;
       commands.push(sql);
       if (sql === "select slow")
         return new Promise((resolve) => {
@@ -341,13 +342,14 @@ test("returns PostgreSQL values with column names and stable type metadata", asy
   context.mock.method(Pool.prototype, "query", async (query) => {
     if (query === "SELECT 1") return { rows: [{ "?column?": 1 }], fields: [], rowCount: 1 };
     if (query === "SHOW server_version_num") return { rows: [{ server_version_num: "160000" }], fields: [], rowCount: 1 };
+    assert.deepEqual(query, { text: "select id, label, ratio from values", rowMode: "array" });
     return {
       fields: [
         { name: "id", dataTypeID: 20 },
         { name: "label", dataTypeID: 1043 },
         { name: "ratio", dataTypeID: 1700 },
       ],
-      rows: [{ id: 3, label: "3", ratio: "9.25" }],
+      rows: [[3, "3", "9.25"]],
       rowCount: 1,
     };
   });
@@ -463,6 +465,7 @@ test("reconciles PostgreSQL model indexes and materialized view configuration ch
     if (sql === "SELECT 1") return { rows: [] };
     if (sql === "SHOW server_version_num") return { rows: [{ server_version_num: "160000" }] };
     if (sql.startsWith("SELECT c.relkind FROM pg_class")) return { rows: kind ? [{ relkind: kind }] : [] };
+    if (sql.startsWith("SELECT a.attname AS name")) return { rows: [{ name: "id", type: "integer" }] };
     if (sql.startsWith("SELECT index_class.relname")) {
       assert.deepEqual(values, ["public", "orders", "__dbt_ts_idx_"]);
       return { rows: indexes };
@@ -558,7 +561,9 @@ test("reconciles PostgreSQL model indexes and materialized view configuration ch
     assert.deepEqual(indexes, []);
     queries.length = 0;
     await adapter.createModel({ ...model, materialized: "incremental", incrementalStrategy: "append" });
-    assert.ok(!queries.includes("BEGIN"));
+    assert.equal(queries.filter((sql) => sql === "BEGIN").length, 1);
+    assert.equal(queries.at(-1), "COMMIT");
+    assert.ok(!queries.some((sql) => /^(CREATE|DROP) INDEX/.test(sql)));
   } finally {
     await adapter.close();
   }
@@ -632,7 +637,8 @@ test("plans PostgreSQL incremental changes and rolls back invalid schemas", asyn
     ];
     await assert.rejects(adapter.createModel({ ...model, onSchemaChange: "fail" }), { code: "INCREMENTAL_SCHEMA_CHANGED" });
     assert.ok(queries.includes("ROLLBACK"));
-    assert.match(queries.at(-1), /^DROP TABLE IF EXISTS "__dbt_incremental_/);
+    assert.ok(queries.some((sql) => /^CREATE TEMP TABLE "__dbt_incremental_.* ON COMMIT DROP AS/.test(sql)));
+    assert.equal(queries.at(-1), "ROLLBACK");
 
     queries.length = 0;
     await adapter.createModel({ ...model, onSchemaChange: "sync_all_columns", nullSafeKeyEquality: true, modelConfig: { incremental_predicates: ["true"] } });
@@ -940,7 +946,7 @@ test("releases PostgreSQL clients when rollback fails during cleanup", async (t)
   }
 });
 
-test("preserves PostgreSQL incremental and snapshot outcomes when staging cleanup fails", async (t) => {
+test("ties incremental staging to its transaction and preserves snapshot outcomes on cleanup failure", async (t) => {
   const calls = [];
   const failure = new Error("write failed");
   let failWrite = false;
@@ -982,7 +988,8 @@ test("preserves PostgreSQL incremental and snapshot outcomes when staging cleanu
         if (shouldFail) await assert.rejects(operation(), (error) => error === failure);
         else await operation();
         assert.ok(calls.includes(shouldFail ? "ROLLBACK" : "COMMIT"));
-        assert.ok(calls.some((sql) => /^DROP TABLE IF EXISTS "__dbt_(incremental|snapshot)_/.test(sql)));
+        if (snapshot) assert.ok(calls.some((sql) => /^DROP TABLE IF EXISTS "__dbt_snapshot_/.test(sql)));
+        else assert.ok(calls.some((sql) => /^CREATE TEMP TABLE "__dbt_incremental_.* ON COMMIT DROP AS/.test(sql)));
       }
     }
     assert.equal(releases, 4);

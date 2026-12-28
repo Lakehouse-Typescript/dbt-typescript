@@ -184,11 +184,47 @@ test("adds contracted columns during delete and insert without losing indexes", 
   }
 });
 
+for (const materialized of ["table", "view", "table_function"]) {
+  test(`preserves the previous DuckDB ${materialized} after a failed replacement and supports retry`, async (t) => {
+    const adapter = new DuckDbAdapter();
+    t.after(() => adapter.close());
+    await adapter.connect(duckdbProfile());
+    const relation = { schema: "main", identifier: "orders" };
+    const create = (sql) => adapter.createModel({ relation, materialized, sql });
+    const rows = async () => (await adapter.execute(`select * from orders${materialized === "table_function" ? "()" : ""}`, { fetch: true })).rows;
+    await create("select 1 as id");
+    await assert.rejects(create("select * from missing_orders_source"), /missing_orders_source/);
+    assert.deepEqual(await rows(), [[1]]);
+    await create("select 2 as id");
+    assert.deepEqual(await rows(), [[2]]);
+    await adapter.beginTransaction();
+    await create("select 3 as id");
+    assert.deepEqual(await rows(), [[3]]);
+    await adapter.rollbackTransaction();
+    assert.deepEqual(await rows(), [[2]]);
+  });
+}
+
+test("keeps the previous DuckDB table and index when replacement rows violate a unique index", async (t) => {
+  const adapter = new DuckDbAdapter();
+  t.after(() => adapter.close());
+  await adapter.connect(duckdbProfile());
+  const relation = { schema: "main", identifier: "orders" };
+  const modelConfig = { indexes: [{ columns: ["id"], unique: true }] };
+  const create = (sql) => adapter.createModel({ relation, materialized: "table", sql, modelConfig });
+  await create("select 1 as id");
+  await assert.rejects(create("select 2 as id union all select 2"), /duplicate/i);
+  assert.deepEqual((await adapter.execute("select * from orders", { fetch: true })).rows, [[1]]);
+  await assert.rejects(adapter.execute("insert into orders values (1)"), /duplicate/i);
+  await create("select 3 as id");
+  assert.deepEqual((await adapter.execute("select * from orders", { fetch: true })).rows, [[3]]);
+});
+
 test("applies DuckLake layouts and native partition expressions when configured", async (t) => {
   for (const duckLake of [false, true]) {
     const adapter = new DuckDbAdapter();
     const profile = duckdbProfile();
-    profile.target = { ...profile.target, is_ducklake: duckLake, capabilities: { native_partitioned_by: true } };
+    profile.target = { ...profile.target, is_ducklake: duckLake, disable_transactions: true, capabilities: { native_partitioned_by: true } };
     const statements = [];
     try {
       await adapter.connect(profile);
@@ -201,10 +237,12 @@ test("applies DuckLake layouts and native partition expressions when configured"
         adapter.createModel({
           relation: { database: "memory", schema: "main", identifier: "orders" },
           materialized: "table",
+          sqlHeader: "set threads = 2;",
           sql: "select 1 as id;",
           modelConfig,
         });
       await create({ partitioned_by: [" id ", "year(created_at)"], sorted_by: "id desc" });
+      assert.equal(statements.filter((sql) => sql.includes("set threads = 2;")).length, 1);
       if (duckLake) {
         assert.match(statements[0], /WHERE FALSE/);
         assert.match(statements[1], /SET PARTITIONED BY \(id, year\(created_at\)\)/);
@@ -314,6 +352,121 @@ test("updates snapshots and records deletions in DuckDB", async () => {
     const history = await adapter.execute("select count(*) from orders_snapshot", { fetch: true });
     assert.deepEqual(history.rows, [[5n]]);
     await assert.rejects(adapter.createSnapshot({ relation, sql: "select * from source_orders", config: { strategy: "timestamp", unique_key: "id" } }));
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("keeps one continuous history when deleted keys return with an old timestamp", async () => {
+  const adapter = new DuckDbAdapter();
+  try {
+    await adapter.connect(duckdbProfile());
+    await adapter.execute("create table events (id integer, tenant varchar, status varchar, changed_at timestamp)");
+    for (const strategy of ["timestamp", "check"]) {
+      const name = `history_${strategy}`;
+      const snapshot = () =>
+        adapter.createSnapshot({
+          relation: { identifier: name },
+          sql: "select * from events",
+          nullSafeKeyEquality: true,
+          config: {
+            strategy,
+            unique_key: ["id", "tenant"],
+            check_cols: ["status"],
+            updated_at: "changed_at",
+            hard_deletes: "new_record",
+            dbt_valid_to_current: "timestamp '9999-01-01'",
+            snapshot_meta_column_names: { dbt_valid_from: "starts_at", dbt_valid_to: "ends_at", dbt_is_deleted: "removed" },
+          },
+        });
+      await adapter.execute("delete from events");
+      await adapter.execute("insert into events values (1, null, 'open', '2020-01-01'), (1, 'other', 'stable', '2020-01-01')");
+      await snapshot();
+      await adapter.execute("delete from events where tenant is null");
+      await snapshot();
+      await snapshot();
+      await adapter.execute("insert into events values (1, null, 'restored', '2020-01-01')");
+      await snapshot();
+      await snapshot();
+      await adapter.execute("update events set changed_at = '2020-01-02', status = 'paid' where tenant is null");
+      await snapshot();
+      await snapshot();
+      const history = await adapter.execute(
+        `select status, removed, starts_at < ends_at,
+            ends_at = lead(starts_at, 1, timestamp '9999-01-01') over (partition by tenant order by starts_at),
+            removed or dbt_updated_at = changed_at, count(*) over (partition by dbt_scd_id)
+          from ${name} order by tenant nulls first, starts_at`,
+        { fetch: true },
+      );
+      assert.deepEqual(history.rows, [
+        ["open", false, true, true, true, 1n],
+        ["open", true, true, true, true, 1n],
+        ["restored", false, true, true, true, 1n],
+        ["paid", false, true, true, true, 1n],
+        ["stable", false, true, true, true, 1n],
+      ]);
+    }
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("preserves sub-day snapshot boundaries across session zones and autocommit statements", async () => {
+  const adapter = new DuckDbAdapter();
+  const profile = duckdbProfile();
+  profile.target.capabilities = { supports_transactions: false };
+  try {
+    await adapter.connect(profile);
+    const markers = [undefined, "date '9999-12-31'", "'9999-12-31'"];
+    for (const [index, marker] of markers.entries()) {
+      const name = `history_${index}`;
+      const snapshot = (sql) =>
+        adapter.createSnapshot({
+          relation: { identifier: name },
+          sql,
+          config: { strategy: "timestamp", unique_key: "id", updated_at: "ts", hard_deletes: "new_record", dbt_valid_to_current: marker },
+        });
+      await adapter.execute("set timezone='America/Los_Angeles'");
+      const source = (hour) => `select 1 as id, timestamp '2020-02-03 ${hour}:00:00' as ts`;
+      await snapshot(source(13));
+      await snapshot(source(14));
+      await snapshot(`${source(14)} where false`);
+      await adapter.execute("set timezone='UTC'");
+      const result = await adapter.execute(`select dbt_valid_from, dbt_valid_to from ${name} order by dbt_valid_from`, { fetch: true });
+      const [first, second, deleted] = result.rows;
+      assert.equal(result.rows.length, 3);
+      assert.equal(first[1].getTime() - first[0].getTime(), 3_600_000);
+      assert.deepEqual(first[1], second[0]);
+      assert.deepEqual(second[1], deleted[0]);
+    }
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("keeps a missing timestamp stable and accepts the first known event time", async () => {
+  const adapter = new DuckDbAdapter();
+  try {
+    await adapter.connect(duckdbProfile());
+    const snapshot = (updatedAt) =>
+      adapter.createSnapshot({
+        relation: { identifier: "history" },
+        sql: `select 1 as id, cast(${updatedAt} as timestamp) as event_time`,
+        config: { strategy: "timestamp", unique_key: "id", updated_at: "event_time" },
+      });
+    await snapshot("NULL");
+    await snapshot("NULL");
+    await snapshot("'2020-01-01'");
+    await snapshot("'2020-01-01'");
+    await snapshot("NULL");
+    const result = await adapter.execute(
+      "select event_time is null, dbt_valid_to is null, dbt_valid_from < dbt_valid_to from history order by dbt_valid_from",
+      { fetch: true },
+    );
+    assert.deepEqual(result.rows, [
+      [true, false, true],
+      [false, true, null],
+    ]);
   } finally {
     await adapter.close();
   }

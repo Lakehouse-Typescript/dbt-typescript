@@ -37,13 +37,14 @@ test("normalizes snapshot aliases, metadata names, and delete modes", () => {
     stage: "stage",
     sourceColumns: columns,
     stringType: "VARCHAR",
-    nullTimestamp: "NULL",
     nullSafeKeyEquality: true,
   });
   assert.match(plan.createTable, /FALSE AS "dbt_is_deleted"/);
   assert.match(plan.closeChangedRows, /IS NOT DISTINCT FROM/);
   assert.match(plan.closeChangedRows, /IS DISTINCT FROM/);
-  assert.match(plan.insertSourceRows, /COALESCE\(snapshot_target\."dbt_is_deleted", FALSE\) = TRUE/);
+  assert.match(plan.closeChangedRows, /COALESCE\(snapshot_target\."dbt_is_deleted", FALSE\) = TRUE/);
+  assert.match(plan.insertSourceRows, /MAX\(CAST\(snapshot_target\."valid_to" AS TIMESTAMPTZ\)\) AS "valid_to"/);
+  assert.match(plan.insertSourceRows, /WHERE snapshot_target\."scd" IS NOT TRUE/);
   assert.match(plan.closeDeletedRows, /NOT EXISTS/);
   assert.match(plan.insertDeletedRows, /TRUE AS "dbt_is_deleted"/);
 });
@@ -76,13 +77,12 @@ test("renders timestamp snapshots and hard delete invalidation", () => {
     stage: "stage",
     sourceColumns: columns,
     stringType: "TEXT",
-    nullTimestamp: "CAST(NULL AS TIMESTAMP)",
   });
-  assert.match(plan.closeChangedRows, /COALESCE\(CAST\(snapshot_source\."updated_at" AS TIMESTAMP\), CURRENT_TIMESTAMP\) >/);
+  assert.match(plan.closeChangedRows, /COALESCE\(CAST\(snapshot_source\."updated_at" AS TIMESTAMPTZ\), CURRENT_TIMESTAMP\) >/);
   assert.match(plan.closeDeletedRows, /NOT EXISTS/);
   assert.equal(plan.insertDeletedRows, undefined);
   const check = normalizeSnapshotConfig({ strategy: "check", unique_key: "id", check_cols: "all" }, columns, "orders");
-  const ignored = buildSnapshotSqlPlan({ ...check, relation: "target", stage: "stage", sourceColumns: columns, stringType: "TEXT", nullTimestamp: "NULL" });
+  const ignored = buildSnapshotSqlPlan({ ...check, relation: "target", stage: "stage", sourceColumns: columns, stringType: "TEXT" });
   assert.match(ignored.createTable, /CURRENT_TIMESTAMP/);
   assert.equal(ignored.closeDeletedRows, undefined);
 });

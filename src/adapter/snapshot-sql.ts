@@ -22,7 +22,7 @@ export interface SnapshotSqlPlanOptions extends NormalizedSnapshotConfig {
   stage: string;
   sourceColumns: string[];
   stringType: string;
-  nullTimestamp: string;
+  observedAt?: string;
   nullSafeKeyEquality?: boolean;
 }
 
@@ -122,8 +122,9 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
   const q = quoteIdentifier;
   const source = "snapshot_source";
   const target = "snapshot_target";
-  const timestamp = (alias: string): string =>
-    options.updatedAt ? `COALESCE(CAST(${alias}.${q(options.updatedAt)} AS TIMESTAMP), CURRENT_TIMESTAMP)` : "CURRENT_TIMESTAMP";
+  const now = options.observedAt ?? "CURRENT_TIMESTAMP";
+  const rawTimestamp = `${source}.${q(options.updatedAt)}`;
+  const sourceTimestamp = options.updatedAt ? `COALESCE(CAST(${rawTimestamp} AS TIMESTAMPTZ), ${now})` : now;
   const hash = (alias: string, timestampExpression: string): string => {
     const values = [...options.uniqueKey.map((key) => `${alias}.${q(key)}`), timestampExpression];
     const parts = values.flatMap((value, index) => {
@@ -132,10 +133,11 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
     });
     return `MD5(CONCAT(${parts.join(", ")}))`;
   };
-  const active =
-    options.validToCurrent === undefined
-      ? `${target}.${q(options.validTo)} IS NULL`
-      : `(${target}.${q(options.validTo)} = ${options.validToCurrent} OR ${target}.${q(options.validTo)} IS NULL)`;
+  const start = `${target}.${q(options.validFrom)}`;
+  const end = `${target}.${q(options.validTo)}`;
+  const endTime = `CAST(${end} AS TIMESTAMPTZ)`;
+  const openEnd = `CAST(${options.validToCurrent ?? "NULL"} AS TIMESTAMPTZ)`;
+  const active = options.validToCurrent === undefined ? `${end} IS NULL` : `(${endTime} = ${openEnd} OR ${end} IS NULL)`;
   const keyMatch = options.uniqueKey
     .map((key) =>
       options.nullSafeKeyEquality === true ? `${target}.${q(key)} IS NOT DISTINCT FROM ${source}.${q(key)}` : `${target}.${q(key)} = ${source}.${q(key)}`,
@@ -143,14 +145,18 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
     .join(" AND ");
   const changed =
     options.strategy === "timestamp"
-      ? `${timestamp(source)} > ${target}.${q(options.updatedAtColumn)}`
+      ? `${rawTimestamp} IS NOT NULL AND (${target}.${q(options.updatedAt)} IS NULL OR ${sourceTimestamp} > ${target}.${q(options.updatedAtColumn)})`
       : options.checkColumns.map((column) => `${target}.${q(column)} IS DISTINCT FROM ${source}.${q(column)}`).join(" OR ");
-  const sourceTimestamp = timestamp(source);
-  const metadata = [
-    `${hash(source, sourceTimestamp)} AS ${q(options.scdId)}`,
+  const restored = options.hardDeletes === "new_record" ? ` OR COALESCE(${target}.${q(options.isDeleted)}, FALSE) = TRUE` : "";
+  // A restored key can carry a source clock older than its deletion. Advance validity
+  // independently so the source clock still detects the next incremental update.
+  const observation = `GREATEST(${now}, ${start} + INTERVAL '1 microsecond')`;
+  const boundary = `CASE WHEN ${sourceTimestamp} <= ${start} THEN ${observation} ELSE ${sourceTimestamp} END`;
+  const metadata = (validFrom: string) => [
+    `${hash(source, validFrom)} AS ${q(options.scdId)}`,
     `${sourceTimestamp} AS ${q(options.updatedAtColumn)}`,
-    `${sourceTimestamp} AS ${q(options.validFrom)}`,
-    `${options.validToCurrent ?? options.nullTimestamp} AS ${q(options.validTo)}`,
+    `${validFrom} AS ${q(options.validFrom)}`,
+    `${openEnd} AS ${q(options.validTo)}`,
     ...(options.hardDeletes === "new_record" ? [`FALSE AS ${q(options.isDeleted)}`] : []),
   ];
   const insertColumns = [
@@ -161,33 +167,37 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
     options.validTo,
     ...(options.hardDeletes === "new_record" ? [options.isDeleted] : []),
   ];
-  const closeChangedRows = `UPDATE ${options.relation} AS ${target} SET ${q(options.validTo)} = ${sourceTimestamp} FROM ${options.stage} AS ${source} WHERE ${active} AND ${keyMatch} AND (${changed}${options.hardDeletes === "new_record" ? ` OR COALESCE(${target}.${q(options.isDeleted)}, FALSE) = TRUE` : ""})`;
+  const closeChangedRows = `UPDATE ${options.relation} AS ${target} SET ${q(options.validTo)} = ${boundary} FROM ${options.stage} AS ${source} WHERE ${active} AND ${keyMatch} AND (${changed}${restored})`;
+  // Read the boundary written by the update, even if the adapter runs each statement
+  // in its own transaction. Only keys without a current version are inserted.
+  const keys = options.uniqueKey.map(q).join(", ");
+  // Use a reserved metadata name so the flag cannot shadow a user key.
+  const hasCurrent = q(options.scdId);
+  const history = `SELECT ${keys}, BOOL_OR(${active}) AS ${hasCurrent}, MAX(${endTime}) AS ${q(options.validTo)} FROM ${options.relation} AS ${target} GROUP BY ${keys}`;
+  const validFrom =
+    options.hardDeletes === "invalidate"
+      ? `CASE WHEN ${sourceTimestamp} < ${end} THEN GREATEST(${end}, ${now}) ELSE ${sourceTimestamp} END`
+      : `GREATEST(${sourceTimestamp}, ${end})`;
   const insertSourceRows = `INSERT INTO ${options.relation} (${insertColumns.map(q).join(", ")}) SELECT ${[
     ...options.sourceColumns.map((column) => `${source}.${q(column)}`),
-    ...metadata,
-  ].join(
-    ", ",
-  )} FROM ${options.stage} AS ${source} LEFT JOIN ${options.relation} AS ${target} ON ${active} AND ${keyMatch} WHERE ${target}.${q(options.scdId)} IS NULL OR (${changed})${options.hardDeletes === "new_record" ? ` OR COALESCE(${target}.${q(options.isDeleted)}, FALSE) = TRUE` : ""}`;
+    ...metadata(validFrom),
+  ].join(", ")} FROM ${options.stage} AS ${source} LEFT JOIN (${history}) AS ${target} ON ${keyMatch} WHERE ${target}.${hasCurrent} IS NOT TRUE`;
   const plan: SnapshotSqlPlan = {
-    createTable: `CREATE TABLE ${options.relation} AS SELECT ${source}.*, ${metadata.join(", ")} FROM ${options.stage} AS ${source}`,
+    createTable: `CREATE TABLE ${options.relation} AS SELECT ${source}.*, ${metadata(sourceTimestamp).join(", ")} FROM ${options.stage} AS ${source}`,
     closeChangedRows,
     insertSourceRows,
   };
   if (options.hardDeletes !== "ignore") {
-    const missingFromSource = `NOT EXISTS (SELECT 1 FROM ${options.stage} AS ${source} WHERE ${options.uniqueKey
-      .map((key) =>
-        options.nullSafeKeyEquality === true ? `${target}.${q(key)} IS NOT DISTINCT FROM ${source}.${q(key)}` : `${target}.${q(key)} = ${source}.${q(key)}`,
-      )
-      .join(" AND ")})`;
+    const missingFromSource = `NOT EXISTS (SELECT 1 FROM ${options.stage} AS ${source} WHERE ${keyMatch})`;
     const notDeleted = options.hardDeletes === "new_record" ? ` AND COALESCE(${target}.${q(options.isDeleted)}, FALSE) = FALSE` : "";
-    plan.closeDeletedRows = `UPDATE ${options.relation} AS ${target} SET ${q(options.validTo)} = CURRENT_TIMESTAMP WHERE ${active} AND ${missingFromSource}${notDeleted}`;
+    plan.closeDeletedRows = `UPDATE ${options.relation} AS ${target} SET ${q(options.validTo)} = ${observation} WHERE ${active} AND ${missingFromSource}${notDeleted}`;
     if (options.hardDeletes === "new_record") {
-      const deleteTimestamp = "CURRENT_TIMESTAMP";
+      const deleteTimestamp = observation;
       const deletedMetadata = [
         `${hash(target, deleteTimestamp)} AS ${q(options.scdId)}`,
         `${deleteTimestamp} AS ${q(options.updatedAtColumn)}`,
         `${deleteTimestamp} AS ${q(options.validFrom)}`,
-        `${options.validToCurrent ?? options.nullTimestamp} AS ${q(options.validTo)}`,
+        `${openEnd} AS ${q(options.validTo)}`,
         `TRUE AS ${q(options.isDeleted)}`,
       ];
       plan.insertDeletedRows = `INSERT INTO ${options.relation} (${insertColumns.map(q).join(", ")}) SELECT ${[

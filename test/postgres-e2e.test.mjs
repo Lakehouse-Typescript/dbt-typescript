@@ -93,6 +93,9 @@ test("builds a dbt project through the PostgreSQL adapter", async () => {
         credentials: {},
         target: { type: "postgres", host, port: Number(port), user: "postgres", password: "postgres", dbname: "postgres", sslmode: "disable", retries: 0 },
       });
+      const repeated = await adapter.execute("select 0; select 1 as value, 'two'::text as value, null::int as value", { fetch: true });
+      assert.deepEqual(repeated.columns, ["value", "value", "value"]);
+      assert.deepEqual(repeated.rows, [[1, "two", null]]);
       const typed = await adapter.execute(
         `SELECT 'a'::"char", 'text'::text, true::boolean, 1::bigint, 1::smallint, 1::integer, 1::oid,
           'a'::char(1), 'a'::varchar, DATE '2025-01-01', TIMESTAMP '2025-01-01', TIMESTAMPTZ '2025-01-01 UTC',
@@ -183,6 +186,22 @@ test("builds a dbt project through the PostgreSQL adapter", async () => {
       await adapter.createSnapshot({ ...snapshot, sql: "SELECT 1 AS id, 'paid'::text AS status" });
       const history = await adapter.execute('SELECT status FROM "' + schemaName + '"."order_snapshot" ORDER BY status', { fetch: true });
       assert.deepEqual(history.rows, [["open"], ["paid"]]);
+      for (const mode of ["new_record", "invalidate"]) {
+        const relation = { schema: schemaName, identifier: `restored_${mode}` };
+        const sql = "SELECT 1 AS id, timestamp '2020-01-01' AS changed_at";
+        const config = { strategy: "timestamp", unique_key: "id", updated_at: "changed_at", hard_deletes: mode };
+        for (const query of [sql, `${sql} WHERE FALSE`, sql, sql]) {
+          await adapter.createSnapshot({ relation, config, sql: query });
+        }
+        const restored = await adapter.execute(
+          `SELECT count(*)::int as versions, count(distinct dbt_scd_id)::int as identities, count(*) filter (where dbt_valid_to is null)::int as current_rows,
+                  bool_and(dbt_valid_from < dbt_valid_to) as positive, bool_and(dbt_valid_from >= previous_end) as ordered
+             FROM (SELECT *, lag(dbt_valid_to) over (order by dbt_valid_from) as previous_end FROM ${adapter.renderRelation(relation)}) AS versions`,
+          { fetch: true },
+        );
+        const count = mode === "new_record" ? 3 : 2;
+        assert.deepEqual(restored.rows, [[count, count, 1, true, true]]);
+      }
       const contractRelation = { schema: schemaName, identifier: "contract_orders" };
       const contract = {
         columns: [{ name: "id", dataType: "INTEGER", constraints: [{ type: "not_null" }] }],

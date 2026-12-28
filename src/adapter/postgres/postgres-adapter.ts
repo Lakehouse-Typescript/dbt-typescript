@@ -4,11 +4,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import os from "node:os";
 import path from "node:path";
 import { Client, Pool } from "pg";
-import type { PoolConfig, PoolClient, QueryResult as PgQueryResult } from "pg";
+import type { PoolConfig, PoolClient, QueryArrayResult } from "pg";
 import { DbtError } from "../../core/errors.js";
 import { expandedColumnType } from "../../core/relation.js";
 import { renderContractTableSchema } from "../../core/model-contract.js";
-import { incrementalMergeUpdateColumns, resolveIncrementalPredicates } from "../incremental-config.js";
+import { incrementalMergeUpdateColumns, planIncrementalSchema, resolveIncrementalPredicates } from "../incremental-config.js";
 import { renderCreateFunctionSql } from "../function-sql.js";
 import { buildSnapshotSqlPlan, normalizeSnapshotConfig } from "../snapshot-sql.js";
 import { parseSeedCsvRows, trimTrailingEmptySeedColumns } from "../seed-csv.js";
@@ -534,11 +534,13 @@ export class PostgresAdapter implements DbtAdapter {
   }
 
   async execute(sql: string, options: { fetch?: boolean } = {}): Promise<QueryResult> {
-    const response = await this.currentConnection().query(sql);
-    const result = (Array.isArray(response) ? response[response.length - 1] : response) as PgQueryResult<Record<string, unknown>> | undefined;
+    // A projection can have multiple fields with the same label. Preserve their positions.
+    const connection = this.currentConnection();
+    const response = options.fetch ? await connection.query<unknown[]>({ text: sql, rowMode: "array" }) : await connection.query(sql);
+    const result = (Array.isArray(response) ? response.at(-1) : response) as QueryArrayResult<unknown[]> | undefined;
     if (!result) return { columns: [], rows: [], rowCount: 0 };
     const columns = result.fields.map((field) => field.name);
-    const rows = options.fetch ? result.rows.map((row) => columns.map((column) => (row as Record<string, unknown>)[column])) : [];
+    const rows = options.fetch ? result.rows : [];
     return {
       columns,
       columnTypes: result.fields.map((field) => postgresQueryType(field.dataTypeID)),
@@ -704,91 +706,16 @@ export class PostgresAdapter implements DbtAdapter {
       return;
     }
     if (options.materialized === "incremental") {
-      const configuredStrategy = options.incrementalStrategy ?? (options.uniqueKey === undefined || options.uniqueKey === null ? "append" : "delete+insert");
-      const customMicrobatchWithoutBatch =
-        configuredStrategy === "microbatch" && options.microbatch === undefined && options.renderIncrementalStrategySql !== undefined;
-      if (configuredStrategy === "microbatch" && !customMicrobatchWithoutBatch) {
-        if (!options.microbatch) throw new DbtError("PostgreSQL microbatch execution requires a batch context", { code: "INVALID_MICROBATCH_CONFIG" });
-        const eventTime = options.microbatch.eventTime.trim();
-        const queryColumns = await this.getColumnsInQuery(sql, options.sqlHeader);
-        if (!eventTime || !queryColumns.some((column) => column.name.toLowerCase() === eventTime.toLowerCase())) {
-          throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(eventTime)} must be returned by the model query`, {
-            code: "INVALID_INCREMENTAL_CONFIG",
-          });
-        }
-        const keys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : (options.uniqueKey ?? []);
-        if (keys.length === 0 || keys.some((key) => typeof key !== "string" || key.trim().length === 0)) {
-          throw new DbtError("PostgreSQL microbatch models require a non-empty unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
-        }
-      } else if (options.microbatch) {
+      if (options.microbatch && options.incrementalStrategy !== "microbatch") {
         throw new DbtError("PostgreSQL batch context requires incremental_strategy='microbatch'", { code: "INVALID_MICROBATCH_CONFIG" });
       }
-      if (options.fullRefresh || !(await this.relationExists(options.relation))) {
-        if (options.contract) await this.createContractTable(options.relation, sql, options.contract, options.sqlHeader);
-        else {
-          await this.dropRelation(options.relation);
-          await this.requirePool().query(withSqlHeader(options.sqlHeader, `CREATE TABLE ${relation} AS\n${sql}`));
-        }
-        await this.ensurePostgresModelIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if (options.microbatch) {
-        const eventTime = options.microbatch.eventTime.toLowerCase();
-        const targetColumns = await this.getColumnsInRelation(options.relation);
-        if (!targetColumns.some((column) => column.name.toLowerCase() === eventTime)) {
-          throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(options.microbatch.eventTime)} does not exist in the target table`, {
-            code: "INVALID_INCREMENTAL_CONFIG",
-          });
-        }
-      }
-      const strategy = configuredStrategy === "microbatch" ? "merge" : configuredStrategy;
-      if (strategy === "append") {
-        if (options.contractEnforced) await this.appendContractRows(options.relation, sql, options.onSchemaChange ?? "fail", options.sqlHeader);
-        else await this.requirePool().query(withSqlHeader(options.sqlHeader, `INSERT INTO ${relation}\n${sql}`));
-        await this.ensurePostgresModelIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if (
-        options.renderIncrementalStrategySql &&
-        (options.microbatch !== undefined || customMicrobatchWithoutBatch || !["merge", "delete+insert"].includes(strategy))
-      ) {
-        const keys = typeof options.uniqueKey === "string" ? [options.uniqueKey] : (options.uniqueKey ?? []);
-        await this.upsertIncremental({
-          relation: options.relation,
-          sql,
-          strategy,
-          keys,
-          ...(options.uniqueKey === undefined ? {} : { uniqueKey: options.uniqueKey }),
-          renderIncrementalStrategySql: options.renderIncrementalStrategySql,
-          ...(options.modelConfig ? { modelConfig: options.modelConfig } : {}),
-          nullSafeKeyEquality: options.nullSafeKeyEquality === true,
-          ...(options.onSchemaChange ? { onSchemaChange: options.onSchemaChange } : {}),
-          ...(options.microbatch ? { microbatch: options.microbatch } : {}),
-          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
+      await this.withPostgresTransaction(async (client) => {
+        await this.executionContext.run({ transactionClient: client }, async () => {
+          await this.writeIncremental(client, { ...options, sql });
+          await this.ensurePostgresModelIndexes(options.relation, options.modelConfig);
         });
-        await this.ensurePostgresModelIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if ((strategy === "merge" || strategy === "delete+insert") && options.uniqueKey) {
-        const keys = Array.isArray(options.uniqueKey) ? options.uniqueKey : [options.uniqueKey];
-        if (keys.length === 0 || keys.some((key) => typeof key !== "string" || key.trim().length === 0))
-          throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires a non-empty unique_key`, { code: "INVALID_INCREMENTAL_CONFIG" });
-        await this.upsertIncremental({
-          relation: options.relation,
-          sql,
-          strategy,
-          keys,
-          ...(options.modelConfig ? { modelConfig: options.modelConfig } : {}),
-          nullSafeKeyEquality: options.nullSafeKeyEquality === true,
-          ...(options.onSchemaChange ? { onSchemaChange: options.onSchemaChange } : {}),
-          ...(options.sqlHeader ? { sqlHeader: options.sqlHeader } : {}),
-        });
-        await this.ensurePostgresModelIndexes(options.relation, options.modelConfig);
-        return;
-      }
-      if (strategy === "merge" || strategy === "delete+insert")
-        throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires a unique_key`, { code: "INVALID_INCREMENTAL_CONFIG" });
-      throw new DbtError(`PostgreSQL incremental strategy ${JSON.stringify(strategy)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+      });
+      return;
     }
     throw new DbtError(`PostgreSQL materialization ${JSON.stringify(options.materialized)} is not supported`, { code: "UNSUPPORTED_MATERIALIZATION" });
   }
@@ -940,9 +867,7 @@ export class PostgresAdapter implements DbtAdapter {
     const staging = this.renderRelation(stagingParts);
     const existing = await this.getRelationMetadata(relationParts);
     const columns = contract.columns.map((column) => quoteIdentifier(column.name)).join(", ");
-    const client = await this.connectClient();
-    try {
-      await client.query("BEGIN");
+    await this.withPostgresTransaction(async (client) => {
       await client.query(`CREATE TABLE ${staging} (\n${renderContractTableSchema(this, contract)}\n)`);
       await client.query(withSqlHeader(sqlHeader, `INSERT INTO ${staging} (${columns})\n${sql}`));
       if (existing) {
@@ -950,169 +875,125 @@ export class PostgresAdapter implements DbtAdapter {
         await client.query(`DROP ${objectType} ${relation}`);
       }
       await client.query(`ALTER TABLE ${staging} RENAME TO ${this.quoteRelationPart(relationParts.identifier, "identifier")}`);
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
-  private async appendContractRows(relationParts: RelationParts, sql: string, schemaChange: string, sqlHeader?: string): Promise<void> {
-    const sourceColumns = await this.getColumnsInQuery(sql, sqlHeader);
-    const relation = this.renderRelation(relationParts);
-    const client = await this.connectClient();
-    try {
-      await client.query("BEGIN");
-      const targetColumns = await this.readColumns(client, relation);
-      const sourceNames = new Set(sourceColumns.map((column) => column.name));
-      const targetNames = new Set(targetColumns.map((column) => column.name));
-      if (targetColumns.some((column) => !sourceNames.has(column.name))) {
-        throw new DbtError(`Incremental model ${relationParts.identifier} has columns outside its enforced contract`, { code: "MODEL_CONTRACT_MISMATCH" });
-      }
-      const missing = sourceColumns.filter((column) => !targetNames.has(column.name));
-      if (missing.length > 0 && schemaChange === "fail") {
-        throw new DbtError(`Incremental model ${relationParts.identifier} has a changed column set`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
-      }
-      if (schemaChange === "append_new_columns") {
-        for (const column of missing) await client.query(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
-      }
-      const columns = sourceColumns.map((column) => quoteIdentifier(column.name)).join(", ");
-      await client.query(withSqlHeader(sqlHeader, `INSERT INTO ${relation} (${columns})\n${sql}`));
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
-
-  private async upsertIncremental(options: {
-    relation: RelationParts;
-    sql: string;
-    strategy: string;
-    keys: string[];
-    uniqueKey?: string | string[];
-    modelConfig?: ModelConfig;
-    renderIncrementalStrategySql?: DbtIncrementalStrategySqlRenderer;
-    nullSafeKeyEquality?: boolean;
-    onSchemaChange?: string;
-    microbatch?: DbtMicrobatchExecution;
-    sqlHeader?: string;
-  }): Promise<void> {
+  private async writeIncremental(client: PoolClient, options: Parameters<PostgresAdapter["createModel"]>[0]): Promise<void> {
+    const { sql, sqlHeader, uniqueKey, microbatch } = options;
     const relation = this.renderRelation(options.relation);
+    const strategy = options.incrementalStrategy ?? (uniqueKey == null ? "append" : "delete+insert");
+    const custom = ["merge", "delete+insert", "append"].includes(strategy) ? undefined : options.renderIncrementalStrategySql;
+    const keys = strategy === "append" ? [] : typeof uniqueKey === "string" ? [uniqueKey] : (uniqueKey ?? []);
+    const validKeys = keys.length > 0 && keys.every((key) => typeof key === "string" && key.trim().length > 0);
+    if (strategy === "microbatch" && !microbatch && !custom) {
+      throw new DbtError("PostgreSQL microbatch execution requires a batch context", { code: "INVALID_MICROBATCH_CONFIG" });
+    }
+    if (microbatch && !validKeys) {
+      throw new DbtError("PostgreSQL microbatch models require a non-empty unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
+    }
+    const validateEventTime = (columns: DbtAdapterColumn[], location: string) => {
+      const name = microbatch?.eventTime.trim();
+      if (microbatch && (!name || !columns.some((column) => column.name.toLowerCase() === name.toLowerCase()))) {
+        throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(name)} is missing from the ${location}`, { code: "INVALID_INCREMENTAL_CONFIG" });
+      }
+    };
+    if (options.fullRefresh || !(await this.relationExists(options.relation))) {
+      if (microbatch) validateEventTime(await this.getColumnsInQuery(sql, sqlHeader), "model query");
+      if (options.contract) await this.createContractTable(options.relation, sql, options.contract, microbatch ? undefined : sqlHeader);
+      else {
+        await this.dropRelation(options.relation);
+        await client.query(withSqlHeader(microbatch ? undefined : sqlHeader, `CREATE TABLE ${relation} AS\n${sql}`));
+      }
+      return;
+    }
+    if (!custom && !["merge", "delete+insert", "append", "microbatch"].includes(strategy)) {
+      throw new DbtError(`PostgreSQL incremental strategy ${JSON.stringify(strategy)} is not supported`, { code: "UNSUPPORTED_INCREMENTAL_STRATEGY" });
+    }
+    if (!custom && strategy !== "append" && !validKeys) {
+      throw new DbtError(`Incremental strategy ${JSON.stringify(strategy)} requires a ${uniqueKey == null ? "" : "non-empty "}unique_key`, {
+        code: "INVALID_INCREMENTAL_CONFIG",
+      });
+    }
+
+    // A single-pass append needs only the query schema. Stage inputs that may reference a changing target.
+    const direct = strategy === "append" && !["append_new_columns", "sync_all_columns"].includes(options.onSchemaChange ?? "ignore");
     const stageName = `__dbt_incremental_${randomUUID().replaceAll("-", "")}`;
     const stageRelation = quoteIdentifier(stageName);
-    const client = await this.connectClient();
-    try {
-      await client.query("BEGIN");
-      await client.query(withSqlHeader(options.sqlHeader, `CREATE TEMP TABLE ${stageRelation} AS\n${options.sql}`));
-      const [stageColumns, targetColumns] = await Promise.all([this.readColumns(client, `pg_temp.${stageRelation}`), this.readColumns(client, relation)]);
-      const stageNames = new Set(stageColumns.map((column) => column.name));
-      const targetNames = new Set(targetColumns.map((column) => column.name));
-      const newColumns = stageColumns.filter((column) => !targetNames.has(column.name));
-      const removedColumns = targetColumns.filter((column) => !stageNames.has(column.name));
-      const stageTypes = new Map(stageColumns.map((column) => [column.name, column.type.toLowerCase()]));
-      const changedTypes = targetColumns.filter((column) => stageTypes.has(column.name) && stageTypes.get(column.name) !== column.type.toLowerCase());
-      const schemaChange = options.onSchemaChange ?? "ignore";
-      if (!["ignore", "fail", "append_new_columns", "sync_all_columns"].includes(schemaChange))
-        throw new DbtError(`PostgreSQL schema change mode ${JSON.stringify(schemaChange)} is not supported`, { code: "UNSUPPORTED_SCHEMA_CHANGE_MODE" });
-      if (schemaChange === "fail" && (newColumns.length > 0 || removedColumns.length > 0 || changedTypes.length > 0))
-        throw new DbtError(`Incremental model ${options.relation.identifier} has a changed column set`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
-      if (schemaChange === "append_new_columns" || schemaChange === "sync_all_columns") {
-        for (const column of newColumns) await client.query(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
-      }
-      if (schemaChange === "sync_all_columns") {
-        for (const column of changedTypes) {
-          const type = stageColumns.find((entry) => entry.name === column.name)?.type;
-          if (type)
-            await client.query(
-              `ALTER TABLE ${relation} ALTER COLUMN ${quoteIdentifier(column.name)} TYPE ${type} USING ${quoteIdentifier(column.name)}::${type}`,
-            );
-        }
-        for (const column of removedColumns) await client.query(`ALTER TABLE ${relation} DROP COLUMN ${quoteIdentifier(column.name)}`);
-      }
-      const currentTargetNames = new Set((await this.readColumns(client, relation)).map((column) => column.name));
-      const columns = stageColumns.map((column) => column.name).filter((name) => currentTargetNames.has(name));
-      if (columns.length === 0)
-        throw new DbtError(`Incremental model ${options.relation.identifier} has no shared columns with its existing table`, {
-          code: "INCREMENTAL_SCHEMA_CHANGED",
-        });
-      if (options.keys.some((key) => !columns.includes(key)))
-        throw new DbtError(`Incremental model ${options.relation.identifier} is missing a unique key column`, { code: "INVALID_INCREMENTAL_CONFIG" });
-      if (options.renderIncrementalStrategySql) {
-        const currentTargetColumns = await this.readColumns(client, relation);
-        const destColumns = columns.flatMap((name) => {
-          const column = currentTargetColumns.find((entry) => entry.name === name);
-          return column ? [{ name: column.name, type: column.type }] : [];
-        });
-        const customSql = await this.withExecutionContext(async () => {
-          const context = this.executionContext.getStore();
-          const previousClient = context?.transactionClient;
-          if (context) context.transactionClient = client;
-          try {
-            return options.renderIncrementalStrategySql!({
-              targetRelation: options.relation,
-              tempRelation: { identifier: stageName },
-              ...(options.uniqueKey === undefined ? (options.keys.length > 0 ? { uniqueKey: options.keys } : {}) : { uniqueKey: options.uniqueKey }),
-              destColumns,
-              incrementalPredicates: resolveIncrementalPredicates(options.modelConfig),
-              ...(options.microbatch === undefined ? {} : { microbatch: options.microbatch }),
-            });
-          } finally {
-            if (context) {
-              if (previousClient) context.transactionClient = previousClient;
-              else delete context.transactionClient;
-            }
-          }
-        });
-        await client.query(customSql);
-        await client.query("COMMIT");
-        return;
-      }
-      const matches = [
-        ...options.keys.map((key) =>
-          options.nullSafeKeyEquality === true
-            ? `DBT_INTERNAL_DEST.${quoteIdentifier(key)} IS NOT DISTINCT FROM DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`
-            : `DBT_INTERNAL_DEST.${quoteIdentifier(key)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`,
-        ),
-        ...resolveIncrementalPredicates(options.modelConfig).map((predicate) => `(${predicate})`),
-      ].join(" AND ");
-      const quotedColumns = columns.map(quoteIdentifier).join(", ");
-      if (options.strategy === "merge") {
-        const updateColumns = incrementalMergeUpdateColumns(columns, options.modelConfig);
-        const updateClause =
-          updateColumns.length > 0
-            ? ` WHEN MATCHED THEN UPDATE SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(",")}`
-            : "";
-        if (this.serverVersionNum >= 150000) {
-          const values = columns.map((column) => `DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ");
-          await client.query(
-            `MERGE INTO ${relation} AS DBT_INTERNAL_DEST USING ${stageRelation} AS DBT_INTERNAL_SOURCE ON ${matches}${updateClause} WHEN NOT MATCHED THEN INSERT (${quotedColumns}) VALUES (${values})`,
-          );
-        } else {
-          if (updateColumns.length > 0) {
-            await client.query(
-              `UPDATE ${relation} AS DBT_INTERNAL_DEST SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")} FROM ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE ${matches}`,
-            );
-          }
-          await client.query(
-            `INSERT INTO ${relation} (${quotedColumns}) SELECT ${columns.map((column) => `DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")} FROM ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE NOT EXISTS (SELECT 1 FROM ${relation} AS DBT_INTERNAL_DEST WHERE ${matches})`,
-          );
-        }
+    if (!direct) await client.query(withSqlHeader(sqlHeader, `CREATE TEMP TABLE ${stageRelation} ON COMMIT DROP AS\n${sql}`));
+    const source = direct ? await this.getColumnsInQuery(sql, sqlHeader) : await this.readColumns(client, `pg_temp.${stageRelation}`);
+    const target = await this.readColumns(client, relation);
+    validateEventTime(source, "model query");
+    validateEventTime(target, "target table");
+    const {
+      columns: destColumns,
+      add,
+      alter,
+      drop,
+    } = planIncrementalSchema({
+      ...options,
+      identifier: options.relation.identifier,
+      source,
+      target,
+      keys,
+      custom: !!custom,
+    });
+    for (const column of add) await client.query(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
+    for (const column of alter) {
+      const name = quoteIdentifier(column.name);
+      await client.query(`ALTER TABLE ${relation} ALTER COLUMN ${name} TYPE ${column.type} USING ${name}::${column.type}`);
+    }
+    for (const column of drop) await client.query(`ALTER TABLE ${relation} DROP COLUMN ${quoteIdentifier(column.name)}`);
+    if (custom) {
+      const customSql = await custom({
+        targetRelation: options.relation,
+        tempRelation: { identifier: stageName },
+        ...(uniqueKey === undefined ? {} : { uniqueKey }),
+        destColumns,
+        incrementalPredicates: resolveIncrementalPredicates(options.modelConfig),
+        ...(microbatch === undefined ? {} : { microbatch }),
+      });
+      await client.query(customSql);
+      return;
+    }
+    const columns = destColumns.map((column) => column.name);
+    const quotedColumns = columns.map(quoteIdentifier).join(", ");
+    if (strategy === "append") {
+      const input = direct ? `(\n${sql}\n) AS DBT_INTERNAL_SOURCE` : stageRelation;
+      await client.query(`INSERT INTO ${relation} (${quotedColumns}) SELECT ${quotedColumns} FROM ${input}`);
+      return;
+    }
+    const matches = [
+      ...keys.map((key) =>
+        options.nullSafeKeyEquality === true
+          ? `DBT_INTERNAL_DEST.${quoteIdentifier(key)} IS NOT DISTINCT FROM DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`
+          : `DBT_INTERNAL_DEST.${quoteIdentifier(key)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(key)}`,
+      ),
+      ...resolveIncrementalPredicates(options.modelConfig).map((predicate) => `(${predicate})`),
+    ].join(" AND ");
+    if (strategy === "merge" || strategy === "microbatch") {
+      const updateColumns = incrementalMergeUpdateColumns(columns, options.modelConfig, (name) => name);
+      const updateClause =
+        updateColumns.length > 0
+          ? ` WHEN MATCHED THEN UPDATE SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(",")}`
+          : "";
+      if (this.serverVersionNum >= 150000) {
+        const values = columns.map((column) => `DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ");
+        await client.query(
+          `MERGE INTO ${relation} AS DBT_INTERNAL_DEST USING ${stageRelation} AS DBT_INTERNAL_SOURCE ON ${matches}${updateClause} WHEN NOT MATCHED THEN INSERT (${quotedColumns}) VALUES (${values})`,
+        );
       } else {
-        await client.query(`DELETE FROM ${relation} AS DBT_INTERNAL_DEST USING ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE ${matches}`);
-        await client.query(`INSERT INTO ${relation} (${quotedColumns}) SELECT ${quotedColumns} FROM ${stageRelation}`);
+        if (updateColumns.length > 0) {
+          await client.query(
+            `UPDATE ${relation} AS DBT_INTERNAL_DEST SET ${updateColumns.map((column) => `${quoteIdentifier(column)} = DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")} FROM ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE ${matches}`,
+          );
+        }
+        await client.query(
+          `INSERT INTO ${relation} (${quotedColumns}) SELECT ${columns.map((column) => `DBT_INTERNAL_SOURCE.${quoteIdentifier(column)}`).join(", ")} FROM ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE NOT EXISTS (SELECT 1 FROM ${relation} AS DBT_INTERNAL_DEST WHERE ${matches})`,
+        );
       }
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      await client.query(`DROP TABLE IF EXISTS ${stageRelation}`).catch(() => undefined);
-      client.release();
+    } else {
+      await client.query(`DELETE FROM ${relation} AS DBT_INTERNAL_DEST USING ${stageRelation} AS DBT_INTERNAL_SOURCE WHERE ${matches}`);
+      await client.query(`INSERT INTO ${relation} (${quotedColumns}) SELECT ${quotedColumns} FROM ${stageRelation}`);
     }
   }
 
@@ -1138,7 +1019,6 @@ export class PostgresAdapter implements DbtAdapter {
           stage: `pg_temp.${stageRelation}`,
           sourceColumns: names,
           stringType: "TEXT",
-          nullTimestamp: "NULL::TIMESTAMP",
           nullSafeKeyEquality: options.nullSafeKeyEquality === true,
         });
         await client.query(plan.createTable);
@@ -1166,7 +1046,6 @@ export class PostgresAdapter implements DbtAdapter {
           stage: `pg_temp.${stageRelation}`,
           sourceColumns: names,
           stringType: "TEXT",
-          nullTimestamp: "NULL::TIMESTAMP",
           nullSafeKeyEquality: options.nullSafeKeyEquality === true,
         });
         await client.query(plan.closeChangedRows);
@@ -1291,7 +1170,8 @@ export class PostgresAdapter implements DbtAdapter {
   async getColumnsInQuery(sql: string, sqlHeader?: string): Promise<DbtAdapterColumn[]> {
     const query = cleanSql(sql);
     if (!query) throw new DbtError("Cannot inspect an empty model query", { code: "EMPTY_MODEL" });
-    const client = await this.connectClient();
+    const transactionClient = this.currentTransactionClient();
+    const client = transactionClient ?? (await this.connectClient());
     const temporaryView = `__dbt_contract_${randomUUID().replaceAll("-", "")}`;
     const quotedTemporaryView = quoteIdentifier(temporaryView);
     let temporaryViewCreated = false;
@@ -1303,7 +1183,7 @@ export class PostgresAdapter implements DbtAdapter {
       try {
         if (temporaryViewCreated) await client.query(`DROP VIEW IF EXISTS pg_temp.${quotedTemporaryView}`);
       } finally {
-        client.release();
+        if (!transactionClient) client.release();
       }
     }
   }
