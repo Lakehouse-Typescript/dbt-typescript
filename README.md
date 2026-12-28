@@ -2,11 +2,13 @@
 
 Build dbt projects with TypeScript or the dbt CLI. Render Jinja models and macros, inspect SQL dependencies and run selected transformations with DuckDB, PostgreSQL or Apache Arrow ADBC.
 
-[`dbt-typescript` on npm](https://www.npmjs.com/package/dbt-typescript) · [Features](https://github.com/Lakehouse-Typescript/dbt-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs)
+Node.js 22.15+ · [`dbt-typescript` on npm](https://www.npmjs.com/package/dbt-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/dbt-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/dbt-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
-## Install and run
+<a id="install-and-run"></a>
 
-Use Node.js 22.15+ in a fresh directory. Choose DuckDB when prompted to configure the local profile.
+## Quick start
+
+Start in a fresh directory. Choose DuckDB when prompted to configure the local profile.
 
 ```sh
 npm install --global dbt-typescript @duckdb/node-api
@@ -36,5 +38,3 @@ else {
 To run the project after a successful parse, use `node parse.mjs && dbt run` with the CLI installed above.
 
 [Command line](docs/cli.md) · [Project configuration](docs/project-configuration.md) · [Adapters and development](https://github.com/Lakehouse-Typescript/dbt-typescript/blob/main/GUIDE.md) · [All guides](docs/README.md)
-
-[Apache 2.0](LICENSE)
