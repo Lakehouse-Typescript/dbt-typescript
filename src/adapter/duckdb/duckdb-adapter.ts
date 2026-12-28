@@ -13,7 +13,7 @@ import { renderContractTableSchema } from "../../core/model-contract.js";
 import { duckDbColumnKey, incrementalMergeUpdateColumns, planIncrementalSchema, resolveIncrementalPredicates } from "../incremental-config.js";
 import { normalizeSeedCsv, seedCsvNeedsNormalization } from "../seed-csv.js";
 import { renderCreateFunctionSql } from "../function-sql.js";
-import { buildSnapshotSqlPlan, normalizeSnapshotConfig } from "../snapshot-sql.js";
+import { buildSnapshotSqlPlan, normalizeSnapshotConfig, validateSnapshotInputs } from "../snapshot-sql.js";
 import { renderDuckDbExternalViewQuery, resolveDuckDbExternalMaterialization } from "./external-materialization.js";
 import { duckDbFlightsConfig, duckDbPythonSubmissionMethod, MotherDuckFlightRunner } from "./motherduck-flights.js";
 import type { DuckDbFlightsConfig } from "./motherduck-flights.js";
@@ -2253,7 +2253,10 @@ export class DuckDbAdapter implements DbtAdapter {
           nullSafeKeyEquality: options.nullSafeKeyEquality === true,
           observedAt,
         });
-        if (!(await this.relationExists(options.relation))) {
+        const exists = await this.relationExists(options.relation);
+        const firstValue = async (sql: string) => (await (await connection.runAndReadAll(sql)).getRowsJS())[0]?.[0];
+        if (!exists) {
+          await validateSnapshotInputs(plan, options.relation.identifier, false, firstValue);
           await connection.run(plan.createTable);
         } else {
           const targetColumns = await this.getColumnsInRelation(options.relation);
@@ -2265,6 +2268,7 @@ export class DuckDbAdapter implements DbtAdapter {
               code: "INVALID_SNAPSHOT_TARGET",
             });
           }
+          await validateSnapshotInputs(plan, options.relation.identifier, true, firstValue);
           for (const column of sourceColumns) {
             if (targetNames.has(column.name)) continue;
             await connection.run(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);

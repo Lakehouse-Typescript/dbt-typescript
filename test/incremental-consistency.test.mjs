@@ -110,4 +110,91 @@ for (const engine of ["postgres", "duckdb"]) {
         : "select relname from pg_class where relnamespace = pg_my_temp_schema() and relname like '__dbt_incremental_%'";
     assert.deepEqual((await adapter.execute(staging, { fetch: true })).rows, []);
   });
+
+  test(`${engine} validates staged snapshot keys before creating or changing history`, async (t) => {
+    const adapter = await connect(t, engine);
+    const relation = { schema: engine === "duckdb" ? "main" : "public", identifier: "order_history" };
+    const config = { strategy: "check", unique_key: ["order id", "tenant"], check_cols: ["status"], hard_deletes: "new_record" };
+    const snapshot = (sql, nullSafeKeyEquality = true) => adapter.createSnapshot({ relation, config, sql, nullSafeKeyEquality });
+    const original = `select 1 as "order id", null::integer as tenant, 'open' as status`;
+    const changed = `select 1 as "order id", null::integer as tenant, 'paid' as status, 23 as quantity`;
+    const duplicate = { code: "INVALID_SNAPSHOT_CONFIG", message: /duplicate unique_key/ };
+    await assert.rejects(snapshot(`${original} union all ${original}`), duplicate);
+    await assert.rejects(snapshot(original, false), { code: "INVALID_SNAPSHOT_CONFIG", message: /null unique_key/ });
+    assert.equal(await adapter.relationExists(relation), false);
+    await snapshot(`${original} union all select 1, 3, 'other'`);
+    await assert.rejects(snapshot(`${changed} union all select 1, null, 'cancelled', 99`), duplicate);
+    assert.equal(
+      (await adapter.getColumnsInRelation(relation)).some((column) => column.name === "quantity"),
+      false,
+    );
+    const rows = async () =>
+      (await adapter.execute("select status, dbt_is_deleted, dbt_valid_to is null from order_history order by status, dbt_is_deleted", { fetch: true })).rows;
+    assert.deepEqual(await rows(), [
+      ["open", false, true],
+      ["other", false, true],
+    ]);
+    await snapshot(changed);
+    await snapshot(changed);
+    assert.deepEqual(await rows(), [
+      ["open", false, false],
+      ["other", false, false],
+      ["other", true, true],
+      ["paid", false, true],
+    ]);
+  });
+
+  test(`${engine} keeps source times stable across writer zones and rejects a shifted open end`, async (t) => {
+    const adapter = await connect(t, engine);
+    const schema = engine === "duckdb" ? "main" : "public";
+    const run = (identifier, timestamp, marker) =>
+      adapter.createSnapshot({
+        relation: { schema, identifier },
+        config: { strategy: "timestamp", unique_key: "id", updated_at: "changed_at", dbt_valid_to_current: marker },
+        sql: `select 1 as id, ${timestamp} as changed_at`,
+      });
+    const count = async (identifier) => (await adapter.execute(`select count(*)::int from ${identifier}`, { fetch: true })).rows[0][0];
+    const timestamp = "timestamp '2025-01-01 13:00:00'";
+    const naive = "date '9999-12-31'";
+    const explicit = "timestamptz '9999-12-31 00:00:00+00'";
+    const invalid = { code: "INVALID_SNAPSHOT_TARGET", message: /dbt_valid_to_current/ };
+    await adapter.execute("set time zone 'UTC'");
+    await assert.rejects(run("invalid_marker", timestamp, timestamp), invalid);
+    await run("timed", timestamp);
+    await run("local_end", timestamp, naive);
+    await run("fixed_end", "timestamptz '2025-01-01 13:00:00+00'", explicit);
+    await adapter.execute("set time zone 'America/Los_Angeles'");
+    await run("timed", timestamp);
+    assert.equal(await count("timed"), 1);
+    await run("timed", "timestamp '2025-01-01 14:00:00'");
+    assert.equal(await count("timed"), 2);
+    await assert.rejects(run("local_end", timestamp, naive), invalid);
+    assert.equal(await count("local_end"), 1);
+    await run("local_end", timestamp, explicit);
+    assert.equal(await count("local_end"), 1);
+    await run("fixed_end", "timestamptz '2025-01-01 05:00:00-08'", explicit);
+    assert.equal(await count("fixed_end"), 1);
+    await run("west_end", timestamp, naive);
+    await adapter.execute("set time zone 'UTC'");
+    await assert.rejects(run("west_end", timestamp, naive), invalid);
+    assert.equal(await count("west_end"), 1);
+    await run("west_end", "timestamp '2025-01-01 14:00:00'", "timestamptz '9999-12-31 00:00:00-08'");
+    assert.equal(await count("west_end"), 2);
+    assert.deepEqual((await adapter.execute("select bool_and(dbt_valid_from < dbt_valid_to) from west_end", { fetch: true })).rows, [[true]]);
+
+    const history = (name, mode, marker, day) =>
+      adapter.createSnapshot({
+        relation: { schema, identifier: name },
+        config: { strategy: "timestamp", unique_key: "id", updated_at: "ts", hard_deletes: mode, dbt_valid_to_current: marker },
+        sql: `select 1 as id, timestamp '${day ?? "2000-01-01"}' as ts${day ? "" : " where false"}`,
+      });
+    for (const day of ["2090-01-01", "2090-01-02", null, "2090-01-03"]) {
+      await history("scheduled", "invalidate", explicit, day);
+    }
+    assert.equal(await count("scheduled"), 3);
+    const past = "timestamptz '2001-01-01 00:00:00+00'";
+    await history("exhausted", "new_record", past, "2000-01-01");
+    await assert.rejects(history("exhausted", "new_record", past, null), invalid);
+    assert.equal(await count("exhausted"), 1);
+  });
 }

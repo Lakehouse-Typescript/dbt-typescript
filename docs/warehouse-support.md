@@ -23,6 +23,10 @@ PostgreSQL table and incremental models also accept `indexes` entries with `colu
 
 ## Snapshot history
 
+For DuckDB and PostgreSQL, return one source row per `unique_key` combination. The adapters validate these keys before changing the snapshot table. Use populated keys by default. For a nullable composite key, set `flags.enable_truthy_nulls_equals_macro: true` in your project to match null components across runs.
+
+Timestamp snapshots compare both source values in the writer’s session time zone. An unchanged local timestamp keeps the same version across reruns. An explicit offset identifies an absolute instant. If a writer’s zone changes the open end, use the original zone or supply the equivalent `TIMESTAMPTZ` expression with an explicit offset and rerun.
+
 Use `hard_deletes: new_record` to follow a key through deletion and restoration. When a restored row carries an older `updated_at`, its new validity interval starts when the snapshot observes it. The source timestamp stays in `dbt_updated_at`, so a later source change still creates a version. The new `dbt_scd_id` uses the start of that interval.
 
 With the timestamp strategy, a row first seen with a null `updated_at` keeps its version across reruns. The first supplied timestamp starts a new version. Use the check strategy to track changes to other columns independently of time.

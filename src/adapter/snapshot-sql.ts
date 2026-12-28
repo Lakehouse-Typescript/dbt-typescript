@@ -27,6 +27,8 @@ export interface SnapshotSqlPlanOptions extends NormalizedSnapshotConfig {
 }
 
 export interface SnapshotSqlPlan {
+  checkSource: string;
+  checkOpenEnd?: string;
   createTable: string;
   closeChangedRows: string;
   insertSourceRows: string;
@@ -118,6 +120,30 @@ export function normalizeSnapshotConfig(configValue: unknown, sourceColumns: str
   };
 }
 
+/** Run before any DDL or row changes, including on autocommit catalogs. */
+export async function validateSnapshotInputs(
+  plan: SnapshotSqlPlan,
+  identifier: string,
+  exists: boolean,
+  firstValue: (sql: string) => Promise<unknown>,
+): Promise<void> {
+  const problem = await firstValue(plan.checkSource);
+  if (problem === "duplicate") {
+    throw new DbtError(`Snapshot ${identifier} has duplicate unique_key values. Return one source row per key.`, { code: "INVALID_SNAPSHOT_CONFIG" });
+  }
+  if (problem === "null") {
+    throw new DbtError(`Snapshot ${identifier} has a null unique_key. Supply a non-null key or enable flags.enable_truthy_nulls_equals_macro.`, {
+      code: "INVALID_SNAPSHOT_CONFIG",
+    });
+  }
+  if (problem === "boundary" || (exists && plan.checkOpenEnd && (await firstValue(plan.checkOpenEnd)))) {
+    throw new DbtError(
+      `Snapshot ${identifier} needs a consistent dbt_valid_to_current later than its validity boundaries. Check the writer's time zone and use an explicit offset.`,
+      { code: "INVALID_SNAPSHOT_TARGET" },
+    );
+  }
+}
+
 export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotSqlPlan {
   const q = quoteIdentifier;
   const source = "snapshot_source";
@@ -143,9 +169,11 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
       options.nullSafeKeyEquality === true ? `${target}.${q(key)} IS NOT DISTINCT FROM ${source}.${q(key)}` : `${target}.${q(key)} = ${source}.${q(key)}`,
     )
     .join(" AND ");
+  // Interpret both stored and incoming source clocks in the same session zone.
+  // A TIMESTAMPTZ keeps its explicit instant, while a naive timestamp keeps its wall time.
   const changed =
     options.strategy === "timestamp"
-      ? `${rawTimestamp} IS NOT NULL AND (${target}.${q(options.updatedAt)} IS NULL OR ${sourceTimestamp} > ${target}.${q(options.updatedAtColumn)})`
+      ? `${rawTimestamp} IS NOT NULL AND (${target}.${q(options.updatedAt)} IS NULL OR ${sourceTimestamp} > CAST(${target}.${q(options.updatedAt)} AS TIMESTAMPTZ))`
       : options.checkColumns.map((column) => `${target}.${q(column)} IS DISTINCT FROM ${source}.${q(column)}`).join(" OR ");
   const restored = options.hardDeletes === "new_record" ? ` OR COALESCE(${target}.${q(options.isDeleted)}, FALSE) = TRUE` : "";
   // A restored key can carry a source clock older than its deletion. Advance validity
@@ -182,11 +210,31 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
     ...options.sourceColumns.map((column) => `${source}.${q(column)}`),
     ...metadata(validFrom),
   ].join(", ")} FROM ${options.stage} AS ${source} LEFT JOIN (${history}) AS ${target} ON ${keyMatch} WHERE ${target}.${hasCurrent} IS NOT TRUE`;
+  const checks = ["WHEN COUNT(*) > 1 THEN 'duplicate'"];
+  if (!options.nullSafeKeyEquality) {
+    const missing = options.uniqueKey.map((key) => `${source}.${q(key)} IS NULL`).join(" OR ");
+    checks.push(`WHEN ${missing} THEN 'null'`);
+  }
+  if (options.validToCurrent !== undefined) {
+    checks.push(`WHEN MAX(${sourceTimestamp}) >= ${openEnd} THEN 'boundary'`);
+  }
   const plan: SnapshotSqlPlan = {
+    checkSource: `SELECT problem FROM (SELECT CASE ${checks.join(" ")} END AS problem FROM ${options.stage} AS ${source} GROUP BY ${keys}) AS source_checks WHERE problem IS NOT NULL LIMIT 1`,
     createTable: `CREATE TABLE ${options.relation} AS SELECT ${source}.*, ${metadata(sourceTimestamp).join(", ")} FROM ${options.stage} AS ${source}`,
     closeChangedRows,
     insertSourceRows,
   };
+  if (options.validToCurrent !== undefined) {
+    // A shifted sentinel can look like a closed version. Ignore past history and
+    // allow future-dated events closed by a deletion one microsecond after start.
+    plan.checkOpenEnd = `SELECT 1 AS problem FROM ${options.relation} AS ${target}
+      WHERE ${end} IS NULL OR ${endTime} > ${now} OR ${endTime} >= ${openEnd}
+      GROUP BY ${keys}
+      HAVING MAX(${endTime}) > ${openEnd}
+          OR BOOL_OR(${active} AND ${observation} >= ${openEnd})
+          OR (NOT BOOL_OR(${active}) AND MAX(${endTime}) > GREATEST(${now}, MAX(${start}) + INTERVAL '1 microsecond'))
+      LIMIT 1`;
+  }
   if (options.hardDeletes !== "ignore") {
     const missingFromSource = `NOT EXISTS (SELECT 1 FROM ${options.stage} AS ${source} WHERE ${keyMatch})`;
     const notDeleted = options.hardDeletes === "new_record" ? ` AND COALESCE(${target}.${q(options.isDeleted)}, FALSE) = FALSE` : "";

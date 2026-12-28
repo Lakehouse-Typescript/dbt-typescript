@@ -10,7 +10,7 @@ import { expandedColumnType } from "../../core/relation.js";
 import { renderContractTableSchema } from "../../core/model-contract.js";
 import { incrementalMergeUpdateColumns, planIncrementalSchema, resolveIncrementalPredicates } from "../incremental-config.js";
 import { renderCreateFunctionSql } from "../function-sql.js";
-import { buildSnapshotSqlPlan, normalizeSnapshotConfig } from "../snapshot-sql.js";
+import { buildSnapshotSqlPlan, normalizeSnapshotConfig, validateSnapshotInputs } from "../snapshot-sql.js";
 import { parseSeedCsvRows, trimTrailingEmptySeedColumns } from "../seed-csv.js";
 import { emitDbtWarning } from "../../core/warnings.js";
 import type {
@@ -1012,15 +1012,17 @@ export class PostgresAdapter implements DbtAdapter {
       const names = sourceColumns.map((column) => column.name);
       const snapshot = normalizeSnapshotConfig(config, names, options.relation.identifier);
       const targetColumns = await this.readColumns(client, relation);
+      const plan = buildSnapshotSqlPlan({
+        ...snapshot,
+        relation,
+        stage: `pg_temp.${stageRelation}`,
+        sourceColumns: names,
+        stringType: "TEXT",
+        nullSafeKeyEquality: options.nullSafeKeyEquality === true,
+      });
+      const firstValue = async (sql: string) => (await client.query(sql)).rows[0]?.problem;
       if (targetColumns.length === 0) {
-        const plan = buildSnapshotSqlPlan({
-          ...snapshot,
-          relation,
-          stage: `pg_temp.${stageRelation}`,
-          sourceColumns: names,
-          stringType: "TEXT",
-          nullSafeKeyEquality: options.nullSafeKeyEquality === true,
-        });
+        await validateSnapshotInputs(plan, options.relation.identifier, false, firstValue);
         await client.query(plan.createTable);
       } else {
         const existingNames = new Set(targetColumns.map((column) => column.name));
@@ -1031,6 +1033,7 @@ export class PostgresAdapter implements DbtAdapter {
             code: "INVALID_SNAPSHOT_TARGET",
           });
         }
+        await validateSnapshotInputs(plan, options.relation.identifier, true, firstValue);
         for (const column of sourceColumns) {
           if (!existingNames.has(column.name)) await client.query(`ALTER TABLE ${relation} ADD COLUMN ${quoteIdentifier(column.name)} ${column.type}`);
         }
@@ -1040,14 +1043,6 @@ export class PostgresAdapter implements DbtAdapter {
           }
           await client.query(`UPDATE ${relation} SET ${quoteIdentifier(snapshot.isDeleted)} = FALSE WHERE ${quoteIdentifier(snapshot.isDeleted)} IS NULL`);
         }
-        const plan = buildSnapshotSqlPlan({
-          ...snapshot,
-          relation,
-          stage: `pg_temp.${stageRelation}`,
-          sourceColumns: names,
-          stringType: "TEXT",
-          nullSafeKeyEquality: options.nullSafeKeyEquality === true,
-        });
         await client.query(plan.closeChangedRows);
         await client.query(plan.insertSourceRows);
         if (plan.insertDeletedRows) await client.query(plan.insertDeletedRows);
