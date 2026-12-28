@@ -52,6 +52,21 @@ export function parseMicrobatchTimestamp(value: unknown, name: string): Date {
   return parsed;
 }
 
+export function parseMicrobatchBounds(startValue: string, endValue: string, code: "CLI_USAGE" | "INVALID_MICROBATCH_CONFIG" = "INVALID_MICROBATCH_CONFIG") {
+  // Date handles UTC offsets but truncates fractional seconds after the first three digits.
+  function instant(value: string, name: string) {
+    const date = parseMicrobatchTimestamp(value, name);
+    const remainder = /\.\d{3}(\d+)/.exec(value)?.[1]?.replace(/0+$/, "") ?? "";
+    return { date, remainder };
+  }
+  const start = instant(startValue, "event-time-start");
+  const end = instant(endValue, "event-time-end");
+  if (end.date < start.date || (end.date.getTime() === start.date.getTime() && end.remainder <= start.remainder)) {
+    throw new DbtError("--event-time-end must be after --event-time-start", { code });
+  }
+  return { start, end };
+}
+
 function truncate(value: Date, size: MicrobatchSize): Date {
   const result = new Date(value.getTime());
   result.setUTCMilliseconds(0);
@@ -107,13 +122,17 @@ export function buildMicrobatchWindows(options: MicrobatchPlanOptions): Microbat
   const lookback = options.lookback === undefined ? 1 : Number(options.lookback);
   if (!Number.isSafeInteger(lookback) || lookback < 0)
     throw new DbtError("Microbatch lookback must be a non-negative integer", { code: "INVALID_MICROBATCH_CONFIG" });
-  if (Boolean(options.eventTimeStart) !== Boolean(options.eventTimeEnd)) {
+  if ((options.eventTimeStart === undefined) !== (options.eventTimeEnd === undefined)) {
     throw new DbtError("--event-time-start and --event-time-end must be supplied together", { code: "CLI_USAGE" });
   }
 
   let start: Date;
-  if (options.eventTimeStart) {
-    start = truncate(parseMicrobatchTimestamp(options.eventTimeStart, "event-time-start"), size);
+  let end = options.now ?? new Date();
+  if (options.eventTimeStart !== undefined && options.eventTimeEnd !== undefined) {
+    const bounds = parseMicrobatchBounds(options.eventTimeStart, options.eventTimeEnd, "CLI_USAGE");
+    start = truncate(bounds.start.date, size);
+    // Even a fraction of a millisecond beyond a boundary includes the next batch.
+    end = bounds.end.remainder ? new Date(bounds.end.date.getTime() + 1) : bounds.end.date;
   } else if (options.checkpoint !== undefined && options.checkpoint !== null) {
     const checkpoint = parseMicrobatchTimestamp(options.checkpoint, "checkpoint");
     const boundary = truncate(checkpoint, size);
@@ -124,10 +143,7 @@ export function buildMicrobatchWindows(options: MicrobatchPlanOptions): Microbat
     start = truncate(begin, size);
   }
 
-  const end = ceiling(options.eventTimeEnd ? parseMicrobatchTimestamp(options.eventTimeEnd, "event-time-end") : (options.now ?? new Date()), size);
-  if (options.eventTimeStart && options.eventTimeEnd && end.getTime() <= start.getTime()) {
-    throw new DbtError("--event-time-end must be after --event-time-start", { code: "CLI_USAGE" });
-  }
+  end = ceiling(end, size);
   const windows: MicrobatchWindow[] = [];
   let current = start;
   while (current.getTime() < end.getTime()) {

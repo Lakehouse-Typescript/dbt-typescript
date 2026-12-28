@@ -23,6 +23,7 @@ export interface SnapshotSqlPlanOptions extends NormalizedSnapshotConfig {
   sourceColumns: string[];
   stringType: string;
   observedAt?: string;
+  autocommit?: boolean;
   nullSafeKeyEquality?: boolean;
 }
 
@@ -138,7 +139,7 @@ export async function validateSnapshotInputs(
   }
   if (problem === "boundary" || (exists && plan.checkOpenEnd && (await firstValue(plan.checkOpenEnd)))) {
     throw new DbtError(
-      `Snapshot ${identifier} needs a consistent dbt_valid_to_current later than its validity boundaries. Check the writer's time zone and use an explicit offset.`,
+      `Snapshot ${identifier} needs a consistent dbt_valid_to_current later than its validity boundaries. Restore the marker with an explicit offset or migrate current rows to NULL.`,
       { code: "INVALID_SNAPSHOT_TARGET" },
     );
   }
@@ -224,15 +225,29 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
     closeChangedRows,
     insertSourceRows,
   };
+  // An autocommit close can survive a failed insert. Resume only when the same
+  // source key still supplies that exact boundary on retry.
+  const excludePendingInsert =
+    options.autocommit && options.updatedAt
+      ? ` AND NOT EXISTS (SELECT 1 FROM ${options.stage} AS ${source} WHERE ${keyMatch} AND ${sourceTimestamp} = MAX(${endTime}))`
+      : "";
+  // A future-dated deletion can close the last version one microsecond after its start.
+  const unmatchedEnd = `BOOL_OR(${active}) IS NOT TRUE AND MAX(${endTime}) > GREATEST(${now}, MAX(${start}) + INTERVAL '1 microsecond')${excludePendingInsert}`;
   if (options.validToCurrent !== undefined) {
-    // A shifted sentinel can look like a closed version. Ignore past history and
-    // allow future-dated events closed by a deletion one microsecond after start.
     plan.checkOpenEnd = `SELECT 1 AS problem FROM ${options.relation} AS ${target}
       WHERE ${end} IS NULL OR ${endTime} > ${now} OR ${endTime} >= ${openEnd}
       GROUP BY ${keys}
       HAVING MAX(${endTime}) > ${openEnd}
           OR BOOL_OR(${active} AND ${observation} >= ${openEnd})
-          OR (NOT BOOL_OR(${active}) AND MAX(${endTime}) > GREATEST(${now}, MAX(${start}) + INTERVAL '1 microsecond'))
+          OR (${unmatchedEnd})
+      LIMIT 1`;
+  } else {
+    // A future close has a future successor unless the key was invalidated.
+    // Group just those intervals so ordinary open rows stay out of the aggregate.
+    plan.checkOpenEnd = `SELECT 1 AS problem FROM ${options.relation} AS ${target}
+      WHERE ${endTime} > ${now} OR ${start} > ${now}
+      GROUP BY ${keys}
+      HAVING ${unmatchedEnd}
       LIMIT 1`;
   }
   if (options.hardDeletes !== "ignore") {

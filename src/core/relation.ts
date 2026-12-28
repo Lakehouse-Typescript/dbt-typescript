@@ -65,7 +65,7 @@ export class DbtRelation {
   readonly is_interactive_table: boolean;
   readonly is_cte: boolean;
 
-  private readonly adapter: DbtAdapter | undefined;
+  protected readonly adapter: DbtAdapter | undefined;
   private readonly renderedName: string | undefined;
 
   constructor(parts: RelationParts, options: DbtRelationOptions = {}) {
@@ -216,6 +216,7 @@ export class DbtEventTimeRelation extends DbtRelation {
     const column = this.quoteIdentifier(this.eventTime);
     if (this.windows.length === 0) return this.render();
     const predicates = this.windows.map((window) => {
+      if (this.adapter?.renderEventTimePredicate) return this.adapter.renderEventTimePredicate(column, window);
       const start = window.eventTimeStart.replaceAll("'", "''");
       const end = window.eventTimeEnd.replaceAll("'", "''");
       return `${column} >= '${start}' and ${column} < '${end}'`;

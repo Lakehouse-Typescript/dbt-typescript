@@ -27,6 +27,105 @@ const relation = { schema: "main", identifier: "events" };
 const rows = async (adapter, sql) => (await adapter.execute(sql, { fetch: true })).rows;
 const batch = { id: "day", index: 0, total: 1, eventTime: "event_time", eventTimeStart: "2025-01-01", eventTimeEnd: "2025-01-02" };
 
+test("bounds microbatch output on first load, replacement, replay and full refresh", () =>
+  fixture(async (adapter) => {
+    const options = {
+      relation,
+      materialized: "incremental",
+      incrementalStrategy: "microbatch",
+      microbatch: { ...batch, eventTime: 'Occurred "At"' },
+      sql: `with raw(id, ts) as (values
+        (1, timestamp '2024-12-31 23:59:59.999999'),
+        (2, timestamp '2025-01-01'),
+        (3, timestamp '2025-01-01 23:59:59.999999'),
+        (4, timestamp '2025-01-02'),
+        (5, null))
+        select id, ts as "occurred ""at""" from raw order by id; `,
+    };
+    const ids = () => rows(adapter, "select id from events order by id");
+    await adapter.createModel(options);
+    assert.deepEqual(await ids(), [[2], [3]]);
+    await adapter.createModel({ ...options, microbatch: { ...options.microbatch, eventTimeStart: "2025-01-02", eventTimeEnd: "2025-01-03" } });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await adapter.createModel(options);
+      assert.deepEqual(await ids(), [[2], [3], [4]]);
+    }
+    await adapter.createModel({ ...options, sql: options.sql.replace("from raw", "from raw where id = 4") });
+    assert.deepEqual(await ids(), [[4]]);
+    await adapter.createModel({ ...options, fullRefresh: true });
+    assert.deepEqual(await ids(), [[2], [3]]);
+  }));
+
+test("keeps UTC microbatch boundaries for zoned timestamps and sub-day windows on dates", () =>
+  fixture(async (adapter) => {
+    await adapter.execute("SET TimeZone='America/New_York'");
+    const options = {
+      relation,
+      materialized: "incremental",
+      incrementalStrategy: "microbatch",
+      microbatch: { ...batch, eventTimeStart: "2025-01-01 00:00:00", eventTimeEnd: "2025-01-01 01:00:00" },
+      sql: "select 1 as id, timestamptz '2024-12-31 19:00:00-05' as event_time union all select 2, timestamptz '2025-01-01 01:00:00+00'",
+    };
+    for (const sql of [options.sql, "select 1 as id, date '2025-01-01' as event_time union all select 2, date '2025-01-02'"]) {
+      await adapter.createModel({ ...options, sql, fullRefresh: true });
+      await adapter.createModel({ ...options, sql });
+      assert.deepEqual(await rows(adapter, "select id from events"), [[1]]);
+    }
+  }));
+
+test("replays sub-millisecond windows and protects the previous results on invalid boundaries", () =>
+  fixture(async (adapter) => {
+    await adapter.execute("SET TimeZone='UTC'");
+    for (const [type, unit] of [
+      ["timestamp", "000001"],
+      ["timestamptz", "000001"],
+      ["timestamp_ns", "000000001"],
+    ]) {
+      const microbatch = { ...batch, eventTimeStart: `2025-01-01T02:00:00.${unit}+02:00`, eventTimeEnd: `2025-01-01T00:00:00.${unit.slice(0, -1)}2Z` };
+      const options = {
+        relation,
+        materialized: "incremental",
+        incrementalStrategy: "microbatch",
+        microbatch,
+        sql: `select 0 as id, ${type} '2025-01-01' as event_time union all select 1, ${type} '2025-01-01 00:00:00.${unit}'
+              union all select 2, ${type} '2025-01-01 00:00:00.${unit.slice(0, -1)}2'`,
+      };
+      await adapter.createModel({ ...options, fullRefresh: true });
+      await adapter.createModel(options);
+      for (const eventTimeEnd of [microbatch.eventTimeStart, "2024-12-31", "2025-02-30", "2025-01-02T00:00:00.0000000001Z"]) {
+        await assert.rejects(adapter.createModel({ ...options, fullRefresh: true, microbatch: { ...microbatch, eventTimeEnd } }), {
+          code: "INVALID_MICROBATCH_CONFIG",
+        });
+      }
+      assert.deepEqual(await rows(adapter, "select id from events"), [[1]]);
+    }
+  }));
+
+test("bounds contract inserts and keeps custom batch staging under macro control", () =>
+  fixture(async (adapter) => {
+    const options = {
+      relation,
+      materialized: "incremental",
+      incrementalStrategy: "microbatch",
+      microbatch: batch,
+      sql: "select 1 as id, date '2025-01-01' as event_time union all select 2, date '2025-01-02'",
+      contract: {
+        aliasTypes: true,
+        columns: [
+          { name: "id", dataType: "integer" },
+          { name: "event_time", dataType: "date" },
+        ],
+      },
+    };
+    await adapter.createModel(options);
+    assert.deepEqual(await rows(adapter, "select id from events"), [[1]]);
+    await adapter.createModel({
+      ...options,
+      renderIncrementalStrategySql: async ({ tempRelation }) => `insert into events select * from ${adapter.renderRelation(tempRelation)} where id = 2`,
+    });
+    assert.deepEqual(await rows(adapter, "select id from events order by id"), [[1], [2]]);
+  }));
+
 test("matches nullable merge keys only when null-safe equality is enabled", () =>
   fixture(async (adapter) => {
     const options = { relation, materialized: "incremental", incrementalStrategy: "merge", uniqueKey: "id" };

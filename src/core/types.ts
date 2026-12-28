@@ -673,6 +673,7 @@ export interface DbtAdapter {
   quote(identifier: string): string;
   setProjectQuotingPolicy?(policy: Readonly<Record<string, boolean | null>>): void;
   renderRelation(relation: RelationParts): string;
+  renderEventTimePredicate?(quotedColumn: string, window: DbtSampleWindow): string;
   relationExists(relation: RelationParts): Promise<boolean>;
   getRelationMetadata(relation: RelationParts): Promise<DbtRelationMetadata | null>;
   setProjectFlags?(projectFlags: Readonly<Record<string, unknown>>, userSettingsFlags?: Readonly<Record<string, unknown>>): void;

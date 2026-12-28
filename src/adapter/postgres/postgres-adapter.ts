@@ -6,6 +6,7 @@ import path from "node:path";
 import { Client, Pool } from "pg";
 import type { PoolConfig, PoolClient, QueryArrayResult } from "pg";
 import { DbtError } from "../../core/errors.js";
+import { parseMicrobatchBounds } from "../../project/microbatch.js";
 import { expandedColumnType } from "../../core/relation.js";
 import { renderContractTableSchema } from "../../core/model-contract.js";
 import { incrementalMergeUpdateColumns, planIncrementalSchema, resolveIncrementalPredicates } from "../incremental-config.js";
@@ -24,6 +25,7 @@ import type {
   DbtProfile,
   DbtQueryCommentRuntime,
   DbtRelationMetadata,
+  DbtSampleWindow,
   Materialization,
   ModelConfig,
   QueryResult,
@@ -102,6 +104,40 @@ function cleanSql(sql: string): string {
 function withSqlHeader(sqlHeader: string | undefined, sql: string): string {
   const header = sqlHeader?.trim();
   return header ? `${header}\n${sql}` : sql;
+}
+
+function microbatchEventColumn(columns: DbtAdapterColumn[], eventTime: string, location: string): DbtAdapterColumn {
+  const name = eventTime.trim();
+  const matches = columns.filter((column) => column.name.toLowerCase() === name.toLowerCase());
+  const column = matches.find((candidate) => candidate.name === name) ?? (matches.length === 1 ? matches[0] : undefined);
+  if (!name || !column) {
+    const reason = matches.length > 1 ? "ambiguous in" : "missing from";
+    throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(name)} is ${reason} the ${location}`, { code: "INVALID_INCREMENTAL_CONFIG" });
+  }
+  return column;
+}
+
+function postgresEventTimePredicate(field: string, window: DbtSampleWindow, columnType?: string): string {
+  const { start, end } = parseMicrobatchBounds(window.eventTimeStart, window.eventTimeEnd);
+  const zoned = columnType && /^timestamp(?:\(\d+\))? with time zone$/i.test(columnType);
+  function bound(value: typeof start) {
+    if (value.remainder.length > 3) {
+      throw new DbtError("PostgreSQL microbatch bounds require microsecond precision or coarser", { code: "INVALID_MICROBATCH_CONFIG" });
+    }
+    const utc = value.date.toISOString().slice(0, -1) + value.remainder;
+    return zoned ? `TIMESTAMPTZ '${utc}Z'` : `TIMESTAMP '${utc}'`;
+  }
+  if (columnType && !/^(text|character( varying)?(\(\d+\))?)$/i.test(columnType)) {
+    return `${field} >= ${bound(start)} AND ${field} < ${bound(end)}`;
+  }
+  // ref() and source() render before column metadata is available. A bare literal would inherit
+  // the session zone for timestamptz and lose the hour for date. Normalize each input once.
+  const offset = `${field}::text ~* '[ T][0-9]{2}:[0-9]{2}.*(Z|[+-][0-9]{2}(:?[0-9]{2})?) *$'`;
+  const explicitZone = columnType
+    ? offset
+    : `pg_typeof(${field}) = 'timestamptz'::regtype OR (pg_typeof(${field}) IN ('text'::regtype, 'varchar'::regtype, 'bpchar'::regtype) AND ${offset})`;
+  const utc = `CASE WHEN ${explicitZone} THEN ${field}::timestamptz AT TIME ZONE 'UTC' ELSE ${field}::timestamp END`;
+  return `tsrange(${bound(start)}, ${bound(end)}, '[)') @> (${utc})`;
 }
 
 interface PostgresIndexConfig {
@@ -561,6 +597,10 @@ export class PostgresAdapter implements DbtAdapter {
     return (this.projectQuotingPolicy[part] ?? true) ? this.quote(identifier) : identifier;
   }
 
+  renderEventTimePredicate(quotedColumn: string, window: DbtSampleWindow): string {
+    return postgresEventTimePredicate(quotedColumn, window);
+  }
+
   renderRelation(relation: RelationParts): string {
     const parts: Array<[string | undefined, "schema" | "identifier"]> = [
       [relation.schema, "schema"],
@@ -891,18 +931,24 @@ export class PostgresAdapter implements DbtAdapter {
     if (microbatch && !validKeys) {
       throw new DbtError("PostgreSQL microbatch models require a non-empty unique_key", { code: "INVALID_INCREMENTAL_CONFIG" });
     }
-    const validateEventTime = (columns: DbtAdapterColumn[], location: string) => {
-      const name = microbatch?.eventTime.trim();
-      if (microbatch && (!name || !columns.some((column) => column.name.toLowerCase() === name.toLowerCase()))) {
-        throw new DbtError(`PostgreSQL microbatch event_time ${JSON.stringify(name)} is missing from the ${location}`, { code: "INVALID_INCREMENTAL_CONFIG" });
+    const initialize = options.fullRefresh || !(await this.relationExists(options.relation));
+    let inputSql = sql;
+    let header = sqlHeader;
+    let batchColumns: DbtAdapterColumn[] | undefined;
+    if (microbatch && (initialize || !custom)) {
+      batchColumns = await this.getColumnsInQuery(sql, sqlHeader);
+      header = undefined;
+      const eventColumn = microbatchEventColumn(batchColumns, microbatch.eventTime, "model query");
+      if (!custom) {
+        const field = `DBT_INTERNAL_SOURCE.${quoteIdentifier(eventColumn.name)}`;
+        inputSql = `SELECT * FROM (\n${sql}\n) AS DBT_INTERNAL_SOURCE WHERE ${postgresEventTimePredicate(field, microbatch, eventColumn.type)}`;
       }
-    };
-    if (options.fullRefresh || !(await this.relationExists(options.relation))) {
-      if (microbatch) validateEventTime(await this.getColumnsInQuery(sql, sqlHeader), "model query");
-      if (options.contract) await this.createContractTable(options.relation, sql, options.contract, microbatch ? undefined : sqlHeader);
+    }
+    if (initialize) {
+      if (options.contract) await this.createContractTable(options.relation, inputSql, options.contract, header);
       else {
         await this.dropRelation(options.relation);
-        await client.query(withSqlHeader(microbatch ? undefined : sqlHeader, `CREATE TABLE ${relation} AS\n${sql}`));
+        await client.query(withSqlHeader(header, `CREATE TABLE ${relation} AS\n${inputSql}`));
       }
       return;
     }
@@ -919,11 +965,13 @@ export class PostgresAdapter implements DbtAdapter {
     const direct = strategy === "append" && !["append_new_columns", "sync_all_columns"].includes(options.onSchemaChange ?? "ignore");
     const stageName = `__dbt_incremental_${randomUUID().replaceAll("-", "")}`;
     const stageRelation = quoteIdentifier(stageName);
-    if (!direct) await client.query(withSqlHeader(sqlHeader, `CREATE TEMP TABLE ${stageRelation} ON COMMIT DROP AS\n${sql}`));
-    const source = direct ? await this.getColumnsInQuery(sql, sqlHeader) : await this.readColumns(client, `pg_temp.${stageRelation}`);
+    if (!direct) await client.query(withSqlHeader(header, `CREATE TEMP TABLE ${stageRelation} ON COMMIT DROP AS\n${inputSql}`));
+    const source = batchColumns ?? (direct ? await this.getColumnsInQuery(sql, sqlHeader) : await this.readColumns(client, `pg_temp.${stageRelation}`));
     const target = await this.readColumns(client, relation);
-    validateEventTime(source, "model query");
-    validateEventTime(target, "target table");
+    if (microbatch) {
+      if (custom) microbatchEventColumn(source, microbatch.eventTime, "model query");
+      microbatchEventColumn(target, microbatch.eventTime, "target table");
+    }
     const {
       columns: destColumns,
       add,

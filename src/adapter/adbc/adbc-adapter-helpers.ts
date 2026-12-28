@@ -453,12 +453,19 @@ function arrowName(type: ArrowType): string {
 export function bigQueryArrowSqlType(type: ArrowType): string {
   if (typeof type !== "string") {
     const native = "kind" in type;
-    const kind = native ? type.kind : type.toString().split("<", 1)[0]?.toLowerCase();
+    const kind = (native ? type.kind : type.toString().split("<", 1)[0])?.toLowerCase();
+    if (kind === "interval") return "INTERVAL";
+    if (kind === "runendencoded") {
+      // The first child stores run boundaries. The second carries the logical SQL type.
+      const valueType = native && "fields" in type ? type.fields[1]?.type : !native ? type.children[1]?.type : undefined;
+      if (!valueType) throw new DbtError("BigQuery run-end metadata is missing its value type", { code: "BIGQUERY_SCHEMA_TYPE" });
+      return bigQueryArrowSqlType(valueType);
+    }
     if (kind === "struct") {
       const fields: readonly { name: string; type: ArrowType }[] = native && type.kind === "struct" ? type.fields : !native ? type.children : [];
       return `STRUCT<${fields.map((field) => `${bigQueryTypeIdentifier(field.name)} ${bigQueryArrowSqlType(field.type)}`).join(", ")}>`;
     }
-    if (kind && /^(large|fixedsize)?list$/i.test(kind)) {
+    if (kind === "list" || kind === "largelist" || kind === "fixedsizelist" || kind === "listview" || kind === "largelistview") {
       const elementType = native && "child" in type ? type.child.type : !native ? type.children[0]?.type : undefined;
       if (!elementType) throw new DbtError("BigQuery array metadata is missing its element type", { code: "BIGQUERY_SCHEMA_TYPE" });
       return `ARRAY<${bigQueryArrowSqlType(elementType)}>`;

@@ -268,6 +268,31 @@ test("maps Arrow, BigQuery, and SQL values across warehouse types", () => {
   assert.equal(withSqlHeader("set x=1;", "select 1"), "set x=1;|SEPARATEMEPLEASE|\nselect 1");
 });
 
+test("maps BigQuery arrays and intervals through Arrow views and run-end encoding", () => {
+  const encoded = (type) => ({
+    kind: "runEndEncoded",
+    fields: [
+      { name: "run_ends", type: "int32" },
+      { name: "values", type },
+    ],
+  });
+  const item = {
+    kind: "struct",
+    fields: [
+      { name: "span", type: { kind: "interval", unit: "dayTime" } },
+      { name: "quantity", type: encoded("int64") },
+    ],
+  };
+  for (const kind of ["listView", "largeListView"]) {
+    const list = { kind, child: { name: "item", type: item } };
+    assert.equal(arrowFieldSqlType(encoded(list), "bigquery"), "ARRAY<STRUCT<`span` INTERVAL, `quantity` INT64>>");
+    assert.throws(() => bigQueryArrowSqlType({ kind }), errorCode("BIGQUERY_SCHEMA_TYPE"));
+  }
+  const driver = { toString: () => "RunEndEncoded<Int32, Bool>", children: [{ type: "int32" }, { type: "bool" }] };
+  assert.equal(bigQueryArrowSqlType({ toString: () => "ListView<Bool>", children: [{ type: driver }] }), "ARRAY<BOOL>");
+  assert.throws(() => bigQueryArrowSqlType({ kind: "runEndEncoded", fields: [{ type: "int32" }] }), errorCode("BIGQUERY_SCHEMA_TYPE"));
+});
+
 test("maps date and floating-point columns using warehouse types", () => {
   for (const [warehouse, floatType, timestampType, textType] of [
     ["bigquery", "FLOAT64", "TIMESTAMP", "STRING"],

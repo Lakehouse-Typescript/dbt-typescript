@@ -10,6 +10,7 @@ import { redactDbtSecretValues } from "../../config/environment.js";
 import { DbtError } from "../../core/errors.js";
 import { expandedColumnType } from "../../core/relation.js";
 import { renderContractTableSchema } from "../../core/model-contract.js";
+import { parseMicrobatchTimestamp } from "../../project/microbatch.js";
 import { duckDbColumnKey, incrementalMergeUpdateColumns, planIncrementalSchema, resolveIncrementalPredicates } from "../incremental-config.js";
 import { normalizeSeedCsv, seedCsvNeedsNormalization } from "../seed-csv.js";
 import { renderCreateFunctionSql } from "../function-sql.js";
@@ -1009,6 +1010,29 @@ function duckDbFileSystemConfigs(value: unknown): { secrets: DuckDbProfileMappin
 
 function cleanSql(sql: string): string {
   return sql.trim().replace(/;+\s*$/, "");
+}
+
+function microbatchFilter(batch: DbtMicrobatchExecution, alias: string, column: DbtAdapterColumn): string {
+  // A bare string would inherit the session zone from TIMESTAMPTZ or lose the hour against DATE.
+  const zoned = /^(TIMESTAMPTZ|TIMESTAMP WITH TIME ZONE)$/i.test(column.type);
+  const type = zoned ? "TIMESTAMPTZ" : column.type === "TIMESTAMP_NS" ? "TIMESTAMP_NS" : "TIMESTAMP";
+  const precision = type === "TIMESTAMP_NS" ? 9 : 6;
+  function utc(input: string, name: string) {
+    // Normalize the offset with the scheduler's parser and retain the sub-millisecond digits.
+    const date = parseMicrobatchTimestamp(input, name);
+    const fraction = /\.(\d+)/.exec(input)?.[1] ?? "";
+    if (/[1-9]/.test(fraction.slice(precision))) {
+      throw new DbtError(`DuckDB ${name} exceeds ${type} precision`, { code: "INVALID_MICROBATCH_CONFIG" });
+    }
+    return `${date.toISOString().slice(0, -5)}.${fraction.slice(0, precision).padEnd(precision, "0")}`;
+  }
+  const start = utc(batch.eventTimeStart, "event-time-start");
+  const end = utc(batch.eventTimeEnd, "event-time-end");
+  if (end <= start) throw new DbtError("DuckDB microbatch end must follow its start", { code: "INVALID_MICROBATCH_CONFIG" });
+  const bound = (value: string) => `${type} ${quoteLiteral(zoned ? value + "Z" : value)}`;
+  const field = `${alias}.${quoteIdentifier(column.name)}`;
+  const value = column.type === "VARCHAR" ? `CAST(${field} AS TIMESTAMP)` : field;
+  return `${value} >= ${bound(start)} AND ${value} < ${bound(end)}`;
 }
 
 function withSqlHeader(sqlHeader: string | undefined, sql: string): string {
@@ -2058,22 +2082,29 @@ export class DuckDbAdapter implements DbtAdapter {
       throw new DbtError("DuckDB microbatch execution requires a batch context", { code: "INVALID_MICROBATCH_CONFIG" });
     }
     const eventTime = microbatch?.eventTime.trim();
-    const validateEventTime = (columns: DbtAdapterColumn[], location: string) => {
-      if (microbatch && (!eventTime || !columns.some((column) => duckDbColumnKey(column.name) === duckDbColumnKey(eventTime)))) {
+    const eventColumn = (columns: DbtAdapterColumn[], location: string) => {
+      const found = eventTime && columns.find((column) => duckDbColumnKey(column.name) === duckDbColumnKey(eventTime));
+      if (!found) {
         throw new DbtError(`DuckDB microbatch event_time ${JSON.stringify(eventTime)} is missing from the ${location}`, { code: "INVALID_INCREMENTAL_CONFIG" });
       }
+      return found;
     };
     // Run the header once on this connection and inspect names before DuckDB can rename duplicate columns.
     const source = await this.getColumnsInQuery(sql, sqlHeader);
-    validateEventTime(source, "model query");
+    const sourceTime = microbatch && eventColumn(source, "model query");
     if (new Set(source.map((column) => duckDbColumnKey(column.name))).size !== source.length) {
       throw new DbtError(`Incremental model ${options.relation.identifier} returns duplicate column names`, { code: "INCREMENTAL_SCHEMA_CHANGED" });
     }
+    // Raw sources and computed event times can span multiple windows even after ref() filtering.
+    const inputSql =
+      microbatch && sourceTime && !custom
+        ? `SELECT * FROM (\n${sql}\n) AS DBT_INTERNAL_SOURCE WHERE ${microbatchFilter(microbatch, "DBT_INTERNAL_SOURCE", sourceTime)}`
+        : sql;
     if (options.fullRefresh || !(await this.relationExists(options.relation))) {
-      if (options.contract) await this.createContractTable(options.relation, sql, options.contract, options.modelConfig);
+      if (options.contract) await this.createContractTable(options.relation, inputSql, options.contract, options.modelConfig);
       else {
         await this.dropRelation(options.relation);
-        await this.createTableFromQuery(options.relation, sql, options.modelConfig);
+        await this.createTableFromQuery(options.relation, inputSql, options.modelConfig);
       }
       return;
     }
@@ -2089,11 +2120,11 @@ export class DuckDbAdapter implements DbtAdapter {
 
     // An ordinary append can stream directly. Freeze the input before modifying a table the query may also read.
     const direct = strategy === "append" && !["append_new_columns", "sync_all_columns"].includes(options.onSchemaChange ?? "ignore");
-    const staging = direct ? undefined : await this.createStagingTable(options.relation, "__dbt_incremental_", sql);
+    const staging = direct ? undefined : await this.createStagingTable(options.relation, "__dbt_incremental_", inputSql);
     let failed = false;
     try {
       const target = await this.getColumnsInQuery(`SELECT * FROM ${relation}`);
-      if (!custom) validateEventTime(target, "target table");
+      if (microbatch && !custom) eventColumn(target, "target table");
       const { columns, add, alter, drop } = planIncrementalSchema({
         ...options,
         identifier: options.relation.identifier,
@@ -2129,11 +2160,9 @@ export class DuckDbAdapter implements DbtAdapter {
       const input = staging?.sqlName ?? `(\n${sql}\n) AS DBT_INTERNAL_SOURCE`;
       const selected = `SELECT ${projection} FROM ${input}`;
       if (microbatch) {
-        const field = `DBT_INTERNAL_DEST.${quoteIdentifier(eventTime!)}`;
+        const window = microbatchFilter(microbatch, "DBT_INTERNAL_DEST", eventColumn(columns, "target table"));
         const filter = predicates.map((predicate) => ` AND (${predicate})`).join("");
-        await connection.run(
-          `DELETE FROM ${relation} AS DBT_INTERNAL_DEST WHERE ${field} >= ${quoteLiteral(microbatch.eventTimeStart)} AND ${field} < ${quoteLiteral(microbatch.eventTimeEnd)}${filter}`,
-        );
+        await connection.run(`DELETE FROM ${relation} AS DBT_INTERNAL_DEST WHERE ${window}${filter}`);
       } else if (keyed) {
         const equality = options.nullSafeKeyEquality ? "IS NOT DISTINCT FROM" : "=";
         const match = [
@@ -2238,7 +2267,8 @@ export class DuckDbAdapter implements DbtAdapter {
         // CURRENT_TIMESTAMP is stable within a transaction. Autocommit catalogs need
         // a single observation time shared by the close and insert statements.
         let observedAt = "CURRENT_TIMESTAMP";
-        if (!this.capabilitiesFor(options.relation).supportsTransactions) {
+        const autocommit = !this.capabilitiesFor(options.relation).supportsTransactions;
+        if (autocommit) {
           const clock = await connection.runAndReadAll("SELECT epoch_us(CURRENT_TIMESTAMP)");
           const micros = (await clock.getRowsJS())[0]?.[0];
           if (typeof micros !== "bigint") throw new DbtError("Expected a DuckDB snapshot timestamp", { code: "INVALID_SNAPSHOT_TARGET" });
@@ -2252,6 +2282,7 @@ export class DuckDbAdapter implements DbtAdapter {
           stringType: "VARCHAR",
           nullSafeKeyEquality: options.nullSafeKeyEquality === true,
           observedAt,
+          autocommit,
         });
         const exists = await this.relationExists(options.relation);
         const firstValue = async (sql: string) => (await (await connection.runAndReadAll(sql)).getRowsJS())[0]?.[0];

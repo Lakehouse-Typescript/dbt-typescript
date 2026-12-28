@@ -300,6 +300,21 @@ test("parses microbatch timestamps and plans each supported window size", () => 
     );
 });
 
+test("orders backfill bounds before rounding them to complete UTC batches", () => {
+  const plan = (eventTimeStart, eventTimeEnd, batchSize = "day") =>
+    buildMicrobatchWindows({ batchSize, begin: "2025-01-01", eventTimeStart, eventTimeEnd }).map((window) => window.id);
+  for (const size of ["hour", "day", "month", "year"]) {
+    for (const end of ["2025-01-01T15:29Z", "2025-01-01T16:30+01:00", "2025-01-01T15:30:00Z"]) {
+      assert.throws(() => plan("2025-01-01T15:30Z", end, size), { code: "CLI_USAGE" });
+    }
+  }
+  assert.throws(() => plan("2025-01-01T00:00:00.000001Z", "2025-01-01T00:00:00.0000010Z"), { code: "CLI_USAGE" });
+  assert.throws(() => plan("2025-01-01T00:00:00.000002Z", "2025-01-01T00:00:00.000001Z"), { code: "CLI_USAGE" });
+  assert.deepEqual(plan("2025-01-01T00:00:00.000001Z", "2025-01-01T00:00:00.000002Z"), ["20250101"]);
+  assert.deepEqual(plan("2025-01-01T23:59:59Z", "2025-01-02T01:00:00.000001+01:00"), ["20250101", "20250102"]);
+  assert.deepEqual(plan("2025-01-01T23:59:59Z", "2025-01-02T01:00:00.000000+01:00"), ["20250101"]);
+});
+
 test("builds relative and fixed sample windows and rejects invalid samples", () => {
   const now = new Date("2025-03-31T12:30:00Z");
   assert.equal(buildSampleWindow("2 hours", now).eventTimeStart, "2025-03-31 10:30:00+00:00");

@@ -444,6 +444,44 @@ test("preserves sub-day snapshot boundaries across session zones and autocommit 
   }
 });
 
+test("an autocommit retry completes the matching future snapshot boundary after a failed insert", async () => {
+  const adapter = new DuckDbAdapter();
+  const profile = duckdbProfile();
+  profile.target.capabilities = { supports_transactions: false };
+  try {
+    await adapter.connect(profile);
+    const marker = "timestamptz '9999-12-31 00:00:00+00'";
+    for (const [name, end] of [
+      ["pending_null", undefined],
+      ["pending_marker", marker],
+    ]) {
+      const snapshot = (day, quantity, tenant = "null", openEnd = end) =>
+        adapter.createSnapshot({
+          relation: { identifier: name },
+          config: { strategy: "timestamp", unique_key: ["id", "tenant"], updated_at: "ts", dbt_valid_to_current: openEnd },
+          nullSafeKeyEquality: true,
+          sql: `select 1 as id, ${tenant}::int as tenant, timestamptz '2090-01-0${day} 00:00:00+00' as ts, ${quantity} as quantity`,
+        });
+      await snapshot(1, 10);
+      if (end) await assert.rejects(snapshot(1, 10, "null", null), { code: "INVALID_SNAPSHOT_TARGET" });
+      await assert.rejects(snapshot(2, "'invalid'"), /conversion/i);
+      const pending = await adapter.execute(`select dbt_valid_to = timestamptz '2090-01-02 00:00:00+00' from ${name}`, { fetch: true });
+      assert.deepEqual(pending.rows, [[true]]);
+      await assert.rejects(snapshot(2, 20, "3"), { code: "INVALID_SNAPSHOT_TARGET" });
+      await assert.rejects(snapshot(3, 20), { code: "INVALID_SNAPSHOT_TARGET" });
+      await snapshot(2, 20);
+      await snapshot(2, 20);
+      const result = await adapter.execute(`select quantity, dbt_valid_to is not distinct from ${end ?? "null"} from ${name} order by ts`, { fetch: true });
+      assert.deepEqual(result.rows, [
+        [10, false],
+        [20, true],
+      ]);
+    }
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("keeps a missing timestamp stable and accepts the first known event time", async () => {
   const adapter = new DuckDbAdapter();
   try {
