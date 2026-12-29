@@ -11,7 +11,7 @@ import { DuckDbAdapter } from "../dist/adapter/duckdb/duckdb-adapter.js";
 import { PostgresAdapter } from "../dist/adapter/postgres/postgres-adapter.js";
 import { registerAdapter } from "../dist/adapter/registry.js";
 import { parseArguments } from "../dist/cli/arguments.js";
-import { runCommand } from "../dist/cli/commands.js";
+import { runCliCommand, runCommand } from "../dist/cli/commands.js";
 import { cloneSelectedModels, executeSelectedModels, runDataTests } from "../dist/cli/model-execution.js";
 import { TemplateRenderer } from "../dist/compiler/renderer.js";
 import { loadProfile } from "../dist/config/profile.js";
@@ -322,6 +322,7 @@ test("honors model full refresh settings over command flags", async (t) => {
 
 test("finishes interrupted commands when query cancellation fails", async (t) => {
   for (const method of ["log", "warn", "error", "table"]) t.mock.method(console, method, () => {});
+  const controller = new AbortController();
   const createModel = DuckDbAdapter.prototype.createModel;
   let cancellations = 0;
   t.mock.method(DuckDbAdapter.prototype, "cancelActiveQuery", async () => {
@@ -330,12 +331,13 @@ test("finishes interrupted commands when query cancellation fails", async (t) =>
   });
   t.mock.method(DuckDbAdapter.prototype, "createModel", async function (options) {
     const result = await createModel.call(this, options);
-    process.emit("SIGINT");
+    controller.abort();
     return result;
   });
-  await fixture(async ({ invoke }) => {
+  await fixture(async ({ projectDirectory, profilesDirectory }) => {
     const listeners = process.listenerCount("SIGINT");
-    const result = await invoke(["run", "--select", "+report", "--threads", "1"]);
+    const runner = new DbtRunner({ signal: controller.signal });
+    const result = await runner.invoke(["run", "--select", "+report", "--threads", "1"], { projectDirectory, profilesDirectory });
     assert.equal(result.exitCode, 2);
     assert.equal(cancellations, 1);
     assert.equal(process.listenerCount("SIGINT"), listeners);
@@ -344,19 +346,21 @@ test("finishes interrupted commands when query cancellation fails", async (t) =>
 
 test("treats a connection failure during interruption as a stopped command", async (t) => {
   for (const method of ["log", "warn", "error", "table"]) t.mock.method(console, method, () => {});
+  const controller = new AbortController();
   const connect = DuckDbAdapter.prototype.connect;
   let interrupted = false;
   t.mock.method(DuckDbAdapter.prototype, "connect", async function (...args) {
     if (!interrupted) {
       interrupted = true;
-      process.emit("SIGINT");
+      controller.abort();
       throw new Error("Connection closed during shutdown");
     }
     return connect.apply(this, args);
   });
-  await fixture(async ({ invoke }) => {
+  await fixture(async ({ invoke, projectDirectory, profilesDirectory }) => {
     const listeners = process.listenerCount("SIGINT");
-    const stopped = await invoke(["show", "--inline", "select 1 as value"]);
+    const runner = new DbtRunner({ signal: controller.signal });
+    const stopped = await runner.invoke(["show", "--inline", "select 1 as value"], { projectDirectory, profilesDirectory });
     assert.equal(stopped.exitCode, 2);
     assert.equal(stopped.exception, undefined);
     assert.equal(process.listenerCount("SIGINT"), listeners);
@@ -513,9 +517,9 @@ test("cancels an interrupted command and restores the signal handler", async (t)
     throw new Error("Cancellation failed");
   });
   const listeners = process.listenerCount("SIGINT");
-  await fixture(async ({ invoke }) => {
-    const result = await invoke(["show", "--inline", "select 1 as interrupt_marker"]);
-    assert.equal(result.exitCode, 2);
+  await fixture(async ({ invoke, projectDirectory, profilesDirectory }) => {
+    const args = parseArguments(["show", "--inline", "select 1 as interrupt_marker"]);
+    assert.equal(await runCliCommand({ ...args, projectDirectory, profilesDirectory }), 2);
     assert.equal(cancellations, 1);
     assert.equal(forcedExit, 2);
     assert.equal(process.listenerCount("SIGINT"), listeners);
@@ -4233,4 +4237,36 @@ test("suggests state reuse for large builds when hints are enabled", async (t) =
     }
   });
   write.mock.restore();
+});
+
+test("embedded builds leave host logs and signal listeners alone during execution", async (t) => {
+  const host = [];
+  t.mock.method(console, "log", (message) => host.push(message));
+  const methods = ["log", "info", "debug", "warn", "error"];
+  const originals = methods.map((name) => console[name]);
+  const listeners = process.listeners("SIGINT");
+  const create = DuckDbAdapter.prototype.createModel;
+  const output = [];
+  const runner = new DbtRunner({ onOutput: (stream, text) => output.push([stream, text]) });
+  t.mock.method(DuckDbAdapter.prototype, "createModel", async function (model) {
+    assert.deepEqual(methods.map((name) => console[name]), originals);
+    assert.deepEqual(process.listeners("SIGINT"), listeners);
+    console.log("host-only-marker");
+    return create.call(this, model);
+  });
+  await fixture(async ({ projectDirectory, profilesDirectory }) => {
+    const options = { projectDirectory, profilesDirectory, sendAnonymousUsageStats: false };
+    const result = await runner.invoke(["run", "--select", "orders"], options);
+    assert.equal(result.success, true, result.exception?.message);
+    assert.deepEqual(host, ["host-only-marker"]);
+    const file = await readFile(path.join(projectDirectory, "logs", "dbt.log"), "utf8");
+    assert.match(file, /orders/);
+    assert.doesNotMatch(file, /host-only-marker/);
+    assert.ok(output.some(([stream, text]) => stream === "stdout" && text.includes("orders")));
+    assert.ok(output.every(([, text]) => !text.includes("host-only-marker")));
+    const failed = await runner.invoke(["run"], { ...options, limit: 42 });
+    assert.equal(failed.success, false);
+    assert.deepEqual(methods.map((name) => console[name]), originals);
+    assert.deepEqual(process.listeners("SIGINT"), listeners);
+  });
 });

@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -361,8 +362,8 @@ function openBrowser(url: string): void {
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.once("error", () => {
-    console.warn("Open this URL in your browser to finish dbt State authentication:");
-    console.warn(url);
+    dbtConsole.warn("Open this URL in your browser to finish dbt State authentication:");
+    dbtConsole.warn(url);
   });
   child.unref();
 }
@@ -494,7 +495,7 @@ export class StateTokenProvider {
             try {
               const refreshed = await this.refreshStateToken(stored.refreshToken, stored.platformAccountId);
               await writeStateToken(this.filePath, refreshed).catch((error) =>
-                console.warn(`Could not save dbt State credentials: ${error instanceof Error ? error.message : String(error)}`),
+                dbtConsole.warn(`Could not save dbt State credentials: ${error instanceof Error ? error.message : String(error)}`),
               );
               return refreshed;
             } catch {
@@ -552,7 +553,7 @@ export class StateTokenProvider {
     }
     if (persist) {
       await writeStateToken(this.filePath, token).catch((error) =>
-        console.warn(`Could not save dbt State credentials: ${error instanceof Error ? error.message : String(error)}`),
+        dbtConsole.warn(`Could not save dbt State credentials: ${error instanceof Error ? error.message : String(error)}`),
       );
     }
     return token;

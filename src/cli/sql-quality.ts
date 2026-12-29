@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import type { Stats } from "node:fs";
@@ -1547,18 +1548,18 @@ function printLintResults(files: string[], diagnosticsByFile: Map<string, Diagno
     })),
   );
   if (outputFormat === "json") {
-    console.log(JSON.stringify(results, null, 2));
+    dbtConsole.log(JSON.stringify(results, null, 2));
   } else if (outputFormat === "github-annotation") {
     for (const result of results) {
-      console.log(
+      dbtConsole.log(
         "::" + result.severity + " file=" + result.file + ",line=" + result.line + ",col=" + result.column + "::[" + result.code + "] " + result.message,
       );
     }
   } else {
     for (const result of results) {
-      console.log(result.file + ":" + result.line + ":" + result.column + " [" + result.code + "] " + result.message);
+      dbtConsole.log(result.file + ":" + result.line + ":" + result.column + " [" + result.code + "] " + result.message);
     }
-    console.log(results.length + " issue" + (results.length === 1 ? "" : "s") + " in " + files.length + " SQL file" + (files.length === 1 ? "" : "s"));
+    dbtConsole.log(results.length + " issue" + (results.length === 1 ? "" : "s") + " in " + files.length + " SQL file" + (files.length === 1 ? "" : "s"));
   }
   return results.some((result) => result.severity === "error") ? 1 : 0;
 }
@@ -1669,16 +1670,16 @@ export async function runSqlQualityCommand(
     const formatted = formatSource(source, config);
     if (source === formatted) continue;
     changed += 1;
-    if (args.check) console.log(path.relative(project.root, file) + " needs formatting");
+    if (args.check) dbtConsole.log(path.relative(project.root, file) + " needs formatting");
     else {
       await writeFile(file, formatted, "utf8");
-      console.log("Formatted " + path.relative(project.root, file));
+      dbtConsole.log("Formatted " + path.relative(project.root, file));
     }
   }
   if (args.check && changed > 0) {
-    console.error("Formatting check failed for " + changed + " SQL file" + (changed === 1 ? "" : "s") + ".");
+    dbtConsole.error("Formatting check failed for " + changed + " SQL file" + (changed === 1 ? "" : "s") + ".");
     return 1;
   }
-  if (changed === 0) console.log("All " + files.length + " SQL file" + (files.length === 1 ? " is" : "s are") + " formatted.");
+  if (changed === 0) dbtConsole.log("All " + files.length + " SQL file" + (files.length === 1 ? " is" : "s are") + " formatted.");
   return 0;
 }

@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -331,33 +332,33 @@ function formatExpiry(expiresAt: number): string {
 export async function showPlatformLoginStatus(environment: NodeJS.ProcessEnv = process.env): Promise<number> {
   try {
     const credential = await resolvePlatformCredential(environment);
-    console.log("Status: authenticated (via " + credential.source + ")");
+    dbtConsole.log("Status: authenticated (via " + credential.source + ")");
     if (credential.kind === "OAuth") {
-      console.log("  account host:  " + credential.accountHost);
-      console.log("  account ID:    " + credential.accountId);
-      console.log("  user ID:       " + (credential.userId ?? "unknown"));
-      console.log("  expires:       " + formatExpiry(credential.expiresAt ?? 0));
+      dbtConsole.log("  account host:  " + credential.accountHost);
+      dbtConsole.log("  account ID:    " + credential.accountId);
+      dbtConsole.log("  user ID:       " + (credential.userId ?? "unknown"));
+      dbtConsole.log("  expires:       " + formatExpiry(credential.expiresAt ?? 0));
     } else {
-      console.log("  type:          " + credential.kind);
-      console.log("  account host:  " + credential.accountHost);
-      console.log("  account ID:    " + credential.accountId);
+      dbtConsole.log("  type:          " + credential.kind);
+      dbtConsole.log("  account host:  " + credential.accountHost);
+      dbtConsole.log("  account ID:    " + credential.accountId);
     }
     return 0;
   } catch (error) {
     if (error instanceof DbtError && error.code === "DBT_PLATFORM_NOT_AUTHENTICATED") {
-      console.log("Status: unauthenticated");
-      console.log("  sources checked (in order):");
-      console.log("    1. env vars:       DBT_CLOUD_ACCOUNT_HOST, DBT_CLOUD_TOKEN, DBT_CLOUD_ACCOUNT_ID");
-      console.log("    2. OAuth session:  ~/.dbt/oauth_sessions.json (run dbt login to create one)");
-      console.log("    3. dbt_cloud.yml:  ./dbt_cloud.yml or ~/.dbt/dbt_cloud.yml");
+      dbtConsole.log("Status: unauthenticated");
+      dbtConsole.log("  sources checked (in order):");
+      dbtConsole.log("    1. env vars:       DBT_CLOUD_ACCOUNT_HOST, DBT_CLOUD_TOKEN, DBT_CLOUD_ACCOUNT_ID");
+      dbtConsole.log("    2. OAuth session:  ~/.dbt/oauth_sessions.json (run dbt login to create one)");
+      dbtConsole.log("    3. dbt_cloud.yml:  ./dbt_cloud.yml or ~/.dbt/dbt_cloud.yml");
       return 1;
     }
     const message = error instanceof Error ? error.message : String(error);
     if (error instanceof DbtError && error.code === "DBT_PLATFORM_AUTH_EXPIRED") {
-      console.log("Status: unauthenticated (credentials expired)");
-      console.log("  run dbt login to re-authenticate");
+      dbtConsole.log("Status: unauthenticated (credentials expired)");
+      dbtConsole.log("  run dbt login to re-authenticate");
     } else {
-      console.log("Status: unauthenticated (credential source is invalid: " + message + ")");
+      dbtConsole.log("Status: unauthenticated (credential source is invalid: " + message + ")");
     }
     return 1;
   }
@@ -368,8 +369,8 @@ function openBrowser(url: string): void {
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.once("error", () => {
-    console.warn("Cannot open browser. Copy this URL into your browser to authorize the CLI:");
-    console.warn(url);
+    dbtConsole.warn("Cannot open browser. Copy this URL into your browser to authorize the CLI:");
+    dbtConsole.warn(url);
   });
   child.unref();
 }
@@ -438,10 +439,10 @@ async function authorizationCode(options: {
   requireAccountUrl: boolean;
   authorizationUrl: string;
 }): Promise<{ code: string; accountUrl?: string; redirectUri: string }> {
-  console.log("Opening your browser to complete login...");
-  console.log(options.authorizationUrl);
-  console.log("If you need to reset your password, complete the reset, then re-run dbt login to finish authenticating.");
-  console.log("\nWaiting for authentication.");
+  dbtConsole.log("Opening your browser to complete login...");
+  dbtConsole.log(options.authorizationUrl);
+  dbtConsole.log("If you need to reset your password, complete the reset, then re-run dbt login to finish authenticating.");
+  dbtConsole.log("\nWaiting for authentication.");
   openBrowser(options.authorizationUrl);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -595,7 +596,7 @@ async function runInteractiveLogin(environment: NodeJS.ProcessEnv): Promise<numb
       client_id: clientId,
     };
     await saveOAuthSession(session);
-    console.log("Congratulations! You are now signed in.");
+    dbtConsole.log("Congratulations! You are now signed in.");
     return 0;
   } finally {
     server.close();

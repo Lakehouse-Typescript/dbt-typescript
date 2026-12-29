@@ -1,3 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Console } from "node:console";
+import { Writable } from "node:stream";
+import { runnerOptions, writeOutput } from "./output.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { format } from "node:util";
@@ -58,8 +62,58 @@ const ANSI_COLOR_BY_LEVEL: Partial<Record<DbtLogLevel, string>> = {
   error: "31",
 };
 
-let activeConfiguration: CliLoggingConfiguration | undefined;
-let activeTelemetrySession: DbtTelemetrySession | undefined;
+interface LoggingContext {
+  configuration: CliLoggingConfiguration | undefined;
+  telemetry: DbtTelemetrySession | undefined;
+}
+
+const contexts = new AsyncLocalStorage<LoggingContext>();
+const standalone: LoggingContext = { configuration: undefined, telemetry: undefined };
+
+function logging(): LoggingContext {
+  return contexts.getStore() ?? standalone;
+}
+
+export function withCommandLogging<T>(work: () => T): T {
+  return contexts.run({ configuration: undefined, telemetry: undefined }, work);
+}
+
+function emit(method: "log" | "info" | "debug" | "warn" | "error", args: unknown[]): void {
+  const level = method === "log" ? "info" : method;
+  if (!logging().configuration) {
+    if (!runnerOptions()?.onOutput) {
+      console[method](...args);
+      return;
+    }
+    const message = redactDbtSecretValues(format(...args));
+    writeOutput(level === "warn" || level === "error" ? "stderr" : "stdout", message + "\n");
+    return;
+  }
+  const message = format(...args);
+  writeDbtLog(message, level);
+  writeConsoleLog(message, level);
+}
+
+export const dbtConsole = {
+  log: (...args: unknown[]) => emit("log", args),
+  info: (...args: unknown[]) => emit("info", args),
+  debug: (...args: unknown[]) => emit("debug", args),
+  warn: (...args: unknown[]) => emit("warn", args),
+  error: (...args: unknown[]) => emit("error", args),
+  table(data: unknown): void {
+    if (!runnerOptions()?.onOutput) {
+      console.table(data);
+      return;
+    }
+    const stdout = new Writable({
+      write(chunk, _encoding, done) {
+        writeOutput("stdout", redactDbtSecretValues(String(chunk)));
+        done();
+      },
+    });
+    new Console({ stdout }).table(data);
+  },
+};
 
 function recordValue(record: Record<string, unknown> | undefined, key: string): unknown {
   if (!record) return undefined;
@@ -175,15 +229,15 @@ function consoleEnabled(level: DbtLogLevel, configuration: CliLoggingConfigurati
 }
 
 export function writeCliOutput(message: string): void {
-  process.stdout.write(`${redactDbtSecretValues(message)}\n`);
+  writeOutput("stdout", `${redactDbtSecretValues(message)}\n`);
 }
 
 export function writeCliError(message: string): void {
-  process.stderr.write(`${redactDbtSecretValues(message)}\n`);
+  writeOutput("stderr", `${redactDbtSecretValues(message)}\n`);
 }
 
 export function writeConsoleLog(message: string, level: DbtLogLevel, name = "Generic"): void {
-  const configuration = activeConfiguration;
+  const { configuration, telemetry: activeTelemetrySession } = logging();
   const safeMessage = redactDbtSecretValues(message);
   const safeName = redactDbtSecretValues(name);
   const shouldWriteToConsole = consoleEnabled(level, configuration);
@@ -198,12 +252,11 @@ export function writeConsoleLog(message: string, level: DbtLogLevel, name = "Gen
   }
   if (!shouldWriteToConsole || format === "otel") return;
   const rendered = consoleMessage(safeMessage, level, configuration, safeName);
-  const stream = level === "warn" || level === "error" ? process.stderr : process.stdout;
-  stream.write(`${rendered}\n`);
+  writeOutput(level === "warn" || level === "error" ? "stderr" : "stdout", `${rendered}\n`);
 }
 
-export function writeDbtLog(message: string, level: DbtLogLevel, projectRoot = activeConfiguration?.projectRoot ?? process.cwd(), name = "Generic"): void {
-  const configuration = activeConfiguration;
+export function writeDbtLog(message: string, level: DbtLogLevel, projectRoot = logging().configuration?.projectRoot ?? process.cwd(), name = "Generic"): void {
+  const configuration = logging().configuration;
   if (LEVEL_RANK[level] < LEVEL_RANK[fileLogLevel(configuration)]) return;
   const safeMessage = redactDbtSecretValues(message);
 
@@ -229,9 +282,10 @@ export function configureCliLogging(
     profileConfig?: Record<string, unknown>;
   },
 ): void {
-  if (!activeConfiguration) return;
+  const state = logging();
+  if (!state.configuration) return;
   const projectFlags = options.projectFlags;
-  const userSettingsFlags = options.userSettingsFlags ?? activeConfiguration.userSettingsFlags;
+  const userSettingsFlags = options.userSettingsFlags ?? state.configuration.userSettingsFlags;
   const profileConfig = options.profileConfig;
   const profileValue = (key: string): unknown => recordValue(profileConfig, key);
   const projectValue = (key: string): unknown => recordValue(projectFlags, key);
@@ -309,8 +363,8 @@ export function configureCliLogging(
   );
   const logPath = options.logPath ?? process.env.DBT_ENGINE_LOG_PATH ?? projectLogPath ?? userLogPath ?? profileLogPath;
 
-  activeConfiguration = {
-    ...activeConfiguration,
+  state.configuration = {
+    ...state.configuration,
     projectRoot: options.projectRoot,
     ...(typeof logPath === "string" ? { logPath } : {}),
     ...(logFormat === undefined ? {} : { logFormat }),
@@ -322,7 +376,7 @@ export function configureCliLogging(
     ...(configuredUseColors === undefined ? {} : { useColors: configuredUseColors }),
     ...(configuredUseColorsFile === undefined ? {} : { useColorsFile: configuredUseColorsFile }),
   };
-  activeTelemetrySession?.configure({
+  state.telemetry?.configure({
     projectRoot: options.projectRoot,
     ...(typeof logPath === "string" ? { logPath } : {}),
     ...(typeof options.targetPath === "string" ? { targetPath: options.targetPath } : {}),
@@ -331,12 +385,12 @@ export function configureCliLogging(
   });
   configureAnonymousUsageTelemetry({
     ...(options.projectName === undefined ? {} : { projectName: options.projectName }),
-    ...((options.profilesDirectory ?? activeConfiguration.profilesDirectory) === undefined
+    ...((options.profilesDirectory ?? state.configuration.profilesDirectory) === undefined
       ? {}
-      : { profilesDirectory: options.profilesDirectory ?? activeConfiguration.profilesDirectory }),
-    ...((options.sendAnonymousUsageStats ?? activeConfiguration.sendAnonymousUsageStats) === undefined
+      : { profilesDirectory: options.profilesDirectory ?? state.configuration.profilesDirectory }),
+    ...((options.sendAnonymousUsageStats ?? state.configuration.sendAnonymousUsageStats) === undefined
       ? {}
-      : { sendAnonymousUsageStats: options.sendAnonymousUsageStats ?? activeConfiguration.sendAnonymousUsageStats }),
+      : { sendAnonymousUsageStats: options.sendAnonymousUsageStats ?? state.configuration.sendAnonymousUsageStats }),
     ...(projectFlags === undefined ? {} : { projectFlags }),
     ...(userSettingsFlags === undefined ? {} : { userSettingsFlags }),
     ...(profileConfig === undefined ? {} : { profileConfig }),
@@ -344,16 +398,11 @@ export function configureCliLogging(
 }
 
 export function beginCliLogging(configuration: CliLoggingOptions): () => void {
-  const previousConfiguration = activeConfiguration;
-  const previousTelemetrySession = activeTelemetrySession;
-  const previousLog = console.log;
-  const previousInfo = console.info;
-  const previousDebug = console.debug;
-  const previousWarn = console.warn;
-  const previousError = console.error;
+  const previousConfiguration = logging().configuration;
+  const previousTelemetrySession = logging().telemetry;
   const invocationId = createInvocationId();
   const invocationStartedAt = new Date();
-  activeConfiguration = { ...configuration, invocationId, invocationStartedAt };
+  logging().configuration = { ...configuration, invocationId, invocationStartedAt };
   const restoreAnonymousUsageTelemetry = beginAnonymousUsageTelemetry({
     invocationId,
     command: configuration.command ?? "dbt",
@@ -364,7 +413,7 @@ export function beginCliLogging(configuration: CliLoggingOptions): () => void {
     ...(configuration.userSettingsFlags === undefined ? {} : { userSettingsFlags: configuration.userSettingsFlags }),
   });
   const otlpEndpoint = configuration.exportToOtlp ? createOtlpEndpoint() : undefined;
-  activeTelemetrySession = new DbtTelemetrySession({
+  logging().telemetry = new DbtTelemetrySession({
     projectRoot: configuration.projectRoot,
     invocationId,
     command: configuration.command ?? "dbt",
@@ -378,50 +427,19 @@ export function beginCliLogging(configuration: CliLoggingOptions): () => void {
   });
   configureCliLogging(configuration);
 
-  console.log = (...args: unknown[]): void => {
-    const message = format(...args);
-    writeDbtLog(message, "info");
-    writeConsoleLog(message, "info");
-  };
-  console.info = (...args: unknown[]): void => {
-    const message = format(...args);
-    writeDbtLog(message, "info");
-    writeConsoleLog(message, "info");
-  };
-  console.debug = (...args: unknown[]): void => {
-    const message = format(...args);
-    writeDbtLog(message, "debug");
-    writeConsoleLog(message, "debug");
-  };
-  console.warn = (...args: unknown[]): void => {
-    const message = format(...args);
-    writeDbtLog(message, "warn");
-    writeConsoleLog(message, "warn");
-  };
-  console.error = (...args: unknown[]): void => {
-    const message = format(...args);
-    writeDbtLog(message, "error");
-    writeConsoleLog(message, "error");
-  };
-
   return () => {
-    console.log = previousLog;
-    console.info = previousInfo;
-    console.debug = previousDebug;
-    console.warn = previousWarn;
-    console.error = previousError;
-    activeConfiguration = previousConfiguration;
-    activeTelemetrySession = previousTelemetrySession;
+    logging().configuration = previousConfiguration;
+    logging().telemetry = previousTelemetrySession;
     restoreAnonymousUsageTelemetry();
   };
 }
 
 export function getCliInvocationId(): string | undefined {
-  return activeConfiguration?.invocationId;
+  return logging().configuration?.invocationId;
 }
 
 export function getCliInvocationStartedAt(): Date | undefined {
-  return activeConfiguration?.invocationStartedAt;
+  return logging().configuration?.invocationStartedAt;
 }
 
 export async function finishCliTelemetry(exitCode: number): Promise<void> {
@@ -429,13 +447,13 @@ export async function finishCliTelemetry(exitCode: number): Promise<void> {
     await finishAnonymousUsageTelemetry(exitCode);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`WARNING Could not send anonymous usage events: ${redactDbtSecretValues(message)}\n`);
+    writeOutput("stderr", `WARNING Could not send anonymous usage events: ${redactDbtSecretValues(message)}\n`);
   }
   try {
-    await activeTelemetrySession?.finish(exitCode);
+    await logging().telemetry?.finish(exitCode);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`WARNING Could not finish telemetry export: ${redactDbtSecretValues(message)}\n`);
+    writeOutput("stderr", `WARNING Could not finish telemetry export: ${redactDbtSecretValues(message)}\n`);
   }
 }
 
@@ -448,6 +466,7 @@ export function startCliTelemetrySpan(
   attributes: Record<string, unknown> = {},
   options: { eventType?: string; parentSpanId?: string; startTime?: Date | string } = {},
 ): DbtTelemetrySpanHandle | undefined {
+  const activeTelemetrySession = logging().telemetry;
   if (!activeTelemetrySession) return undefined;
   return activeTelemetrySession.startSpan(name, attributes, {
     ...options,
@@ -459,5 +478,5 @@ export function endCliTelemetrySpan(
   handle: DbtTelemetrySpanHandle | undefined,
   options: { endTime?: Date | string; attributes?: Record<string, unknown>; outcome?: string } = {},
 ): void {
-  if (handle) activeTelemetrySession?.endSpan(handle, options);
+  if (handle) logging().telemetry?.endSpan(handle, options);
 }

@@ -55,6 +55,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./adapter/datafusion": {
+      "types": "./dist/adapter/datafusion/datafusion-adapter.d.ts",
+      "default": "./dist/adapter/datafusion/datafusion-adapter.js"
+    },
     "./adapter/duckdb": {
       "types": "./dist/adapter/duckdb/duckdb-adapter.d.ts",
       "default": "./dist/adapter/duckdb/duckdb-adapter.js"
@@ -130,10 +134,12 @@
     "@types/nunjucks": "^3.2.6",
     "@types/pg": "^8.23.1",
     "@types/semver": "^7.8.0",
+    "datafusion-typescript": ">=0.1.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   },
   "peerDependencies": {
+    "datafusion-typescript": ">=0.1.0",
     "@duckdb/duckdb-wasm": "^1.32.0",
     "@apache-arrow/adbc-driver-manager": "^0.25.0",
     "@aws-sdk/client-athena": "^3.1189.0",
@@ -145,6 +151,9 @@
     "@duckdb/node-api": "^2.0.1-r.1"
   },
   "peerDependenciesMeta": {
+    "datafusion-typescript": {
+      "optional": true
+    },
     "@duckdb/duckdb-wasm": {
       "optional": true
     },

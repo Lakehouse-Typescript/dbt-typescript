@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
@@ -836,10 +837,10 @@ export async function executeHooks(
     index += 1;
     const rendered = await renderer.renderExecuting(options.node, script);
     const statement = rendered.sql.trim();
-    if (rendered.runQueries.length > 0) console.log(`OK ${options.label} ${index}`);
+    if (rendered.runQueries.length > 0) dbtConsole.log(`OK ${options.label} ${index}`);
     if (statement) {
       await options.adapter.execute(statement, { fetch: false });
-      console.log(`OK ${options.label} ${index}`);
+      dbtConsole.log(`OK ${options.label} ${index}`);
     }
   }
 }
@@ -1275,7 +1276,7 @@ export async function executeSelectedModels(options: {
     }
 
     if (response.response === "skip_execution" && response.skip_execution) {
-      console.log(`OK reused ${modelOptions.adapter.renderRelation(modelOptions.relation)} from dbt State`);
+      dbtConsole.log(`OK reused ${modelOptions.adapter.renderRelation(modelOptions.relation)} from dbt State`);
       return { reused: true };
     }
 
@@ -1286,7 +1287,7 @@ export async function executeSelectedModels(options: {
         if (readyToClone.clone_sqls.length === 0) throw new DbtError("dbt State returned no clone statements", { code: "STATE_CLONE_EMPTY" });
         for (const cloneSql of readyToClone.clone_sqls) await modelOptions.adapter.execute(cloneSql, { fetch: false });
         await confirmSuccessfulExecution(readyToClone.request_id, startedAt);
-        console.log(`OK cloned ${modelOptions.adapter.renderRelation(modelOptions.relation)} from dbt State`);
+        dbtConsole.log(`OK cloned ${modelOptions.adapter.renderRelation(modelOptions.relation)} from dbt State`);
         return { reused: true };
       } catch (error) {
         try {
@@ -1740,7 +1741,7 @@ export async function executeSelectedModels(options: {
         materialized: "view",
         fullRefresh: true,
       });
-      console.log(`OK created latest version pointer ${adapter.renderRelation(pointerRelation)}`);
+      dbtConsole.log(`OK created latest version pointer ${adapter.renderRelation(pointerRelation)}`);
     };
 
     const pythonModelRelations = (node: DbtNode): { refs: Record<string, string>; sources: Record<string, string> } =>
@@ -1780,7 +1781,7 @@ export async function executeSelectedModels(options: {
             ]
           : undefined;
         if (result.passed) {
-          console.log(`PASS ${unitTestDisplayName(task)}`);
+          dbtConsole.log(`PASS ${unitTestDisplayName(task)}`);
           return { status: "pass", relationName: null, ...(timings ? { timings } : {}), failures: 0 };
         }
         writeCliError(`FAIL ${unitTestDisplayName(task)} (${result.detail ?? "output did not match"})`);
@@ -1817,10 +1818,10 @@ export async function executeSelectedModels(options: {
             runtimeFlags: runtimeFlagsForCli(args),
           });
         }
-        if (result.status === "pass") console.log(`PASS ${task.name}`);
+        if (result.status === "pass") dbtConsole.log(`PASS ${task.name}`);
         else if (result.status === "warn") {
           emitDbtWarning("LogTestResult", `${task.name} (${result.failures} failures)`, `WARN ${task.name} (${result.failures} failures)`);
-        } else console.error(`FAIL ${task.name} (${result.failures} failures)`);
+        } else dbtConsole.error(`FAIL ${task.name} (${result.failures} failures)`);
         return {
           status: result.status,
           relationName: result.relationName,
@@ -1885,7 +1886,7 @@ export async function executeSelectedModels(options: {
         await applyResourceLakeFormationTags({ adapter, node, relation });
         await applyResourceGrants({ adapter, profile, node, relation });
         await persistResourceDocs({ adapter, node, relation, project: project.config });
-        console.log(
+        dbtConsole.log(
           stateCacheResult.result === "reused"
             ? `OK reused ${adapter.renderRelation(relation)} from dbt State`
             : stateCacheResult.result === "cloned"
@@ -1940,7 +1941,7 @@ export async function executeSelectedModels(options: {
         await applyResourceLakeFormationTags({ adapter, node, relation });
         await applyResourceGrants({ adapter, profile, node, relation });
         await persistResourceDocs({ adapter, node, relation, project: project.config });
-        console.log(
+        dbtConsole.log(
           stateCacheResult.reused ? `OK reused ${adapter.renderRelation(relation)} from dbt State` : `OK snapshotted ${adapter.renderRelation(relation)}`,
         );
         snapshotCount += 1;
@@ -2058,7 +2059,7 @@ export async function executeSelectedModels(options: {
           functionError.functionOverloadStatuses = functionOverloadStatuses;
           throw error;
         }
-        console.log(`OK created function ${adapter.renderRelation(relation)}`);
+        dbtConsole.log(`OK created function ${adapter.renderRelation(relation)}`);
         functionCount += 1;
         return { status: "success", relationName: adapter.renderRelation(relation) };
       }
@@ -2308,7 +2309,7 @@ export async function executeSelectedModels(options: {
           await applyResourceGrants({ adapter, profile, node, relation });
           await persistResourceDocs({ adapter, node, relation, project: project.config });
           await createLatestVersionPointer(pointerRelation, relation);
-          console.log(`OK created ${adapter.renderRelation(relation)} (${materialized}, Python)`);
+          dbtConsole.log(`OK created ${adapter.renderRelation(relation)} (${materialized}, Python)`);
           modelCount += 1;
           return { status: "success", relationName: adapter.renderRelation(relation) };
         } finally {
@@ -2409,7 +2410,7 @@ export async function executeSelectedModels(options: {
             config: { ...(node.unrenderedConfig ?? node.config) },
             tags: [...node.tags],
           };
-          console.log(`RUN ${node.name} batch ${batch.id} (${batch.index + 1}/${batch.total})`);
+          dbtConsole.log(`RUN ${node.name} batch ${batch.id} (${batch.index + 1}/${batch.total})`);
           try {
             const compiledCode = await withQueryCommentContext(adapter, batchNode, batchThreadId, () =>
               renderForExecution(batchNode, batch, batchThreadId, useConcurrentBatches),
@@ -2560,7 +2561,7 @@ export async function executeSelectedModels(options: {
         await applyResourceGrants({ adapter, profile, node, relation });
         await persistResourceDocs({ adapter, node, relation, project: project.config });
         await createLatestVersionPointer(pointerRelation, relation);
-        console.log(`OK created ${adapter.renderRelation(relation)} (${materialized}, ${windows.length} batches)`);
+        dbtConsole.log(`OK created ${adapter.renderRelation(relation)} (${materialized}, ${windows.length} batches)`);
         modelCount += 1;
         return { status: "success", relationName: adapter.renderRelation(relation) };
       }
@@ -2620,7 +2621,7 @@ export async function executeSelectedModels(options: {
         await applyResourceGrants({ adapter, profile, node, relation });
         await persistResourceDocs({ adapter, node, relation, project: project.config });
         await createLatestVersionPointer(pointerRelation, relation);
-        console.log(`OK created ${adapter.renderRelation(relation)} (${materialized}, custom materialization)`);
+        dbtConsole.log(`OK created ${adapter.renderRelation(relation)} (${materialized}, custom materialization)`);
         modelCount += 1;
         return { status: "success", relationName: adapter.renderRelation(relation) };
       }
@@ -2685,7 +2686,7 @@ export async function executeSelectedModels(options: {
       }
       await persistResourceDocs({ adapter, node, relation, project: project.config });
       await createLatestVersionPointer(pointerRelation, relation);
-      if (!stateCacheResult.reused) console.log(`OK created ${adapter.renderRelation(relation)} (${materialized})`);
+      if (!stateCacheResult.reused) dbtConsole.log(`OK created ${adapter.renderRelation(relation)} (${materialized})`);
       modelCount += 1;
       return { status: "success", relationName: adapter.renderRelation(relation) };
     };
@@ -2726,7 +2727,7 @@ export async function executeSelectedModels(options: {
         if (!failedParent) continue;
         pendingNodes.delete(uniqueId);
         nodeStates.set(uniqueId, "skipped");
-        console.log(`SKIP ${node.resourceType} ${node.name} because ${failedParent.name} did not complete`);
+        dbtConsole.log(`SKIP ${node.resourceType} ${node.name} because ${failedParent.name} did not complete`);
         const skippedAt = new Date();
         runResults?.add(
           makeRunResultEntry({
@@ -2872,7 +2873,7 @@ export async function executeSelectedModels(options: {
           const node = scheduledNodes.get(uniqueId);
           if (!node) continue;
           const skippedAt = new Date();
-          console.log(`SKIP ${node.resourceType} ${node.name} because ${skipReason}`);
+          dbtConsole.log(`SKIP ${node.resourceType} ${node.name} because ${skipReason}`);
           runResults?.add(
             makeRunResultEntry({
               status: "skipped",
@@ -2907,7 +2908,7 @@ export async function executeSelectedModels(options: {
           : failFastTriggered
             ? "fail-fast stopped execution"
             : `${failedAncestor!.name} did not complete`;
-        console.log(`SKIP saved_query ${savedQuery.name} because ${reason}`);
+        dbtConsole.log(`SKIP saved_query ${savedQuery.name} because ${reason}`);
         runResults?.add(
           makeRunResultEntry({
             status: "skipped",
@@ -2979,7 +2980,7 @@ export async function executeSelectedModels(options: {
           );
           const relationName = context.adapter.renderRelation(relation);
           relationNames.push(relationName);
-          console.log(`OK exported saved query ${savedQuery.name} (${materialized}) ${relationName}`);
+          dbtConsole.log(`OK exported saved query ${savedQuery.name} (${materialized}) ${relationName}`);
         }
         runResults?.add(
           makeRunResultEntry({
@@ -3075,7 +3076,7 @@ export async function cloneSelectedModels(options: {
     invocationStartedAt: runResults.startedAt,
   });
   if (selectedModels.length === 0) {
-    console.log("No models selected for clone");
+    dbtConsole.log("No models selected for clone");
     return 0;
   }
 
@@ -3117,14 +3118,14 @@ export async function cloneSelectedModels(options: {
       const stateRelation = args.stateRelations?.get(node.uniqueId);
       try {
         if (!stateRelation || node.config.materialized === "ephemeral") {
-          console.log(`SKIP ${node.name} because it has no relation in the state manifest`);
+          dbtConsole.log(`SKIP ${node.name} because it has no relation in the state manifest`);
           runResults.add(
             makeRunResultEntry({ status: "no-op", uniqueId: node.uniqueId, startedAt, completedAt: new Date(), compiledCode: null, relationName: targetName }),
           );
           continue;
         }
         if (node.config.materialized === "metric_view" || stateRelation.type === "metric_view") {
-          console.log(`SKIP ${node.name} because metric views are not clone candidates`);
+          dbtConsole.log(`SKIP ${node.name} because metric views are not clone candidates`);
           runResults.add(
             makeRunResultEntry({ status: "no-op", uniqueId: node.uniqueId, startedAt, completedAt: new Date(), compiledCode: null, relationName: targetName }),
           );
@@ -3132,7 +3133,7 @@ export async function cloneSelectedModels(options: {
         }
         const sourceName = adapter.renderRelation(stateRelation.relation);
         if (sourceName === targetName) {
-          console.log(`SKIP ${node.name} because its state relation is already the target`);
+          dbtConsole.log(`SKIP ${node.name} because its state relation is already the target`);
           runResults.add(
             makeRunResultEntry({ status: "no-op", uniqueId: node.uniqueId, startedAt, completedAt: new Date(), compiledCode: null, relationName: targetName }),
           );
@@ -3142,7 +3143,7 @@ export async function cloneSelectedModels(options: {
           !args.fullRefresh &&
           (await withQueryCommentContext(adapter, node, threadId, () => withAdapterExecutionContext(adapter, () => adapter.relationExists(targetRelation))))
         ) {
-          console.log(`SKIP ${node.name} because ${targetName} already exists`);
+          dbtConsole.log(`SKIP ${node.name} because ${targetName} already exists`);
           runResults.add(
             makeRunResultEntry({ status: "no-op", uniqueId: node.uniqueId, startedAt, completedAt: new Date(), compiledCode: null, relationName: targetName }),
           );
@@ -3164,7 +3165,7 @@ export async function cloneSelectedModels(options: {
           ),
         );
         cloned += 1;
-        console.log(`OK cloned ${sourceName} to ${targetName}`);
+        dbtConsole.log(`OK cloned ${sourceName} to ${targetName}`);
         runResults.add(
           makeRunResultEntry({
             status: "success",
@@ -3208,7 +3209,7 @@ export async function cloneSelectedModels(options: {
     for (const node of selectedModels) {
       if (processedIds.has(node.uniqueId)) continue;
       const skippedAt = new Date();
-      console.log(`SKIP model ${node.name} because ${skipReason}`);
+      dbtConsole.log(`SKIP model ${node.name} because ${skipReason}`);
       runResults.add(
         makeRunResultEntry({
           status: "skipped",
@@ -3223,7 +3224,7 @@ export async function cloneSelectedModels(options: {
     }
   }
   if (firstError !== undefined) throw firstError;
-  console.log(`Cloned ${cloned} models`);
+  dbtConsole.log(`Cloned ${cloned} models`);
   return cloned;
 }
 
@@ -3540,13 +3541,13 @@ export async function runDataTests(options: {
       completedTestIds.add(node.uniqueId);
       if (result.status === "pass") {
         passed += 1;
-        console.log(`PASS ${node.name}`);
+        dbtConsole.log(`PASS ${node.name}`);
       } else if (result.status === "warn") {
         emitDbtWarning("LogTestResult", `${node.name} (${result.failures} failures)`, `WARN ${node.name} (${result.failures} failures)`);
         warned += 1;
       } else {
         failed += 1;
-        console.error(`FAIL ${node.name} (${result.failures} failures)`);
+        dbtConsole.error(`FAIL ${node.name} (${result.failures} failures)`);
       }
       const completedAt = new Date();
       const timings = compileCompletedAt
@@ -3726,7 +3727,7 @@ export async function runDataTests(options: {
           : undefined;
         if (result.passed) {
           passed += 1;
-          console.log(`PASS ${unitTestDisplayName(unitTest)}`);
+          dbtConsole.log(`PASS ${unitTestDisplayName(unitTest)}`);
           options.runResults?.add(
             makeRunResultEntry({ status: "pass", uniqueId: unitTest.uniqueId, startedAt, completedAt, ...(timings ? { timings } : {}), failures: 0 }),
           );
@@ -3758,7 +3759,7 @@ export async function runDataTests(options: {
       for (const node of [...singularTests, ...selectedUnitTests]) {
         if (completedTestIds.has(node.uniqueId)) continue;
         const skippedAt = new Date();
-        console.log(`SKIP ${node.resourceType} ${node.name} because ${skipReason}`);
+        dbtConsole.log(`SKIP ${node.resourceType} ${node.name} because ${skipReason}`);
         options.runResults?.add(
           makeRunResultEntry({
             status: "skipped",

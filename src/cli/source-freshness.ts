@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -367,7 +368,7 @@ async function runSourceFreshnessInternal(
           thread_id: "Thread-1",
           execution_time: Math.max(0, (snapshottedAt.getTime() - queryStarted.getTime()) / 1000),
         };
-        if (status !== "warn") console.log(`${status.toUpperCase()} ${resource.resourceType} ${resource.label} (last loaded ${readableAge} ago)`);
+        if (status !== "warn") dbtConsole.log(`${status.toUpperCase()} ${resource.resourceType} ${resource.label} (last loaded ${readableAge} ago)`);
       } catch (error) {
         failed = true;
         errorMessage = error instanceof Error ? error.message : String(error);
@@ -496,7 +497,7 @@ async function runSourceFreshnessInternal(
       },
     });
     await syncDocumentationIndex(outputDirectory, targetDirectory);
-    console.log(`Wrote Information Schema to ${path.relative(project.root, outputDirectory) || "."}`);
+    dbtConsole.log(`Wrote Information Schema to ${path.relative(project.root, outputDirectory) || "."}`);
   }
   return failed ? 1 : 0;
 }

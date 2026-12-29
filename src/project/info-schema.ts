@@ -16,7 +16,7 @@ import { readProjectGitMetadata } from "./git-metadata.js";
 import type { ProjectGitMetadata } from "./git-metadata.js";
 
 type Row = Record<string, unknown>;
-interface ViewDefinition {
+export interface ViewDefinition {
   columns: string[];
   rows: Row[];
   columnTypes?: Record<string, string>;
@@ -1292,6 +1292,11 @@ export async function writeInformationSchemaArtifact(options: {
   });
   const namespaces: Array<[string, Map<string, ViewDefinition>]> = [["dbt", views]];
   if (options.runtime) namespaces.push(["dbt_rt", buildRuntimeViews(options.runtime, options.catalog, gitMetadata)]);
+  if (options.adapterType === "datafusion") {
+    const { writeDataFusionInformationSchema } = await import("../adapter/datafusion/info-schema.js");
+    await writeDataFusionInformationSchema(outputDirectory, namespaces, columnType, existingArtifactNames, options.runtime?.invocationId);
+    return outputDirectory;
+  }
   const instance = await createDuckDbInstance(":memory:");
   let connection: DuckDBConnection | undefined;
   try {
@@ -1365,6 +1370,7 @@ export async function queryInformationSchema(options: {
 
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "dbt-information-schema-"));
   let instance: DuckDBInstance | undefined;
+  let datafusion: import("datafusion-typescript").SessionContext | undefined;
   let connection: DuckDBConnection | undefined;
   try {
     const sourceDirectory = informationSchemaDirectory(options.project, options.directory);
@@ -1406,8 +1412,13 @@ export async function queryInformationSchema(options: {
         });
       }
     }
-    instance = await createDuckDbInstance(":memory:");
-    connection = await instance.connect();
+    if (options.adapterType === "datafusion") {
+      const { SessionContext } = await import("datafusion-typescript");
+      datafusion = new SessionContext();
+    } else {
+      instance = await createDuckDbInstance(":memory:");
+      connection = await instance.connect();
+    }
     let sql: string;
     if (options.renderQuery) {
       const infoSchemaTables = new Map<string, string>();
@@ -1416,7 +1427,8 @@ export async function queryInformationSchema(options: {
         const relation = `__dbt_info_schema_${namespace}_${name}`;
         const artifactDirectory = namespace === "dbt_rt" && savedRuntimeArtifacts.length > 0 ? sourceDirectory : outputDirectory;
         const artifactPath = path.join(artifactDirectory, `${qualifiedName}.parquet`).replaceAll("\\", "/");
-        await connection.run(`CREATE VIEW ${quoteIdentifier(relation)} AS SELECT * FROM read_parquet(${quoteLiteral(artifactPath)})`);
+        if (datafusion) await datafusion.registerParquet(relation, artifactPath);
+        else await connection!.run(`CREATE VIEW ${quoteIdentifier(relation)} AS SELECT * FROM read_parquet(${quoteLiteral(artifactPath)})`);
         infoSchemaTables.set(qualifiedName, relation);
         if (namespace === "dbt" || !infoSchemaTables.has(name)) infoSchemaTables.set(name, relation);
       }
@@ -1426,9 +1438,16 @@ export async function queryInformationSchema(options: {
       const [namespace, name] = qualifiedView!.split(".") as [string, string];
       const artifactDirectory = namespace === "dbt_rt" && savedRuntimeArtifacts.length > 0 ? sourceDirectory : outputDirectory;
       const artifactPath = path.join(artifactDirectory, `${namespace}.${name}.parquet`).replaceAll("\\", "/");
-      sql = `SELECT * FROM read_parquet(${quoteLiteral(artifactPath)}) LIMIT ${options.limit}`;
+      if (datafusion) {
+        await datafusion.registerParquet("dbt_view", artifactPath);
+        sql = `SELECT * FROM dbt_view LIMIT ${options.limit}`;
+      } else sql = `SELECT * FROM read_parquet(${quoteLiteral(artifactPath)}) LIMIT ${options.limit}`;
     }
-    const result = await connection.runAndReadAll(sql);
+    if (datafusion) {
+      const { queryResult } = await import("../adapter/datafusion/result.js");
+      return { sql, ...(await queryResult(await datafusion.sql(sql))) };
+    }
+    const result = await connection!.runAndReadAll(sql);
     return {
       sql,
       columns: result.columnNames(),
@@ -1439,6 +1458,7 @@ export async function queryInformationSchema(options: {
   } finally {
     connection?.disconnectSync();
     instance?.closeSync();
+    await datafusion?.close();
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
 }

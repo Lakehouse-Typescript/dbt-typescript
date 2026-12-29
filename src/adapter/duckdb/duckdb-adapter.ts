@@ -1,3 +1,5 @@
+import { writeOutput } from "../../core/output.js";
+import { dbtConsole } from "../../core/logging.js";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
@@ -1783,7 +1785,7 @@ export class DuckDbAdapter implements DbtAdapter {
       this.motherDuckFlightRunner ??= new MotherDuckFlightRunner(
         this.flightsConfig,
         (sql) => this.execute(sql, { fetch: true }),
-        (level, message) => (level === "warn" ? process.stderr.write(`[WARN] ${message}\n`) : console.debug(message)),
+        (level, message) => (level === "warn" ? writeOutput("stderr", `[WARN] ${message}\n`) : dbtConsole.debug(message)),
       );
       await this.motherDuckFlightRunner.submit(options, {
         thisSql,
@@ -1859,8 +1861,8 @@ export class DuckDbAdapter implements DbtAdapter {
           maxBuffer: 50 * 1024 * 1024,
           signal: abortController.signal,
         });
-        if (stdout.trim()) console.log(stdout.trimEnd());
-        if (stderr.trim()) process.stderr.write(redactDbtSecretValues(stderr));
+        if (stdout.trim()) dbtConsole.log(stdout.trimEnd());
+        if (stderr.trim()) writeOutput("stderr", redactDbtSecretValues(stderr));
       } catch (error) {
         const childError = error as Error & { code?: string; stderr?: string; stdout?: string };
         if (this.executionInterrupted || childError.code === "ABORT_ERR") {

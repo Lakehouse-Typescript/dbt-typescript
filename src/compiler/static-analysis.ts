@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { analyze, foldIdentifier, formatType, resolveDialect, Schema, type Dialect, type SchemaMapping, type Scope, type Type } from "sqllens";
 import { DbtError } from "../core/errors.js";
 import { emitDbtWarning } from "../core/warnings.js";
@@ -39,6 +40,8 @@ function asMode(value: unknown, fallback: StaticAnalysisMode = "baseline"): Stat
 
 function dialectFor(adapterType: string): Dialect | undefined {
   try {
+    // Use PostgreSQL identifier folding and quoting for DataFusion's SQL subset.
+    if (adapterType === "datafusion") return resolveDialect("postgres");
     return resolveDialect(adapterType === "starburst" ? "trino" : adapterType === "lakecompute" ? "duckdb" : adapterType);
   } catch {
     return undefined;
@@ -617,7 +620,7 @@ export function analyzeRenderedModels(options: {
     const mode = MODE_RANK[configuredMode] < MODE_RANK[parentLimit] ? parentLimit : configuredMode;
     modes.set(resource.uniqueId, mode);
     if (configuredMode !== mode) {
-      console.info(`INFO ${resource.uniqueId}: static_analysis uses ${mode} because an upstream model uses a less strict mode`);
+      dbtConsole.info(`INFO ${resource.uniqueId}: static_analysis uses ${mode} because an upstream model uses a less strict mode`);
     }
   }
 

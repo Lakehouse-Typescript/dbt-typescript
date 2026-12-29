@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import type { Dirent, Stats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -442,7 +443,7 @@ export async function installProjectSkills(project: DbtProject, resourceProjects
     await assertSafeOutputDirectory(project.root, entry.providerDirectory, true);
     await writeSkillCopy(entry);
     installed += 1;
-    console.log(`Installed ${entry.skill.name} (${entry.skill.packageName}) -> ${entry.providerDirectory}`);
+    dbtConsole.log(`Installed ${entry.skill.name} (${entry.skill.packageName}) -> ${entry.providerDirectory}`);
   }
   return installed;
 }

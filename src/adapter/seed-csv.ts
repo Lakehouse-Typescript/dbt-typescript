@@ -1,6 +1,14 @@
 import { createReadStream } from "node:fs";
 import { DbtError } from "../core/errors.js";
 
+function escapedToken(input: string, index: number, quote: string, escape: string): string | undefined {
+  if (!input.startsWith(escape, index)) return undefined;
+  const next = index + escape.length;
+  if (input.startsWith(quote, next)) return quote;
+  if (escape !== quote && input.startsWith(escape, next)) return escape;
+  return undefined;
+}
+
 export function parseSeedCsvRows(source: string, delimiter: string, quote: string, escape: string): string[][] {
   if (!delimiter || !quote || !escape) throw new DbtError("Seed delimiter, quote, and escape values must be non-empty", { code: "INVALID_SEED_CSV" });
   const input = source.replace(/^\uFEFF/, "");
@@ -14,17 +22,13 @@ export function parseSeedCsvRows(source: string, delimiter: string, quote: strin
     const character = input[index] ?? "";
     const next = input[index + 1] ?? "";
     if (quoted) {
-      if (input.startsWith(escape + quote, index)) {
-        field += quote;
-        index += escape.length + quote.length;
+      const token = escapedToken(input, index, quote, escape);
+      if (token !== undefined) {
+        field += token;
+        index += escape.length + token.length;
       } else if (input.startsWith(quote, index)) {
-        if (escape === quote && input.startsWith(quote + quote, index)) {
-          field += quote;
-          index += quote.length * 2;
-        } else {
-          quoted = false;
-          index += quote.length;
-        }
+        quoted = false;
+        index += quote.length;
       } else {
         field += character;
         index += 1;
@@ -82,7 +86,7 @@ export function trimTrailingEmptySeedColumns(rows: string[][], hasHeader: boolea
 export async function seedCsvNeedsNormalization(filePath: string, delimiter: string, quote: string, escape: string): Promise<boolean> {
   if (!delimiter || !quote || !escape) return false;
   const stream = createReadStream(filePath, { encoding: "utf8" });
-  const maxTokenLength = Math.max(delimiter.length, quote.length * 2, escape.length + quote.length, 2);
+  const maxTokenLength = Math.max(delimiter.length, escape.length * 2, escape.length + quote.length, 2);
   let buffered = "";
   let index = 0;
   let quoted = false;
@@ -121,17 +125,13 @@ export async function seedCsvNeedsNormalization(filePath: string, delimiter: str
       const character = buffered[index] ?? "";
       const next = buffered[index + 1] ?? "";
       if (quoted) {
-        if (buffered.startsWith(escape + quote, index)) {
+        const token = escapedToken(buffered, index, quote, escape);
+        if (token !== undefined) {
           fieldHasContent = true;
-          index += escape.length + quote.length;
+          index += escape.length + token.length;
         } else if (buffered.startsWith(quote, index)) {
-          if (escape === quote && buffered.startsWith(quote + quote, index)) {
-            fieldHasContent = true;
-            index += quote.length * 2;
-          } else {
-            quoted = false;
-            index += quote.length;
-          }
+          quoted = false;
+          index += quote.length;
         } else {
           fieldHasContent = true;
           index += 1;
@@ -157,8 +157,10 @@ export async function seedCsvNeedsNormalization(filePath: string, delimiter: str
     }
   };
 
+  let firstChunk = true;
   for await (const chunk of stream) {
-    buffered += String(chunk);
+    buffered += firstChunk ? String(chunk).replace(/^\uFEFF/, "") : String(chunk);
+    firstChunk = false;
     consume(false);
     buffered = buffered.slice(index);
     index = 0;
@@ -169,14 +171,22 @@ export async function seedCsvNeedsNormalization(filePath: string, delimiter: str
 }
 
 function csvField(value: string, delimiter: string, quote: string, escape: string): string {
-  if (!value.includes(delimiter) && !value.includes(quote) && !/[\r\n]/.test(value) && value.trim() === value) return value;
-  const escaped = value.replaceAll(quote, escape === quote ? quote + quote : escape + quote);
+  // A value ending in "|" would merge with the start of a "||" delimiter.
+  const needsDelimiterQuotes = delimiter.length === 1 ? value.includes(delimiter) : (value + delimiter).indexOf(delimiter) < value.length;
+  if (!needsDelimiterQuotes && !value.includes(quote) && !value.includes(escape) && !/[\r\n]/.test(value) && value.trim() === value) return value;
+  const literal = escape === quote ? value : value.replaceAll(escape, () => escape + escape);
+  const escaped = literal.replaceAll(quote, () => escape + quote);
   return `${quote}${escaped}${quote}`;
 }
 
 function serializeSeedCsvRows(rows: string[][], source: string, delimiter: string, quote: string, escape: string): string {
   const lineEnding = source.includes("\r\n") ? "\r\n" : source.includes("\r") ? "\r" : "\n";
-  const body = rows.map((row) => row.map((field) => csvField(field, delimiter, quote, escape)).join(delimiter)).join(lineEnding);
+  const body = rows
+    .map((row) => {
+      if (row.length === 1 && row[0] === "") return quote + quote;
+      return row.map((field) => csvField(field, delimiter, quote, escape)).join(delimiter);
+    })
+    .join(lineEnding);
   return source.endsWith("\n") || source.endsWith("\r") ? body + lineEnding : body;
 }
 

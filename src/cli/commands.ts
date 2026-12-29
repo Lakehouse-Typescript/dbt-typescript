@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { runnerOptions, writeOutput } from "../core/output.js";
 import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -9,6 +11,8 @@ import { relationTypeForMaterialization } from "../core/relation.js";
 import { dbtJinjaModules } from "../compiler/jinja-modules.js";
 import {
   beginCliLogging,
+  dbtConsole,
+  withCommandLogging,
   configureCliLogging,
   finishCliTelemetry,
   getCliInvocationId,
@@ -241,7 +245,7 @@ async function writeInfoSchemaForCommand(options: {
       : {}),
   });
   await syncDocumentationIndex(outputDirectory, path.resolve(options.project.root, options.project.config.targetPath));
-  console.log(`Wrote Information Schema to ${path.relative(options.project.root, outputDirectory) || "."}`);
+  dbtConsole.log(`Wrote Information Schema to ${path.relative(options.project.root, outputDirectory) || "."}`);
   return outputDirectory;
 }
 
@@ -329,13 +333,13 @@ function errorText(error: unknown): string {
 async function runDebugCommand(args: CliArguments): Promise<number> {
   if (args.configDir) {
     const { project } = await loadProjectWithAdapterFlags(args, { ignoreProfileErrors: true });
-    console.log(`Profiles directory: ${await resolveProfilesDirectory(project, args.profilesDirectory)}`);
+    dbtConsole.log(`Profiles directory: ${await resolveProfilesDirectory(project, args.profilesDirectory)}`);
     return 0;
   }
 
   let failed = false;
   const report = (label: string, success: boolean, detail: string): void => {
-    if (success) console.log(`${label}: ${detail}`);
+    if (success) dbtConsole.log(`${label}: ${detail}`);
     else {
       writeCliError(`${label}: ${detail}`);
       failed = true;
@@ -397,8 +401,8 @@ async function runDebugCommand(args: CliArguments): Promise<number> {
     activateDbtWarningPolicy(args, project);
     checkDbtVersionRequirements([project], dbtVersionCheckOptions(args));
     if (!args.connection) {
-      console.log(`dbt version: ${ENGINE_VERSION}`);
-      console.log(`Runtime: Node.js ${process.version} on ${process.platform} ${os.release()}`);
+      dbtConsole.log(`dbt version: ${ENGINE_VERSION}`);
+      dbtConsole.log(`Runtime: Node.js ${process.version} on ${process.platform} ${os.release()}`);
       try {
         const { stdout } = await execFile("git", ["--version"]);
         report("Git", true, stdout.trim());
@@ -1158,7 +1162,7 @@ function printQueryResult(columns: string[], rows: unknown[][], output: string |
   if (rows.length === 0) writeCliOutput("(no rows)");
   else {
     const normalizedRows = redactDbtSecretData(queryRowsForTable(columns, rows, columnTypes)) as Array<Record<string, unknown>>;
-    console.table(normalizedRows);
+    dbtConsole.table(normalizedRows);
   }
 }
 
@@ -1712,7 +1716,7 @@ async function runOperation(options: {
       [...operationAdapters.entries()].filter(([type]) => type !== operationProfile.adapterType).map(([, mappedAdapter]) => mappedAdapter.close()),
     );
   }
-  console.log(`Executed ${operationName}`);
+  dbtConsole.log(`Executed ${operationName}`);
   return 0;
 }
 
@@ -1834,7 +1838,7 @@ async function generateDocumentation(options: {
     const message = compileError instanceof Error ? compileError.message : compileError === undefined ? undefined : String(compileError);
     const completedAt = new Date();
     if (message) writeCliError(`ERROR ${node.name}: ${message}`);
-    else if (skipped) console.log(`SKIP ${node.name} because an upstream resource failed to compile`);
+    else if (skipped) dbtConsole.log(`SKIP ${node.name} because an upstream resource failed to compile`);
     runResults?.add(
       makeRunResultEntry({
         status: compileError !== undefined ? "error" : skipped ? "skipped" : "success",
@@ -1905,7 +1909,7 @@ async function writeCatalogForCommand(options: {
   });
   const catalogPath = await writeCatalogArtifact(project, catalog);
   captureRunCatalog(catalog);
-  console.log(`Wrote ${path.relative(project.root, catalogPath)}`);
+  dbtConsole.log(`Wrote ${path.relative(project.root, catalogPath)}`);
   return catalog;
 }
 
@@ -2314,7 +2318,7 @@ async function withProjectRunHooks<T>(
         const unitTest = options.discovered.unitTests.find((candidate) => candidate.uniqueId === uniqueId);
         const name = node?.name ?? unitTest?.name ?? uniqueId;
         const message = "Skipped because an on-run-start hook failed";
-        console.log(`SKIP ${name} because an on-run-start hook failed`);
+        dbtConsole.log(`SKIP ${name} because an on-run-start hook failed`);
         options.runResults.add(
           makeRunResultEntry({
             status: "skipped",
@@ -2430,7 +2434,15 @@ function configuredResourcePaths(project: DbtProject): string[] {
   return [...new Set([...configuredPaths, ...defaultedPaths])].map((resourcePath) => path.resolve(project.root, resourcePath));
 }
 
-export async function runCommand(args: CliArguments, retrying = false): Promise<number> {
+export function runCommand(args: CliArguments, retrying = false): Promise<number> {
+  return executeCommand(args, retrying, false);
+}
+
+export function runCliCommand(args: CliArguments): Promise<number> {
+  return executeCommand(args, false, true);
+}
+
+async function executeCommand(args: CliArguments, retrying: boolean, handleSigint: boolean): Promise<number> {
   warnedFeatureFlagArguments.delete(args);
   warnedLegacyRunCacheModeArguments.delete(args);
   const projectDirectory = configuredProjectDirectory(args.projectDirectory);
@@ -2439,7 +2451,7 @@ export async function runCommand(args: CliArguments, retrying = false): Promise<
     if (args.positional.length > 0) throw new DbtError("lsp does not accept positional arguments", { code: "CLI_USAGE" });
     const userSettingsFlags = args.userSettingsFlags ?? (await loadUserSettingsFlags());
     const featureSnapshot = new FeatureFlagSnapshot(args.features ?? [], userSettingsFlags);
-    for (const warning of featureSnapshot.warnings) console.warn(`[WARNING][FeatureFlag]: ${warning}`);
+    for (const warning of featureSnapshot.warnings) dbtConsole.warn(`[WARNING][FeatureFlag]: ${warning}`);
     emitLegacyRunCacheModeWarning(args);
     return withFeatureFlagSnapshot(featureSnapshot, () =>
       runDbtLanguageServer({
@@ -2456,7 +2468,9 @@ export async function runCommand(args: CliArguments, retrying = false): Promise<
       }),
     );
   }
-  const invocation = invocationQueue.then(async () => {
+  const invocation = invocationQueue.then(() => withCommandLogging(async () => {
+    const signal = runnerOptions()?.signal;
+    if (signal?.aborted) return 2;
     warnedDeprecatedFlagArguments.delete(args);
     const helpOrVersion = args.help || args.version || args.command === "help" || args.command === "man" || args.command === "completions";
     if (!helpOrVersion && args.userSettingsFlags === undefined) args.userSettingsFlags = await loadUserSettingsFlags();
@@ -2493,18 +2507,23 @@ export async function runCommand(args: CliArguments, retrying = false): Promise<
         });
     const cancellation: ActiveCommandCancellation = { requested: false, signalCount: 0 };
     activeCommandCancellation = cancellation;
-    const handleInterrupt = (): void => {
+    const handleInterrupt = AsyncLocalStorage.bind((): void => {
       cancellation.signalCount += 1;
-      if (cancellation.signalCount > 1) process.exit(2);
+      if (handleSigint && cancellation.signalCount > 1) process.exit(2);
       if (cancellation.requested) return;
       cancellation.requested = true;
-      console.error("Interrupt received; stopping the current dbt command.");
+      dbtConsole.error("Interrupt received; stopping the current dbt command.");
       attachCommandAdapter(cancellation.adapter);
-    };
-    process.on("SIGINT", handleInterrupt);
+    });
+    if (handleSigint) process.on("SIGINT", handleInterrupt);
+    signal?.addEventListener("abort", handleInterrupt, { once: true });
     let exitCode = 1;
     const stateServiceClients = new Set<StateServiceClient>();
     try {
+      if (signal?.aborted) {
+        exitCode = 2;
+        return exitCode;
+      }
       exitCode = await withFeatureFlagSnapshot(featureSnapshot, async () => {
         try {
           return await runCommandInternal(args, retrying, stateServiceClients);
@@ -2529,13 +2548,14 @@ export async function runCommand(args: CliArguments, retrying = false): Promise<
     } finally {
       await cancellation.cancelPromise?.catch(() => false);
       for (const client of stateServiceClients) client.close();
-      process.off("SIGINT", handleInterrupt);
+      if (handleSigint) process.off("SIGINT", handleInterrupt);
+      signal?.removeEventListener("abort", handleInterrupt);
       if (activeCommandCancellation === cancellation) activeCommandCancellation = undefined;
       setDbtWarningPolicy(previousWarningPolicy);
       await finishCliTelemetry(exitCode);
       restoreLogging();
     }
-  });
+  }));
   invocationQueue = invocation.then(
     () => undefined,
     () => undefined,
@@ -2582,11 +2602,11 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
     if (args.output !== undefined && args.output !== "json") {
       throw new DbtError("Version output format must be json when --format is used with --version", { code: "CLI_USAGE" });
     }
-    console.log(args.output === "json" ? JSON.stringify({ version: DBT_VERSION }) : `dbt ${DBT_VERSION}`);
+    dbtConsole.log(args.output === "json" ? JSON.stringify({ version: DBT_VERSION }) : `dbt ${DBT_VERSION}`);
     return 0;
   }
   if (args.help || args.command === "help") {
-    console.log(commandHelpText(args.command, args.positional));
+    dbtConsole.log(commandHelpText(args.command, args.positional));
     return 0;
   }
   if (args.command === "login") return runDbtLoginCommand(args.positional);
@@ -2597,7 +2617,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
     const script = generateShellCompletions(args.positional[0]!);
     if (!script)
       throw new DbtError(`Unsupported shell ${JSON.stringify(args.positional[0])}. Choose one of: ${COMPLETION_SHELLS.join(", ")}`, { code: "CLI_USAGE" });
-    process.stdout.write(script);
+    writeOutput("stdout", script);
     return 0;
   }
   if (args.command === "man") {
@@ -2614,7 +2634,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
       if (!schema) {
         throw new DbtError(`Unknown schema ${JSON.stringify(request.name)}. Available schemas: ${DBT_MAN_SCHEMA_NAMES.join(", ")}`, { code: "CLI_USAGE" });
       }
-      console.log(JSON.stringify(schema, null, 2));
+      dbtConsole.log(JSON.stringify(schema, null, 2));
     }
     return 0;
   }
@@ -2648,7 +2668,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
       ...(args.exclude ? { exclude: args.exclude } : {}),
       ...(args.verbose === true ? { verbose: true } : {}),
     });
-    console.log(output);
+    dbtConsole.log(output);
     return 0;
   }
   if (args.stateLogFile !== undefined) throw new DbtError("--log-file is supported by state explain", { code: "CLI_USAGE" });
@@ -2701,8 +2721,8 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
       const packageProjects = await loadInstalledSkillProjects(project);
       await installProjectSkills(project, [project, ...packageProjects], args.aiProvider);
     }
-    if (result.installed) console.log(`Installed ${result.count} packages; wrote ${path.relative(project.root, result.lockPath)}`);
-    else console.log(`Wrote ${path.relative(project.root, result.lockPath)} for ${result.count} packages`);
+    if (result.installed) dbtConsole.log(`Installed ${result.count} packages; wrote ${path.relative(project.root, result.lockPath)}`);
+    else dbtConsole.log(`Wrote ${path.relative(project.root, result.lockPath)} for ${result.count} packages`);
     return 0;
   }
   if (args.command === "format" || args.command === "lint") {
@@ -2776,7 +2796,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
         profile,
       );
       await runResults.write();
-      console.log("Nothing to retry from the previous invocation");
+      dbtConsole.log("Nothing to retry from the previous invocation");
       return 0;
     }
 
@@ -2804,7 +2824,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
         profile,
       );
       await runResults.write();
-      console.log("Nothing to retry from the previous invocation");
+      dbtConsole.log("Nothing to retry from the previous invocation");
       return 0;
     }
     const retryOptions = { ...args };
@@ -3059,7 +3079,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
           documentation.outputDirectory,
           writeJsonEnabled(args, project, profile),
         );
-        console.log(`Generated documentation in ${path.relative(project.root, documentation.outputDirectory) || "."}`);
+        dbtConsole.log(`Generated documentation in ${path.relative(project.root, documentation.outputDirectory) || "."}`);
         return 0;
       } finally {
         await runResults.write();
@@ -3225,7 +3245,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
         runtimeFlags: runtimeFlagsForCli(args),
         runResults,
       });
-      console.log(
+      dbtConsole.log(
         `${result.passed} checks passed, ${result.warned} checks warned, ${result.failed} checks failed${result.skipped ? `, ${result.skipped} checks skipped` : ""}`,
       );
       return result.failed === 0 ? 0 : 1;
@@ -3307,10 +3327,10 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
       process_manifest_elapsed: (performance.now() - parseStartedAt) / 1_000,
       load_all_elapsed: (performance.now() - commandStartedAt) / 1_000,
     });
-    console.log(
+    dbtConsole.log(
       `Parsed ${result.resourceCount} resources${writeJsonEnabled(args, project, profile) ? `; wrote ${path.relative(project.root, result.manifestPath)}` : ""}`,
     );
-    console.log(`Performance info: ${path.relative(project.root, perfInfoPath)}`);
+    dbtConsole.log(`Performance info: ${path.relative(project.root, perfInfoPath)}`);
     const catalog = args.writeCatalog
       ? await writeCatalogForCommand({ args, project, ...(profile ? { profile } : {}), ...(adapter ? { adapter } : {}), discovered })
       : undefined;
@@ -3453,7 +3473,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
             const message = compileError instanceof Error ? compileError.message : compileError === undefined ? undefined : String(compileError);
             const completedAt = new Date();
             if (message) writeCliError(`ERROR ${node.name}: ${message}`);
-            else if (skipped) console.log(`SKIP ${node.name} because an upstream resource failed to compile`);
+            else if (skipped) dbtConsole.log(`SKIP ${node.name} because an upstream resource failed to compile`);
             runResults.add(
               makeRunResultEntry({
                 status: compileError !== undefined ? "error" : skipped ? "skipped" : "success",
@@ -3474,7 +3494,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
             if (compiledIds.has(node.uniqueId)) continue;
             writeCliError(`ERROR ${node.name}: ${error instanceof Error ? error.message : String(error)}`);
           }
-          console.log(
+          dbtConsole.log(
             `Compiled ${result.compiled.length} resources${writeJsonEnabled(args, project, profile) ? `; wrote ${path.relative(project.root, result.manifestPath)}` : ""}`,
           );
           return result.errors.length > 0 ? 1 : 0;
@@ -3561,7 +3581,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
           runtimeFlags: runtimeFlagsForCli(args),
           runResults,
         });
-        console.log(
+        dbtConsole.log(
           `${checkResult.passed} checks passed, ${checkResult.warned} checks warned, ${checkResult.failed} checks failed${checkResult.skipped ? `, ${checkResult.skipped} checks skipped` : ""}`,
         );
         if (checkResult.failed > 0) {
@@ -3608,14 +3628,14 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
             preparsed,
           });
           if (args.command === "snapshot") {
-            console.log(`Executed ${result.snapshotCount} snapshots`);
+            dbtConsole.log(`Executed ${result.snapshotCount} snapshots`);
             return 0;
           }
-          console.log(
+          dbtConsole.log(
             `Built ${result.modelCount} models${result.functionCount > 0 ? ` and created ${result.functionCount} functions` : ""}${result.snapshotCount > 0 ? ` and executed ${result.snapshotCount} snapshots` : ""}`,
           );
           if (args.command === "build") {
-            console.log(`${result.testResult.passed} tests passed, ${result.testResult.warned} tests warned, ${result.testResult.failed} tests failed`);
+            dbtConsole.log(`${result.testResult.passed} tests passed, ${result.testResult.warned} tests warned, ${result.testResult.failed} tests failed`);
             if (result.testResult.failed > 0) return 1;
           }
           return 0;
@@ -3812,7 +3832,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
           }
         },
       );
-      console.log(`${result.passed} tests passed, ${result.warned} tests warned, ${result.failed} tests failed`);
+      dbtConsole.log(`${result.passed} tests passed, ${result.warned} tests warned, ${result.failed} tests failed`);
       return result.failed === 0 ? 0 : 1;
     } finally {
       await runResults.write();
@@ -3971,7 +3991,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
                 runResults.add(
                   makeRunResultEntry({ status: "success", uniqueId: node.uniqueId, startedAt, completedAt: new Date(), compiledCode: null, relationName }),
                 );
-                console.log(
+                dbtConsole.log(
                   seedCacheResult.result === "reused"
                     ? `OK reused ${relationName} from dbt State`
                     : seedCacheResult.result === "cloned"
@@ -4000,7 +4020,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
                     const skippedAt = new Date();
                     const skippedContext = adapterContextForResource(skippedNode, executionProfile, adaptersByType, discovered);
                     const skippedRelationName = skippedContext.adapter.renderRelation(relationFor(skippedNode, skippedContext.profile));
-                    console.log(`SKIP seed ${skippedNode.name} because fail-fast stopped execution`);
+                    dbtConsole.log(`SKIP seed ${skippedNode.name} because fail-fast stopped execution`);
                     runResults.add(
                       makeRunResultEntry({
                         status: "skipped",
@@ -4031,7 +4051,7 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
     const projectRoot = path.resolve(project.root);
     const canonicalProjectRoot = await canonicalCleanPath(projectRoot);
     const removedSkills = await removeManagedProjectSkills(project);
-    for (const skillPath of removedSkills) console.log(`Removed managed skill ${skillPath}`);
+    for (const skillPath of removedSkills) dbtConsole.log(`Removed managed skill ${skillPath}`);
     const protectedPaths = await Promise.all([...configuredResourcePaths(project), ...skillOutputDirectories(project)].map(canonicalCleanBoundaryPath));
     const cleanTargets = [...new Set([...project.config.cleanTargets, project.config.targetPath].map((target) => path.resolve(project.root, target)))];
     for (const targetPath of cleanTargets) {
@@ -4049,9 +4069,9 @@ async function runCommandInternal(args: CliArguments, retrying = false, stateSer
       }
       const result = await removeUnprotectedCleanPath(targetPath, protectedPaths);
       const displayPath = path.relative(projectRoot, targetPath) || ".";
-      if (result === "removed") console.log(`Removed ${displayPath}`);
-      else if (result === "partial") console.log(`Removed unprotected files under ${displayPath}; preserved configured resource paths`);
-      else console.log(`Preserved configured resource path ${displayPath}`);
+      if (result === "removed") dbtConsole.log(`Removed ${displayPath}`);
+      else if (result === "partial") dbtConsole.log(`Removed unprotected files under ${displayPath}; preserved configured resource paths`);
+      else dbtConsole.log(`Preserved configured resource path ${displayPath}`);
     }
     return 0;
   }

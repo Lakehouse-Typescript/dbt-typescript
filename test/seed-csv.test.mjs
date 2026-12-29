@@ -144,3 +144,44 @@ test("trims only trailing empty columns when a header is present", () => {
   assert.equal(trimTrailingEmptySeedColumns(emptyHeader, true), true);
   assert.deepEqual(emptyHeader, [[], []]);
 });
+
+test("keeps explicit one-column empty rows distinct from blank lines", () => {
+  const normalized = normalizeSeedCsv("name,\r\nfirst,\r\n,\r\n\r\nlast,\r\n,", ",", '"', '"');
+  assert.equal(normalized, 'name\r\nfirst\r\n""\r\nlast\r\n""');
+  const rows = [["name"], ["first"], [""], ["last"], [""]];
+  assert.deepEqual(parseSeedCsvRows(normalized, ",", '"', '"'), rows);
+  assert.equal(serializeSeedCsvTable(rows, ",", "'", "\\"), "name\nfirst\n''\nlast\n''\n");
+});
+
+test("round-trips custom escapes next to closing quotes and literal quotes", () => {
+  const rows = [["path"], ["home,dir\\"], ['a\\"b'], ["a\\\\b"], ["line\n\\"]];
+  const csv = serializeSeedCsvTable(rows, ",", '"', "\\");
+  assert.equal(csv, 'path\n"home,dir\\\\"\n"a\\\\\\"b"\n"a\\\\\\\\b"\n"line\n\\\\"\n');
+  assert.deepEqual(parseSeedCsvRows(csv, ",", '"', "\\"), rows);
+  const multi = [["value"], ["x||y~~~"], ["~~##"], ["~~||~~"]];
+  assert.deepEqual(parseSeedCsvRows(serializeSeedCsvTable(multi, "||", "##", "~~"), "||", "##", "~~"), multi);
+});
+
+test("streamed checks recognize a BOM and escaped escapes across read boundaries", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "dbt-seed-csv-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, "seed.csv");
+  await writeFile(filePath, '\uFEFF"last,first",age\nFoo,8,\n');
+  assert.equal(await seedCsvNeedsNormalization(filePath, ",", '"', '"'), true);
+  const prefix = 'name\n"';
+  const value = "x".repeat(65_535 - prefix.length);
+  const source = prefix + value + '\\\\"\nlast';
+  await writeFile(filePath, source + ",\n");
+  assert.equal(await seedCsvNeedsNormalization(filePath, ",", '"', "\\"), true);
+  await writeFile(filePath, source);
+  assert.equal(await seedCsvNeedsNormalization(filePath, ",", '"', "\\"), false);
+});
+
+test("quotes partial delimiters at field boundaries", () => {
+  const rows = [
+    ["id", "name"],
+    ["left|", "right"],
+    ["|", "|"],
+  ];
+  assert.deepEqual(parseSeedCsvRows(serializeSeedCsvTable(rows, "||", '"', '"'), "||", '"', '"'), rows);
+});

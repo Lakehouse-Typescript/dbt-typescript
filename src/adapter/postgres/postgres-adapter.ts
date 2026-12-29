@@ -1,3 +1,4 @@
+import { dbtConsole } from "../../core/logging.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -398,7 +399,7 @@ export class PostgresAdapter implements DbtAdapter {
       for (const ssl of attempts) {
         const poolConfig = this.poolConfig(profile, ssl);
         const pool = new Pool(poolConfig);
-        pool.on("error", (error) => console.error(`PostgreSQL connection error: ${error.message}`));
+        pool.on("error", (error) => dbtConsole.error(`PostgreSQL connection error: ${error.message}`));
         pool.on("connect", (client) => this.installClientQueryCommentRuntime(client));
         pool.on("remove", (client) => this.activeQueryCounts.delete(client));
         try {

@@ -945,6 +945,11 @@ Commands:
   man               Print JSON schemas for dbt project configuration files
   help              Display this help
 
+Examples:
+  ${dbtName} ls --resource-type model
+  ${dbtName} compile --select orders
+  ${dbtName} build --help
+
 Options:
   --project-dir, -p <path>   Project directory
   --schema <name>            Print post-Jinja JSON schema (repeatable): selector, schema, project, profile, dbt_cloud, packages, dependencies, telemetry, catalogs

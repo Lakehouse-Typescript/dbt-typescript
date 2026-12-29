@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DuckDbAdapter } from "../adapter/duckdb/duckdb-adapter.js";
@@ -147,7 +148,7 @@ export async function executeProjectChecks(options: {
   const checks = selected.enabled;
   const summary: CheckExecutionSummary = { passed: 0, warned: 0, failed: 0, skipped: selected.disabled.length };
   for (const check of selected.disabled) {
-    console.log(`SKIP ${check.name} (disabled)`);
+    dbtConsole.log(`SKIP ${check.name} (disabled)`);
     options.runResults?.add(
       makeRunResultEntry({ status: "skipped", uniqueId: check.uniqueId, startedAt: new Date(), completedAt: new Date(), message: "Check is disabled" }),
     );
@@ -189,17 +190,17 @@ export async function executeProjectChecks(options: {
         const status = rows.length === 0 ? "pass" : severity === "warn" ? "warn" : "fail";
         if (status === "pass") {
           summary.passed += 1;
-          console.log(`PASS ${check.name}`);
+          dbtConsole.log(`PASS ${check.name}`);
         } else if (status === "warn") {
           emitDbtWarning("LogCheckResult", `${check.name} (${rows.length} result rows)`, `WARN ${check.name} (${rows.length} result rows)`);
           summary.warned += 1;
         } else {
           summary.failed += 1;
-          console.error(`FAIL ${check.name} (${rows.length} result rows)`);
+          dbtConsole.error(`FAIL ${check.name} (${rows.length} result rows)`);
         }
-        for (const row of visibleRows) console.log(displayRow(rowObject(result.columns, row)));
+        for (const row of visibleRows) dbtConsole.log(displayRow(rowObject(result.columns, row)));
         if (visibleRows.length < rows.length)
-          console.log(`Showing ${visibleRows.length} of ${rows.length} result rows; rerun with --limit -1 to show all rows`);
+          dbtConsole.log(`Showing ${visibleRows.length} of ${rows.length} result rows; rerun with --limit -1 to show all rows`);
         options.runResults?.add(
           makeRunResultEntry({
             status,

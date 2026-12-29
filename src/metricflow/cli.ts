@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { dbtName, mfName } from "../cli/command-name.js";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -76,6 +77,10 @@ Commands:
   validate-configs      Parse semantic models, metrics, and saved queries
   health-checks         Check the configured warehouse connection
   tutorial              Display a short query example
+
+Examples:
+  ${mfName} list metrics
+  ${mfName} query --metrics revenue --group-by metric_time__month --compile
 
 Query options:
   --metrics <names>       Comma-separated metric names
@@ -404,18 +409,18 @@ async function printResult(result: QueryResult, output: MetricFlowArguments["out
   if (csvFile) {
     const csv = [columns.map(csvValue).join(","), ...rows.map((row) => columns.map((column) => csvValue(row[column])).join(","))].join("\n");
     await writeFile(path.resolve(csvFile), `${csv}\n`, "utf8");
-    console.log(redactDbtSecretValues(`Successfully wrote query output to ${csvFile}`));
+    dbtConsole.log(redactDbtSecretValues(`Successfully wrote query output to ${csvFile}`));
     return;
   }
   if (output === "json") {
-    console.log(JSON.stringify(rows, null, 2));
+    dbtConsole.log(JSON.stringify(rows, null, 2));
   } else if (output === "csv") {
-    console.log(columns.map(csvValue).join(","));
-    for (const row of rows) console.log(columns.map((column) => csvValue(row[column])).join(","));
+    dbtConsole.log(columns.map(csvValue).join(","));
+    for (const row of rows) dbtConsole.log(columns.map((column) => csvValue(row[column])).join(","));
   } else if (rows.length === 0) {
-    console.log("(no rows)");
+    dbtConsole.log("(no rows)");
   } else {
-    console.table(rows);
+    dbtConsole.table(rows);
   }
 }
 
@@ -502,7 +507,7 @@ function listCatalog(args: MetricFlowArguments, discovered: DiscoveredProject): 
   if (args.resource === "saved-queries") {
     const nameCounts = new Map<string, number>();
     for (const query of discovered.savedQueries) nameCounts.set(query.name, (nameCounts.get(query.name) ?? 0) + 1);
-    console.table(
+    dbtConsole.table(
       redactDbtSecretData(
         discovered.savedQueries.map((query) => ({
           name: nameCounts.get(query.name) === 1 ? query.name : `${query.packageName}.${query.name}`,
@@ -519,7 +524,7 @@ function listCatalog(args: MetricFlowArguments, discovered: DiscoveredProject): 
   if (args.resource === "metrics") {
     const search = args.search?.toLocaleLowerCase();
     const metrics = selected.metrics.filter((metric) => !search || `${metric.name} ${metric.description}`.toLocaleLowerCase().includes(search));
-    console.table(
+    dbtConsole.table(
       redactDbtSecretData(
         metrics.map((metric) => {
           const dimensions = dimensionsForModels(semanticModelsForMetric(metric, discovered)).map((dimension) => dimension.name);
@@ -539,7 +544,7 @@ function listCatalog(args: MetricFlowArguments, discovered: DiscoveredProject): 
       metricNames.length > 0
         ? selected.metrics.map((metric) => dimensionsForModels(semanticModelsForMetric(metric, discovered)))
         : [dimensionsForModels(selected.semanticModels)];
-    console.table(redactDbtSecretData(commonResources(groups)));
+    dbtConsole.table(redactDbtSecretData(commonResources(groups)));
     return 0;
   }
   if (args.resource === "entities") {
@@ -547,7 +552,7 @@ function listCatalog(args: MetricFlowArguments, discovered: DiscoveredProject): 
       metricNames.length > 0
         ? selected.metrics.map((metric) => entitiesForModels(semanticModelsForMetric(metric, discovered)))
         : [entitiesForModels(selected.semanticModels)];
-    console.table(redactDbtSecretData(commonResources(groups)));
+    dbtConsole.table(redactDbtSecretData(commonResources(groups)));
     return 0;
   }
   return 0;
@@ -573,7 +578,7 @@ async function runQuery(args: MetricFlowArguments, context: MetricFlowContext): 
   const request = queryRequest(args, context.discovered);
   const plan = planMetricFlowQuery(request, context.discovered, adapter);
   if (args.showDataflowPlan)
-    console.log(
+    dbtConsole.log(
       JSON.stringify(
         redactDbtSecretData({ metrics: plan.metrics, group_by: plan.groupBy, source_relation: plan.sourceRelation, dataflow: plan.dataflow }),
         null,
@@ -583,7 +588,7 @@ async function runQuery(args: MetricFlowArguments, context: MetricFlowContext): 
   if (args.compile || args.showDataflowPlan || args.showSqlDescriptions) {
     const descriptions = args.showSqlDescriptions ? metricDescriptionRows(context.discovered, request.metrics, request.groupBy) : [];
     const descriptionComments = descriptions.map((entry) => `-- ${entry.field}: ${entry.description.replace(/[\r\n]+/g, " ")}`);
-    console.log(redactDbtSecretValues([...descriptionComments, plan.sql].join("\n")));
+    dbtConsole.log(redactDbtSecretValues([...descriptionComments, plan.sql].join("\n")));
     return 0;
   }
   try {
@@ -607,7 +612,7 @@ async function runDimensionValues(args: MetricFlowArguments, context: MetricFlow
     ...(args.endTime === undefined ? {} : { endTime: args.endTime }),
   });
   if (args.compile) {
-    console.log(redactDbtSecretValues(sql));
+    dbtConsole.log(redactDbtSecretValues(sql));
     return 0;
   }
   try {
@@ -625,7 +630,7 @@ async function runHealthChecks(adapter: DbtAdapter, profile: DbtProfile): Promis
     const result = await adapter.execute("SELECT 1 AS metricflow_health_check", { fetch: true });
     if (result.rows.length !== 1 || result.rows[0]?.[0] !== 1)
       throw new DbtError("Warehouse health check returned an unexpected result", { code: "METRICFLOW_HEALTH_CHECK_FAILED" });
-    console.log(`Connected to ${profile.adapterType}; warehouse query succeeded.`);
+    dbtConsole.log(`Connected to ${profile.adapterType}; warehouse query succeeded.`);
   } finally {
     await adapter.close();
   }
@@ -639,23 +644,23 @@ function savedQueryCount(discovered: DiscoveredProject): number {
 export async function runMetricFlowCommand(argv: string[]): Promise<number> {
   const args = parseArguments(argv);
   if (args.version) {
-    console.log(`MetricFlow ${ENGINE_VERSION}`);
+    dbtConsole.log(`MetricFlow ${ENGINE_VERSION}`);
     return 0;
   }
   if (args.help || args.command === "help") {
-    console.log(MF_HELP);
+    dbtConsole.log(MF_HELP);
     return 0;
   }
   if (args.command === "tutorial") {
-    console.log("Query a semantic metric with: dbt sl query --metrics revenue --group-by metric_time__month");
-    console.log("Add --where \"{{ Dimension('country') }} = 'DE'\" to filter results.");
+    dbtConsole.log("Query a semantic metric with: dbt sl query --metrics revenue --group-by metric_time__month");
+    dbtConsole.log("Add --where \"{{ Dimension('country') }} = 'DE'\" to filter results.");
     return 0;
   }
   args.userSettingsFlags = await loadUserSettingsFlags();
   const needsAdapter = args.command === "query" || args.command === "health-checks" || (args.command === "list" && args.resource === "dimension-values");
   const context = await contextFor(args, needsAdapter);
   if (args.command === "validate" || args.command === "validate-configs") {
-    console.log(
+    dbtConsole.log(
       `Validated ${context.discovered.semanticModels.length} semantic models, ${context.discovered.metrics.length} metrics, and ${savedQueryCount(context.discovered)} saved queries.`,
     );
     return 0;

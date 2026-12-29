@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { copyFile, cp, mkdir, readdir, rm, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { createReadStream } from "node:fs";
@@ -368,7 +369,7 @@ export async function serveDocumentation(options: DocumentationSiteOptions, depe
   });
   const urlHost = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "[::1]" : host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   const url = `http://${urlHost}:${port}`;
-  console.log(`Serving documentation at ${url}`);
+  dbtConsole.log(`Serving documentation at ${url}`);
   if (args.noOpen !== true) openBrowser(url);
   return 0;
 }
@@ -378,8 +379,8 @@ function openBrowser(url: string): void {
   const commandArgs = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   const child = spawn(command, commandArgs, { detached: true, stdio: "ignore" });
   child.once("error", () => {
-    console.warn("Open this URL in your browser to view documentation:");
-    console.warn(url);
+    dbtConsole.warn("Open this URL in your browser to view documentation:");
+    dbtConsole.warn(url);
   });
   child.unref();
 }

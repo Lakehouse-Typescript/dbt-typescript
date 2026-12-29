@@ -4,6 +4,7 @@ export { SalesforceData360Adapter } from "./adapter/salesforce/salesforce-adapte
 export type { AdbcWarehouse } from "./adapter/adbc/adbc-adapter.js";
 export { createAdapterForProfile, registerAdapter } from "./adapter/registry.js";
 export { DbtRunner, runDbtCommand } from "./cli/runner.js";
+export type { DbtRunnerOptions } from "./core/output.js";
 export type { DbtRunnerResult } from "./cli/runner.js";
 export type { RunResultEntry } from "./project/run-results.js";
 export type { CatalogArtifact } from "./project/catalog.js";

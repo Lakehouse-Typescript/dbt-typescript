@@ -1,3 +1,4 @@
+import { withRunnerOptions, type DbtRunnerOptions } from "../core/output.js";
 import { asDbtError, type DbtError } from "../core/errors.js";
 import { loadLocalEnvironmentFile } from "../config/environment.js";
 import type { CliArguments } from "./arguments.js";
@@ -19,7 +20,15 @@ function isCliArguments(value: readonly string[] | CliArguments): value is CliAr
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export async function runDbtCommand(argumentsOrCli: readonly string[] | CliArguments, overrides: Partial<CliArguments> = {}): Promise<number> {
+export function runDbtCommand(
+  argumentsOrCli: readonly string[] | CliArguments,
+  overrides: Partial<CliArguments> = {},
+  options: DbtRunnerOptions = {},
+): Promise<number> {
+  return withRunnerOptions(options, () => invokeCommand(argumentsOrCli, overrides));
+}
+
+async function invokeCommand(argumentsOrCli: readonly string[] | CliArguments, overrides: Partial<CliArguments>): Promise<number> {
   await loadLocalEnvironmentFile();
   if (!isCliArguments(argumentsOrCli)) {
     const commandLine = [...argumentsOrCli];
@@ -36,8 +45,10 @@ export async function runDbtCommand(argumentsOrCli: readonly string[] | CliArgum
 }
 
 export class DbtRunner {
+  constructor(private readonly options: DbtRunnerOptions = {}) {}
+
   async invoke(argumentsOrCli: readonly string[] | CliArguments, overrides: Partial<CliArguments> = {}): Promise<DbtRunnerResult> {
-    const invocation = await captureRunResults(() => runDbtCommand(argumentsOrCli, overrides));
+    const invocation = await captureRunResults(() => runDbtCommand(argumentsOrCli, overrides, this.options));
     if (!invocation.success) {
       const exception = asDbtError(invocation.error);
       return {

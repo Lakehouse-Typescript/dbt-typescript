@@ -9,7 +9,8 @@
 
 ## Run selected resources
 
-- Select resources from the graph and run them with DuckDB, PostgreSQL or an Arrow ADBC adapter.
+- Select resources from the graph and run them with DuckDB, DataFusion, PostgreSQL or an Arrow ADBC adapter.
+- [Run dbt in DataFusion](docs/datafusion.md) with an application session or a persistent Arrow catalog.
 - Use ADBC driver batches or `arrow-typescript` tables for query results.
 - Use the command line or consume structured runner results from TypeScript.
 

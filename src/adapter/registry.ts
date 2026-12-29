@@ -17,6 +17,20 @@ export function configureAdapterProjectFlags(adapter: DbtAdapter, project: DbtPr
 }
 
 const factories = new Map<string, DbtAdapterFactory>([
+  [
+    "datafusion",
+    async () => {
+      try {
+        const { DataFusionAdapter } = await import("./datafusion/datafusion-adapter.js");
+        return new DataFusionAdapter();
+      } catch (cause) {
+        if (missingAdapterPackage(cause, "datafusion-typescript")) {
+          throw new DbtError("Install datafusion-typescript to use DataFusion", { code: "MISSING_ADAPTER_DEPENDENCY", cause });
+        }
+        throw cause;
+      }
+    },
+  ],
   ["duckdb", () => new DuckDbAdapter()],
   ["postgres", () => new PostgresAdapter()],
   ["salesforce", () => new SalesforceData360Adapter()],

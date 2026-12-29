@@ -45,3 +45,16 @@ test("prints shell completions and validates the requested shell", async (t) => 
     assert.equal(result.exception.code, "CLI_USAGE");
   }
 });
+
+test("output and cancellation belong to the calling runner", async () => {
+  const first = [], second = [];
+  const a = new DbtRunner({ onOutput: (_, text) => first.push(text) });
+  const b = new DbtRunner({ onOutput: (_, text) => second.push(text) });
+  const results = await Promise.all([a.invoke(["--version"]), b.invoke(["completions", "bash"])]);
+  assert.ok(results.every((result) => result.success));
+  assert.match(first.join(""), /^dbt /);
+  assert.doesNotMatch(first.join(""), /complete /);
+  assert.match(second.join(""), /complete .*dbt/);
+  const cancelled = new DbtRunner({ signal: AbortSignal.abort(), onOutput: () => assert.fail("ran cancelled command") });
+  assert.deepEqual(await cancelled.invoke(["--version"]), { success: false, exitCode: 2 });
+});

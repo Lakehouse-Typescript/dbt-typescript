@@ -1,3 +1,4 @@
+import { dbtConsole } from "../core/logging.js";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -239,9 +240,9 @@ async function selectInitProfileTemplateChoice(
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new DbtError(`Choose a value for ${JSON.stringify(field)} from ${filePath} in an interactive terminal`, { code: "CLI_USAGE", filePath });
   }
-  console.log(`Choose ${field.replace(/^_choose_/, "").replaceAll("_", " ")}:`);
+  dbtConsole.log(`Choose ${field.replace(/^_choose_/, "").replaceAll("_", " ")}:`);
   names.forEach((name, index) => {
-    console.log(`  ${index + 1}. ${name}`);
+    dbtConsole.log(`  ${index + 1}. ${name}`);
   });
   const answer = (await promptForInitTemplateText("Selection [1]: "))?.trim() ?? "";
   if (answer.length === 0) {
@@ -550,9 +551,9 @@ async function promptForInit(name: string | undefined, adapterPrompt: boolean): 
     if (prompt) {
       if (!name) name = (await prompt.question("Project name: ")).trim() || undefined;
       if (!adapterPrompt) return { ...(name ? { name } : {}) };
-      console.log("Choose an adapter:");
+      dbtConsole.log("Choose an adapter:");
       INIT_ADAPTER_TYPES.forEach((adapterType, index) => {
-        console.log(`  ${index + 1}. ${adapterType}`);
+        dbtConsole.log(`  ${index + 1}. ${adapterType}`);
       });
       const selection = (await prompt.question("Adapter [1]: ")).trim();
       const index = selection.length === 0 ? 0 : Number(selection) - 1;
@@ -584,7 +585,7 @@ export async function runInitCommand(args: CliArguments, projectDirectory?: stri
     }
     const profileName = existingProject.config.profile ?? existingProject.config.name;
     if (args.skipProfileSetup === true) {
-      console.log(`Profile setup skipped for existing project at ${existingProject.root}`);
+      dbtConsole.log(`Profile setup skipped for existing project at ${existingProject.root}`);
       return 0;
     }
     let profileResult = await reuseInitProfileIfPresent(profilesDirectory, profileName);
@@ -599,7 +600,7 @@ export async function runInitCommand(args: CliArguments, projectDirectory?: stri
         projectTemplate = await readProjectInitProfileTemplate(existingProject.root);
       } catch (error) {
         if (!(error instanceof DbtError) || error.code !== "INVALID_PROFILE_TEMPLATE") throw error;
-        console.warn("Project profile_template.yml could not be used; continuing with adapter profile setup.");
+        dbtConsole.warn("Project profile_template.yml could not be used; continuing with adapter profile setup.");
       }
       if (projectTemplate) {
         const profile = await collectInitProfileTemplate(projectTemplate);
@@ -621,12 +622,12 @@ export async function runInitCommand(args: CliArguments, projectDirectory?: stri
         }
       }
     }
-    console.log(
+    dbtConsole.log(
       profileResult.created
         ? `Wrote profile ${profileName} to ${profileResult.filePath}`
         : `Using existing profile ${profileName} in ${profileResult.filePath}`,
     );
-    console.log(`Configured profile for ${existingProject.root}`);
+    dbtConsole.log(`Configured profile for ${existingProject.root}`);
     return 0;
   }
 
@@ -662,11 +663,11 @@ export async function runInitCommand(args: CliArguments, projectDirectory?: stri
     }
   }
   if (profileResult)
-    console.log(
+    dbtConsole.log(
       profileResult.created
         ? `Wrote profile ${profileName} to ${profileResult.filePath}`
         : `Using existing profile ${profileName} in ${profileResult.filePath}`,
     );
-  console.log(`Created ${name} at ${root}`);
+  dbtConsole.log(`Created ${name} at ${root}`);
   return 0;
 }

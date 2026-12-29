@@ -18,13 +18,13 @@ npm install @duckdb/duckdb-wasm
 npm install @apache-arrow/adbc-driver-manager
 ```
 
-DuckDB and the Athena AWS SDKs are optional peer dependencies. Install them alongside the package when using those integrations. PostgreSQL and project parsing work with the default installation. For a local project, use `npm install dbt-typescript @duckdb/node-api`. Athena resource operations also use `@aws-sdk/client-athena`, `@aws-sdk/client-glue`, `@aws-sdk/client-lakeformation`, `@aws-sdk/client-s3`, `@aws-sdk/credential-providers`, and `@aws-sdk/lib-storage`.
+[DataFusion](docs/datafusion.md), DuckDB and the Athena AWS SDKs are optional peer dependencies. Install them alongside the package when using those integrations. PostgreSQL and project parsing work with the default installation. For a local project, use `npm install dbt-typescript @duckdb/node-api`. Athena resource operations also use `@aws-sdk/client-athena`, `@aws-sdk/client-glue`, `@aws-sdk/client-lakeformation`, `@aws-sdk/client-s3`, `@aws-sdk/credential-providers`, and `@aws-sdk/lib-storage`.
 
 `init` creates a DuckDB profile by default and guides you through setup in an interactive terminal. The CLI also supports PostgreSQL and the listed ADBC warehouse connections. Use `dbt --help` to see available commands. You can also import the engine from JavaScript or TypeScript with `import { DbtRunner, runDbtCommand } from "dbt-typescript"`.
 
 ## Resource cleanup
 
-Use `await using` with `DuckDbAdapter`, `PostgresAdapter` and `SalesforceData360Adapter`
+Use `await using` with `DataFusionAdapter`, `DuckDbAdapter`, `PostgresAdapter` and `SalesforceData360Adapter`
 to call `close()` on scope exit.
 
 Keep the adapter in scope across compilation and execution so the connection stays open

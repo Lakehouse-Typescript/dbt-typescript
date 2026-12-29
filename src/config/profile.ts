@@ -172,6 +172,7 @@ function profileConnection(
     target.schema ??
     target.dataset ??
     (adapterType === "lakecompute" ? inherited?.schema : undefined) ??
+    (adapterType === "datafusion" ? "public" : undefined) ??
     (adapterType === "salesforce" ? "default" : undefined) ??
     (adapterType === "duckdb" || adapterType === "lakecompute" ? "main" : undefined);
   if (typeof schema !== "string") {
@@ -191,6 +192,7 @@ function profileConnection(
     target.project ??
     target.project_id ??
     target.catalog ??
+    (adapterType === "datafusion" ? "datafusion" : undefined) ??
     (adapterType === "duckdb" ? duckDbProfileDatabaseName(typeof databasePathValue === "string" ? databasePathValue : undefined) : undefined) ??
     (adapterType === "lakecompute" ? inherited?.database : undefined);
   const pathValue = target.path;

@@ -1,3 +1,4 @@
+import { writeOutput } from "./output.js";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, unlink } from "node:fs/promises";
@@ -334,7 +335,7 @@ export class DbtTelemetrySession {
     if (this.options.otelParquetFileName) this.records.push(safeRecord);
     const serialized = `${JSON.stringify(safeRecord)}\n`;
     if (this.telemetryFilePath) appendFileSync(this.telemetryFilePath, serialized, "utf8");
-    if (consoleOutput) process.stdout.write(serialized);
+    if (consoleOutput) writeOutput("stdout", serialized);
   }
 
   private scheduleOtlpFlush(): void {
@@ -463,7 +464,7 @@ export class DbtTelemetrySession {
   }
 
   private writeWarning(message: string): void {
-    process.stderr.write(`WARNING ${redactDbtSecretValues(message)}\n`);
+    writeOutput("stderr", `WARNING ${redactDbtSecretValues(message)}\n`);
   }
 }
 

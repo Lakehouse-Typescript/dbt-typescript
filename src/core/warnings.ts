@@ -1,3 +1,4 @@
+import { dbtConsole } from "./logging.js";
 import { parseDocument } from "yaml";
 import { DbtError } from "./errors.js";
 import { yamlToJS } from "./yaml.js";
@@ -144,12 +145,12 @@ export function shouldPromoteDbtWarning(policy: DbtWarningPolicy | undefined, na
 
 export function emitDbtWarning(name: string, message: string, displayMessage = message): void {
   if (warningBypassesHandler(activePolicy, name)) {
-    console.warn(displayMessage);
+    dbtConsole.warn(displayMessage);
     return;
   }
   const options = activePolicy?.warnErrorOptions;
   if (!activePolicy) {
-    console.warn(displayMessage);
+    dbtConsole.warn(displayMessage);
     return;
   }
 
@@ -159,7 +160,7 @@ export function emitDbtWarning(name: string, message: string, displayMessage = m
   if (shouldPromoteDbtWarning(activePolicy, name)) {
     throw new DbtError(`${name}: ${message}`, { code: "DBT_WARNING_AS_ERROR" });
   }
-  console.warn(displayMessage);
+  dbtConsole.warn(displayMessage);
 }
 
 export function emitDbtWarningOnce(name: string, message: string, displayMessage = message): void {

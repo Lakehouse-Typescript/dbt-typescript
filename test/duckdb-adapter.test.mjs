@@ -1502,3 +1502,20 @@ test("synchronizes microbatch schemas before replacing the selected window", asy
     await adapter.close();
   }
 });
+
+test("preserves the final empty seed record during normalization and reload", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "dbt-seed-reload-"));
+  const filePath = path.join(directory, "seed.csv");
+  const relation = { schema: "main", identifier: "labels" };
+  const adapter = new DuckDbAdapter();
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => adapter.close());
+  await adapter.connect(duckdbProfile());
+  await writeFile(filePath, "label,\nfirst,\n,\nlast,\n,");
+  await adapter.loadSeed({ relation, filePath });
+  const read = async () => (await adapter.execute("select * from labels order by rowid", { fetch: true })).rows;
+  assert.deepEqual(await read(), [["first"], [null], ["last"], [null]]);
+  await writeFile(filePath, 'label,\n"folder,one\\\\",\n,');
+  await adapter.loadSeed({ relation, filePath, config: { escape: "\\" } });
+  assert.deepEqual(await read(), [["folder,one\\"], [null]]);
+});

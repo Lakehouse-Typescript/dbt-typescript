@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   beginCliLogging,
+  dbtConsole,
   configureCliLogging,
   finishCliTelemetry,
   getCliInvocationId,
@@ -97,10 +98,10 @@ test("routes console and file logs using configured levels and formats", async (
     assert.ok(getCliInvocationId());
     assert.ok(getCliInvocationStartedAt() instanceof Date);
     configureCliLogging({ projectRoot: root, logFormat: "json", logFormatFile: "json", logLevel: "warn", logLevelFile: "trace", useColors: false });
-    console.log("hidden on console");
-    console.debug("debug record");
-    console.warn("warning %s", "message");
-    console.error("error message");
+    dbtConsole.log("hidden on console");
+    dbtConsole.debug("debug record");
+    dbtConsole.warn("warning %s", "message");
+    dbtConsole.error("error message");
     assert.equal(output.length, 0);
     assert.deepEqual(
       errors.map((line) => JSON.parse(line).info.level),
@@ -116,12 +117,12 @@ test("routes console and file logs using configured levels and formats", async (
       useColorsFile: false,
       quiet: false,
     });
-    console.debug("color message");
-    console.info("plain file message");
+    dbtConsole.debug("color message");
+    dbtConsole.info("plain file message");
     assert.match(output[0], /\x1b\[90mcolor message/);
     configureCliLogging({ projectRoot: root, quiet: true, logLevel: "debug", logLevelFile: "none" });
-    console.warn("quiet warning");
-    console.error("visible error");
+    dbtConsole.warn("quiet warning");
+    dbtConsole.error("visible error");
     assert.equal(errors.at(-1).includes("visible error"), true);
     assert.equal(
       errors.some((line) => line.includes("quiet warning")),

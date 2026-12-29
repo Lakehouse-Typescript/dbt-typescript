@@ -1,3 +1,4 @@
+import { dbtConsole } from "./logging.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -34,7 +35,7 @@ export async function showDbtHint(hintType: DbtHintType, options: { enabled?: bo
   const lastShown = timestamps[hintType] ?? 0;
   if (nowSeconds - lastShown < HINT_COOLDOWN_SECONDS) return false;
 
-  console.info(`[HINT] ${DBT_HINT_MESSAGES[hintType]}`);
+  dbtConsole.info(`[HINT] ${DBT_HINT_MESSAGES[hintType]}`);
   timestamps[hintType] = nowSeconds;
   try {
     await mkdir(path.dirname(filePath), { recursive: true });
