@@ -324,6 +324,60 @@ test("synchronizes incremental columns and removes staging after failures", asyn
   }
 });
 
+test("keeps composite snapshot identities distinct through changes, deletes, restores and retries", async () => {
+  const adapter = new DuckDbAdapter();
+  try {
+    await adapter.connect(duckdbProfile());
+    await adapter.execute("create table events (tenant varchar, id varchar, amount integer, changed_at timestamp)");
+    const populate = () =>
+      adapter.execute(`insert into events select *, 1, timestamp '2020-01-01' from (values
+        ('east|42', '7'), ('east', '42|7'), ('', '7'), (null, '7'), ('east', ''), ('east', null),
+        ('🌊|', '|北'), ('🌊', '||北'), ('ordinary', '7')) as keys(tenant, id)`);
+    for (const strategy of ["check", "timestamp"]) {
+      const name = `identity_${strategy}`;
+      const snapshot = () =>
+        adapter.createSnapshot({
+          relation: { identifier: name },
+          sql: "select * from events",
+          nullSafeKeyEquality: true,
+          config: {
+            strategy,
+            unique_key: ["tenant", "id"],
+            updated_at: "changed_at",
+            check_cols: ["amount"],
+            hard_deletes: "new_record",
+            snapshot_meta_column_names: { dbt_scd_id: "version_id" },
+          },
+        });
+      const check = async (count) => {
+        await snapshot();
+        await snapshot();
+        const result = await adapter.execute(
+          `select count(*), count(distinct version_id), count(*) filter (where dbt_valid_to is null)
+            from ${name}`,
+          { fetch: true },
+        );
+        assert.deepEqual(result.rows, [[count, count, 9n]]);
+      };
+      await adapter.execute("delete from events");
+      await populate();
+      await check(9n);
+      const legacy = await adapter.execute(`select version_id = md5('ordinary|7|' || cast(dbt_valid_from as varchar)) from ${name} where tenant = 'ordinary'`, {
+        fetch: true,
+      });
+      assert.deepEqual(legacy.rows, [[true]]);
+      await adapter.execute("update events set amount = 2, changed_at = '2020-01-02'");
+      await check(18n);
+      await adapter.execute("delete from events");
+      await check(27n);
+      await populate();
+      await check(36n);
+    }
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("updates snapshots and records deletions in DuckDB", async () => {
   const adapter = new DuckDbAdapter();
   const relation = { identifier: "orders_snapshot" };
@@ -404,6 +458,126 @@ test("keeps one continuous history when deleted keys return with an old timestam
         ["restored", false, true, true, true, 1n],
         ["paid", false, true, true, true, 1n],
         ["stable", false, true, true, true, 1n],
+      ]);
+    }
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("orders DuckDB snapshot changes at nanosecond precision and keeps one continuous history on replay", async () => {
+  for (const transactions of [true, false]) {
+    const adapter = new DuckDbAdapter();
+    const profile = duckdbProfile();
+    profile.target.capabilities = { supports_transactions: transactions };
+    try {
+      await adapter.connect(profile);
+      await adapter.execute("SET TimeZone='UTC'");
+      const snapshot = (nanos, status) =>
+        adapter.createSnapshot({
+          relation: { identifier: "history" },
+          sql: `select 1 as id, '${status}' as status, make_timestamp_ns(${nanos}) as "event time"`,
+          config: {
+            strategy: "timestamp",
+            unique_key: "id",
+            updated_at: "event time",
+            dbt_valid_to_current: "timestamptz '9999-01-01 00:00:00+00'",
+          },
+        });
+      await snapshot(-2, "open");
+      await snapshot(-1, "paid");
+      await snapshot(-1, "duplicate");
+      await snapshot(-2, "older");
+      await adapter.execute("SET TimeZone='America/Los_Angeles'");
+      await snapshot(-1, "replay");
+      await snapshot(1, "shipped");
+      await snapshot(1, "duplicate");
+      const history = await adapter.execute(
+        `select status, epoch_ns("event time"), dbt_valid_from < dbt_valid_to,
+            dbt_valid_to = lead(dbt_valid_from, 1, timestamptz '9999-01-01 00:00:00+00') over (order by dbt_valid_from),
+            count(*) over (partition by dbt_scd_id)
+          from history order by dbt_valid_from`,
+        { fetch: true },
+      );
+      assert.deepEqual(history.rows, [
+        ["open", -2n, true, true, 1n],
+        ["paid", -1n, true, true, 1n],
+        ["shipped", 1n, true, true, 1n],
+      ]);
+    } finally {
+      await adapter.close();
+    }
+  }
+});
+
+test("replays nanosecond updates at the last available validity boundary and protects the open end", async () => {
+  const adapter = new DuckDbAdapter();
+  const profile = duckdbProfile();
+  profile.target.capabilities = { supports_transactions: false };
+  try {
+    await adapter.connect(profile);
+    await adapter.execute("SET TimeZone='UTC'");
+    for (const mode of ["ignore", "invalidate", "new_record"]) {
+      const name = `history_${mode}`;
+      const snapshot = (nanos, marker = 2, empty = false) =>
+        adapter.createSnapshot({
+          relation: { identifier: name },
+          sql: `select 1 as id, timestamp_ns '2090-01-01 00:00:00.00000000${nanos}' as ts${empty ? " where false" : ""}`,
+          config: {
+            strategy: "timestamp",
+            unique_key: "id",
+            updated_at: "ts",
+            hard_deletes: mode,
+            dbt_valid_to_current: `timestamptz '2090-01-01 00:00:00.00000${marker}+00'`,
+          },
+        });
+      const history = async () =>
+        (await adapter.execute(`select epoch_ns(ts), epoch_us(dbt_valid_from), epoch_us(dbt_valid_to), dbt_scd_id from ${name} order by ts`, { fetch: true }))
+          .rows;
+      await snapshot(1);
+      await snapshot(2);
+      const before = await history();
+      assert.equal(before.length, 2);
+      assert.equal(before[0][2], before[1][1]);
+      assert.equal(before[1][2] - before[1][1], 1n);
+      await snapshot(2);
+      await snapshot(1);
+      const invalid = { code: "INVALID_SNAPSHOT_TARGET" };
+      await assert.rejects(snapshot(3), invalid);
+      await assert.rejects(snapshot(2, 1), invalid);
+      if (mode !== "invalidate") await assert.rejects(snapshot(2, 3), invalid);
+      if (mode === "ignore") await snapshot(2, 2, true);
+      else await assert.rejects(snapshot(2, 2, true), invalid);
+      assert.deepEqual(await history(), before);
+    }
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("checks the precision of an existing DuckDB snapshot clock before changing its schema or history", async () => {
+  const adapter = new DuckDbAdapter();
+  const profile = duckdbProfile();
+  profile.target.capabilities = { supports_transactions: false };
+  try {
+    await adapter.connect(profile);
+    for (const type of ["timestamp", "timestamp_ms", "timestamp_s", "timestamptz", "date"]) {
+      const name = `history_${type}`;
+      const snapshot = (sql) =>
+        adapter.createSnapshot({ relation: { identifier: name }, sql, config: { strategy: "timestamp", unique_key: "id", updated_at: "ts" } });
+      await snapshot(`select 1 as id, ${type} '2025-01-01' as ts`);
+      const input = (fraction) => `select 1 as id, timestamp_ns '2025-01-02 00:00:00.${fraction}' as ts, true as added`;
+      await assert.rejects(snapshot(input("000000001")), { code: "INVALID_SNAPSHOT_TARGET" });
+      assert.equal(
+        (await adapter.getColumnsInRelation({ identifier: name })).some((column) => column.name === "added"),
+        false,
+      );
+      assert.deepEqual((await adapter.execute(`select id, dbt_valid_to is null from ${name}`, { fetch: true })).rows, [[1, true]]);
+      await snapshot(input("000000000"));
+      await snapshot(input("000000000"));
+      assert.deepEqual((await adapter.execute(`select added, dbt_valid_to is null from ${name} order by ts`, { fetch: true })).rows, [
+        [null, false],
+        [true, true],
       ]);
     }
   } finally {

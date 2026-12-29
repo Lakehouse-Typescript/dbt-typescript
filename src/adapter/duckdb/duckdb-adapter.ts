@@ -2274,23 +2274,45 @@ export class DuckDbAdapter implements DbtAdapter {
           if (typeof micros !== "bigint") throw new DbtError("Expected a DuckDB snapshot timestamp", { code: "INVALID_SNAPSHOT_TARGET" });
           observedAt = `make_timestamptz(${micros})`;
         }
+        const exists = await this.relationExists(options.relation);
+        const targetColumns = exists ? await this.getColumnsInRelation(options.relation) : [];
+        const nanosecondClock =
+          snapshot.strategy === "timestamp" && sourceColumns.some(({ name, type }) => name === snapshot.updatedAt && type === "TIMESTAMP_NS");
+        const storedType = targetColumns.find(({ name }) => name === snapshot.updatedAt)?.type;
+        const firstValue = async (sql: string) => (await (await connection.runAndReadAll(sql)).getRowsJS())[0]?.[0];
+        let stage = stageName;
+        if (nanosecondClock && storedType && storedType !== "TIMESTAMP_NS") {
+          // A rounded clock can hide an update or make a replay look new. DuckDB needs
+          // the intermediate TIMESTAMP for conversions from TIMESTAMP_NS to TIMESTAMP_S.
+          const field = quoteIdentifier(snapshot.updatedAt);
+          const converted = `TRY_CAST(CAST(${field} AS TIMESTAMP) AS ${storedType})`;
+          if (
+            !/^(?:DATE|TIMESTAMP|TIMESTAMP_S|TIMESTAMP_MS|TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/.test(storedType) ||
+            (await firstValue(`SELECT 1 FROM ${stageName} WHERE CAST(${converted} AS TIMESTAMP_NS) IS DISTINCT FROM ${field} LIMIT 1`))
+          ) {
+            throw new DbtError(
+              `Snapshot ${options.relation.identifier} needs a compatible clock. Widen ${field} to TIMESTAMP_NS or cast updated_at to ${storedType} in the source query.`,
+              { code: "INVALID_SNAPSHOT_TARGET" },
+            );
+          }
+          stage = `(SELECT * REPLACE (${converted} AS ${field}) FROM ${stageName})`;
+        }
         const plan = buildSnapshotSqlPlan({
           ...snapshot,
+          compareNativeTimestamps: nanosecondClock && storedType === "TIMESTAMP_NS",
+          targetHasDeletionFlag: targetColumns.some(({ name }) => name === snapshot.isDeleted),
           relation,
-          stage: stageName,
+          stage,
           sourceColumns: sourceColumns.map((column) => column.name),
           stringType: "VARCHAR",
           nullSafeKeyEquality: options.nullSafeKeyEquality === true,
           observedAt,
           autocommit,
         });
-        const exists = await this.relationExists(options.relation);
-        const firstValue = async (sql: string) => (await (await connection.runAndReadAll(sql)).getRowsJS())[0]?.[0];
         if (!exists) {
           await validateSnapshotInputs(plan, options.relation.identifier, false, firstValue);
           await connection.run(plan.createTable);
         } else {
-          const targetColumns = await this.getColumnsInRelation(options.relation);
           const targetNames = new Set(targetColumns.map((column) => column.name));
           const requiredMetadata = [snapshot.validFrom, snapshot.validTo, snapshot.scdId, snapshot.updatedAtColumn];
           const missingMetadata = requiredMetadata.filter((name) => !targetNames.has(name));

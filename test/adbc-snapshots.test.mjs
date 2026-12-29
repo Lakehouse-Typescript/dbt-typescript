@@ -107,7 +107,7 @@ test("creates initial snapshots with custom metadata and validates the source", 
 });
 
 test("merges snapshots with checks, hard deletes and new columns across warehouses", async () => {
-  for (const warehouse of ["trino", "exasol", "redshift", "spark", "databricks", "bigquery"]) {
+  for (const warehouse of ["trino", "exasol", "redshift", "spark", "databricks", "bigquery", "snowflake"]) {
     const adapter = new SnapshotAdapter(warehouse);
     adapter.targetColumns = [...metadata, columns[0], columns[2]];
     await adapter.createSnapshot(
@@ -124,6 +124,12 @@ test("merges snapshots with checks, hard deletes and new columns across warehous
     assert.match(sql, /NOT EXISTS/, warehouse);
     assert.match(sql, /__dbt_change_type/, warehouse);
     assert.match(sql, /dbt_is_deleted/, warehouse);
+    const plain = sql.replaceAll(/["`]/g, "");
+    assert.match(
+      plain,
+      /dbt_target\.dbt_scd_id = dbt_stage\.dbt_scd_id AND \(dbt_target\.id = dbt_stage\.id OR \(dbt_target\.id IS NULL AND dbt_stage\.id IS NULL\)\)/,
+      warehouse,
+    );
     if (warehouse === "redshift") {
       assert.match(sql, /BEGIN TRANSACTION/);
       assert.match(sql, /COMMIT/);
@@ -162,6 +168,45 @@ test("executes the Redshift snapshot staging SQL locally through delete, restore
       );
       const count = mode === "new_record" ? 4n : 3n;
       assert.deepEqual(result.getRowsJS(), [[count, count, 1n, true, true]]);
+    }
+  } finally {
+    connection.closeSync();
+    db.closeSync();
+  }
+});
+
+test("Redshift snapshot staging updates only the matching composite key", async () => {
+  const db = await DuckDBInstance.create(":memory:");
+  const connection = await db.connect();
+  try {
+    const adapter = new SnapshotAdapter("redshift");
+    adapter.execute = (sql) => connection.run(sql);
+    adapter.exists = false;
+    adapter.sourceColumns = [{ name: "tenant", type: "VARCHAR" }, { name: "id", type: "VARCHAR" }, ...columns.slice(1)];
+    adapter.targetColumns = [...adapter.sourceColumns, ...metadata];
+    const write = (status, day) =>
+      adapter.createSnapshot({
+        ...snapshot({ unique_key: ["tenant", "id"] }),
+        relation: { schema: "main", identifier: "accounts" },
+        sql: `select * from (values ('us|east', '7', '${status}', timestamp '2025-01-0${day}'),
+                ('us', 'east|7', 'open', timestamp '2025-01-01')) as rows(tenant, id, status, changed_at)`,
+      });
+    await write("open", 1);
+    const ids = await connection.runAndReadAll("select count(distinct dbt_scd_id) from accounts");
+    assert.deepEqual(ids.getRowsJS(), [[2n]]);
+    // Reproduce a pre-upgrade table with two open rows sharing the same old ID.
+    await connection.run("update accounts set dbt_scd_id = md5(tenant || '|' || id || '|' || cast(dbt_valid_from as varchar))");
+    const legacy = await connection.runAndReadAll("select count(distinct dbt_scd_id) from accounts");
+    assert.deepEqual(legacy.getRowsJS(), [[1n]]);
+    adapter.exists = true;
+    for (let run = 0; run < 2; run++) {
+      await write("paid", 2);
+      const rows = await connection.runAndReadAll("select tenant, status, dbt_valid_to is null from accounts order by tenant, dbt_valid_from");
+      assert.deepEqual(rows.getRowsJS(), [
+        ["us", "open", true],
+        ["us|east", "open", false],
+        ["us|east", "paid", true],
+      ]);
     }
   } finally {
     connection.closeSync();
@@ -208,6 +253,12 @@ test("uses atomic and fallback table swaps for ClickHouse snapshots", async () =
     const sql = adapter.statements.join("\n");
     assert.match(sql, /halfMD5/);
     assert.match(sql, /INSERT INTO/);
+    const joins = adapter.statements.filter((statement) => /LEFT ANTI JOIN|INNER JOIN \(SELECT/.test(statement));
+    assert.equal(joins.length, 2);
+    for (const statement of joins) {
+      assert.match(statement.replaceAll(/["`]/g, ""), /isNotDistinctFrom\(dbt_snapshot_target\.id, dbt_snapshot_changes\.id\)/);
+    }
+    assert.match(joins[1].replaceAll(/["`]/g, ""), /INNER JOIN \(SELECT dbt_scd_id, id, dbt_valid_to FROM/);
     assert.match(sql, atomic ? /EXCHANGE TABLES/ : /RENAME TABLE/);
     assert.match(sql, /DROP TABLE IF EXISTS/);
   }
@@ -264,6 +315,10 @@ test("replaces Athena Hive snapshots and restores the target when the swap fails
     assert.match(create, /UNION ALL/);
     assert.match(create, /COALESCE\(dbt_snapshot_target/);
     assert.match(create, /NOT EXISTS/);
+    assert.match(
+      create.replaceAll(/["`]/g, ""),
+      /dbt_snapshot_target\.dbt_scd_id = dbt_snapshot_updated\.dbt_scd_id AND \(dbt_snapshot_target\.id = dbt_snapshot_updated\.id/,
+    );
     const renames = operations.filter(([kind]) => kind === "rename");
     assert.equal(renames.length, 3 - (failSwap ? 0 : 1));
     assert.equal(renames.at(-1)[2], "history");

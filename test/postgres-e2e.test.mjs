@@ -186,6 +186,16 @@ test("builds a dbt project through the PostgreSQL adapter", async () => {
       await adapter.createSnapshot({ ...snapshot, sql: "SELECT 1 AS id, 'paid'::text AS status" });
       const history = await adapter.execute('SELECT status FROM "' + schemaName + '"."order_snapshot" ORDER BY status', { fetch: true });
       assert.deepEqual(history.rows, [["open"], ["paid"]]);
+      const composite = { schema: schemaName, identifier: "account_snapshot" };
+      await adapter.createSnapshot({
+        relation: composite,
+        config: { strategy: "timestamp", unique_key: ["tenant", "id"], updated_at: "changed_at" },
+        nullSafeKeyEquality: true,
+        sql: `select *, timestamp '2025-01-01' as changed_at from
+              (values ('us|east', '7'), ('us', 'east|7'), ('us', null), ('us', '')) as accounts(tenant, id)`,
+      });
+      const ids = await adapter.execute(`select count(distinct dbt_scd_id)::int from ${adapter.renderRelation(composite)}`, { fetch: true });
+      assert.deepEqual(ids.rows, [[4]]);
       for (const mode of ["new_record", "invalidate"]) {
         const relation = { schema: schemaName, identifier: `restored_${mode}` };
         const sql = "SELECT 1 AS id, timestamp '2020-01-01' AS changed_at";

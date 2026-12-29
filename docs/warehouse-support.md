@@ -25,7 +25,13 @@ PostgreSQL table and incremental models also accept `indexes` entries with `colu
 
 For DuckDB and PostgreSQL, return one source row per `unique_key` combination. The adapters validate these keys before changing the snapshot table. Use populated keys by default. For a nullable composite key, set `flags.enable_truthy_nulls_equals_macro: true` in your project to match null components across runs.
 
+Snapshot IDs distinguish keys such as `['us|east', '7']` and `['us', 'east|7']` even when both versions start at the same instant. For keys containing a pipe, an empty string or a null, new versions include each component’s length or a null marker in the ID calculation. Other keys keep the previous calculation. Existing versions keep their stored IDs. Before upgrading a table with these key shapes, group by `dbt_scd_id` and check for counts above one. Rebuild any affected history from the original source versions in a separate table and compare it before switching readers.
+
 Timestamp snapshots compare both source values in the writer’s session time zone. An unchanged local timestamp keeps the same version across reruns. An explicit offset identifies an absolute instant. If a writer’s zone changes the open end, use the original zone or supply the equivalent `TIMESTAMPTZ` expression with an explicit offset and rerun.
+
+For DuckDB event streams, use a `TIMESTAMP_NS` column for `updated_at` in the source and snapshot table. The timestamp strategy compares all nine fractional digits, so two updates one nanosecond apart each create a version. Replaying either update keeps the latest version current. The original column preserves the precise event time. The `TIMESTAMPTZ` metadata uses microseconds and advances the validity boundary to the observation time or at least one microsecond past the prior start when two events share a microsecond.
+
+For an existing snapshot with a coarser timestamp column, DuckDB checks that each incoming `TIMESTAMP_NS` value fits before updating the table. To keep finer event times, widen the snapshot’s source column to `TIMESTAMP_NS`. To keep the existing precision, cast the source column to the stored type in your snapshot query.
 
 Use `hard_deletes: new_record` to follow a key through deletion and restoration. When a restored row carries an older `updated_at`, its new validity interval starts when the snapshot observes it. The source timestamp stays in `dbt_updated_at`, so a later source change still creates a version. The new `dbt_scd_id` uses the start of that interval.
 

@@ -25,6 +25,8 @@ export interface SnapshotSqlPlanOptions extends NormalizedSnapshotConfig {
   observedAt?: string;
   autocommit?: boolean;
   nullSafeKeyEquality?: boolean;
+  compareNativeTimestamps?: boolean;
+  targetHasDeletionFlag?: boolean;
 }
 
 export interface SnapshotSqlPlan {
@@ -145,6 +147,20 @@ export async function validateSnapshotInputs(
   }
 }
 
+// Preserve the familiar key|timestamp input for ordinary keys. Where the separator
+// or an empty field would be ambiguous, append the length of each key component.
+// N distinguishes NULL from zero characters. A timestamp never ends in a pipe,
+// so new framed inputs also stay distinct from previously stored plain inputs.
+export function snapshotIdInput(keys: string[], timestamp: string, stringType: string, usePipes = false): string {
+  const cast = (value: string) => `CAST(${value} AS ${stringType})`;
+  const concat = (parts: string[]) => (usePipes ? `(${parts.join(" || ")})` : `CONCAT(${parts.join(", ")})`);
+  const fields = keys.map(cast);
+  const needsLengths = fields.map((field) => `(${field} IS NULL OR ${field} = '' OR ${field} LIKE '%|%')`).join(" OR ");
+  const lengths = fields.flatMap((field) => [`COALESCE(${cast(`LENGTH(${field})`)}, 'N')`, "'|'"]);
+  const suffix = `CASE WHEN ${needsLengths} THEN ${concat(["'|'", ...lengths])} ELSE '' END`;
+  return concat([...fields.flatMap((field) => [`COALESCE(${field}, '')`, "'|'"]), `COALESCE(${cast(timestamp)}, '')`, suffix]);
+}
+
 export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotSqlPlan {
   const q = quoteIdentifier;
   const source = "snapshot_source";
@@ -153,12 +169,8 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
   const rawTimestamp = `${source}.${q(options.updatedAt)}`;
   const sourceTimestamp = options.updatedAt ? `COALESCE(CAST(${rawTimestamp} AS TIMESTAMPTZ), ${now})` : now;
   const hash = (alias: string, timestampExpression: string): string => {
-    const values = [...options.uniqueKey.map((key) => `${alias}.${q(key)}`), timestampExpression];
-    const parts = values.flatMap((value, index) => {
-      const cast = `COALESCE(CAST(${value} AS ${options.stringType}), '')`;
-      return index === 0 ? [cast] : ["'|'", cast];
-    });
-    return `MD5(CONCAT(${parts.join(", ")}))`;
+    const keys = options.uniqueKey.map((key) => `${alias}.${q(key)}`);
+    return `MD5(${snapshotIdInput(keys, timestampExpression, options.stringType)})`;
   };
   const start = `${target}.${q(options.validFrom)}`;
   const end = `${target}.${q(options.validTo)}`;
@@ -170,11 +182,13 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
       options.nullSafeKeyEquality === true ? `${target}.${q(key)} IS NOT DISTINCT FROM ${source}.${q(key)}` : `${target}.${q(key)} = ${source}.${q(key)}`,
     )
     .join(" AND ");
-  // Interpret both stored and incoming source clocks in the same session zone.
-  // A TIMESTAMPTZ keeps its explicit instant, while a naive timestamp keeps its wall time.
+  // Native nanosecond clocks can distinguish updates that share a TIMESTAMPTZ.
+  // Keep the validity columns on the existing, independently advancing clock.
+  const storedTimestamp = `${target}.${q(options.updatedAt)}`;
+  const newer = options.compareNativeTimestamps ? `${rawTimestamp} > ${storedTimestamp}` : `${sourceTimestamp} > CAST(${storedTimestamp} AS TIMESTAMPTZ)`;
   const changed =
     options.strategy === "timestamp"
-      ? `${rawTimestamp} IS NOT NULL AND (${target}.${q(options.updatedAt)} IS NULL OR ${sourceTimestamp} > CAST(${target}.${q(options.updatedAt)} AS TIMESTAMPTZ))`
+      ? `${rawTimestamp} IS NOT NULL AND (${storedTimestamp} IS NULL OR ${newer})`
       : options.checkColumns.map((column) => `${target}.${q(column)} IS DISTINCT FROM ${source}.${q(column)}`).join(" OR ");
   const restored = options.hardDeletes === "new_record" ? ` OR COALESCE(${target}.${q(options.isDeleted)}, FALSE) = TRUE` : "";
   // A restored key can carry a source clock older than its deletion. Advance validity
@@ -231,14 +245,32 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
     options.autocommit && options.updatedAt
       ? ` AND NOT EXISTS (SELECT 1 FROM ${options.stage} AS ${source} WHERE ${keyMatch} AND ${sourceTimestamp} = MAX(${endTime}))`
       : "";
+  const sourceForKey = `SELECT 1 FROM ${options.stage} AS ${source} WHERE ${keyMatch}`;
+  const missingFromSource = `NOT EXISTS (${sourceForKey})`;
+  const deleted = `COALESCE(${target}.${q(options.isDeleted)}, FALSE)`;
+  let needsRoom = `${active} AND ${observation} >= ${openEnd}`;
   // A future-dated deletion can close the last version one microsecond after its start.
-  const unmatchedEnd = `BOOL_OR(${active}) IS NOT TRUE AND MAX(${endTime}) > GREATEST(${now}, MAX(${start}) + INTERVAL '1 microsecond')${excludePendingInsert}`;
+  let unmatchedEnd = `BOOL_OR(${active}) IS NOT TRUE AND MAX(${endTime}) > GREATEST(${now}, MAX(${start}) + INTERVAL '1 microsecond')${excludePendingInsert}`;
+  if (options.compareNativeTimestamps) {
+    // Several distinct events can use all the available microseconds. A replay
+    // needs no further boundary. A deletion or restoration still needs one.
+    let unchanged = options.hardDeletes === "ignore" ? `NOT EXISTS (${sourceForKey} AND (${changed}))` : `EXISTS (${sourceForKey} AND NOT (${changed}))`;
+    if (options.hardDeletes === "new_record" && options.targetHasDeletionFlag) {
+      unchanged = `CASE WHEN ${deleted} THEN ${missingFromSource} ELSE ${unchanged} END`;
+    }
+    needsRoom += ` AND NOT (${unchanged})`;
+    // Only invalidation can leave a completed key with no active row. A replay
+    // of a closed key at a future boundary indicates a shifted open marker.
+    if (options.hardDeletes !== "invalidate") {
+      unmatchedEnd += ` OR (BOOL_OR(${active}) IS NOT TRUE AND MAX(${endTime}) > ${now} AND ARG_MAX(${unchanged}, ${start}))`;
+    }
+  }
   if (options.validToCurrent !== undefined) {
     plan.checkOpenEnd = `SELECT 1 AS problem FROM ${options.relation} AS ${target}
       WHERE ${end} IS NULL OR ${endTime} > ${now} OR ${endTime} >= ${openEnd}
       GROUP BY ${keys}
       HAVING MAX(${endTime}) > ${openEnd}
-          OR BOOL_OR(${active} AND ${observation} >= ${openEnd})
+          OR BOOL_OR(${needsRoom})
           OR (${unmatchedEnd})
       LIMIT 1`;
   } else {
@@ -251,8 +283,7 @@ export function buildSnapshotSqlPlan(options: SnapshotSqlPlanOptions): SnapshotS
       LIMIT 1`;
   }
   if (options.hardDeletes !== "ignore") {
-    const missingFromSource = `NOT EXISTS (SELECT 1 FROM ${options.stage} AS ${source} WHERE ${keyMatch})`;
-    const notDeleted = options.hardDeletes === "new_record" ? ` AND COALESCE(${target}.${q(options.isDeleted)}, FALSE) = FALSE` : "";
+    const notDeleted = options.hardDeletes === "new_record" ? ` AND ${deleted} = FALSE` : "";
     plan.closeDeletedRows = `UPDATE ${options.relation} AS ${target} SET ${q(options.validTo)} = ${observation} WHERE ${active} AND ${missingFromSource}${notDeleted}`;
     if (options.hardDeletes === "new_record") {
       const deleteTimestamp = observation;

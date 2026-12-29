@@ -12,6 +12,7 @@ import { expandedColumnType } from "../../core/relation.js";
 import { emitDbtWarning } from "../../core/warnings.js";
 
 import { serializeSeedCsvTable } from "../seed-csv.js";
+import { snapshotIdInput } from "../snapshot-sql.js";
 import { renderCreateFunctionSql } from "../function-sql.js";
 import { executeBigQueryBigFramesPythonModel, executeBigQueryDataprocPythonModel } from "./bigquery-python.js";
 import { executeDatabricksPythonJob, prepareDatabricksPythonCode, shouldUseDatabricksJobsApi } from "./databricks-python-jobs.js";
@@ -745,10 +746,22 @@ export class AdbcAdapter implements DbtAdapter {
     return undefined;
   }
 
+  // Older snapshots can share a version ID across unrelated keys. Match the
+  // staged row to its original key as well, including any null components.
+  private snapshotVersionMatch(uniqueKey: string[], scdId: string, target: string, stage: string): string {
+    const version = `${target}.${this.quote(scdId)} = ${stage}.${this.quote(scdId)}`;
+    const keys =
+      this.type === "clickhouse"
+        ? uniqueKey.map((key) => `isNotDistinctFrom(${target}.${this.quote(key)}, ${stage}.${this.quote(key)})`).join(" AND ")
+        : this.modelMaterialization.keyMatch(uniqueKey, target, stage, true);
+    return `${version} AND ${keys}`;
+  }
+
   private async replaceAthenaHiveSnapshot(options: {
     relation: RelationParts;
     stageQuery: string;
     insertColumns: string[];
+    uniqueKey: string[];
     scdId: string;
     changeType: string;
     isDeleted?: string;
@@ -771,7 +784,7 @@ export class AdbcAdapter implements DbtAdapter {
     const replacementQuery =
       `WITH dbt_snapshot_changes AS (${stageQuery})\n` +
       `SELECT ${retainedProjection.join(", ")} FROM ${targetName} AS dbt_snapshot_target\n` +
-      `WHERE NOT EXISTS (SELECT 1 FROM dbt_snapshot_changes AS dbt_snapshot_updated WHERE dbt_snapshot_updated.${this.quote(scdId)} = dbt_snapshot_target.${this.quote(scdId)} AND dbt_snapshot_updated.${this.quote(changeType)} = 'update')\n` +
+      `WHERE NOT EXISTS (SELECT 1 FROM dbt_snapshot_changes AS dbt_snapshot_updated WHERE ${this.snapshotVersionMatch(options.uniqueKey, scdId, "dbt_snapshot_target", "dbt_snapshot_updated")} AND dbt_snapshot_updated.${this.quote(changeType)} = 'update')\n` +
       `UNION ALL\nSELECT ${stagedProjection.join(", ")} FROM dbt_snapshot_changes WHERE ${this.quote(changeType)} IN ('update', 'insert')`;
     const suffix = randomUUID().replaceAll("-", "");
     const staged: RelationParts = { ...relation, identifier: `__dbt_snapshot_${suffix}` };
@@ -1611,13 +1624,13 @@ export class AdbcAdapter implements DbtAdapter {
   }
 
   private snapshotScdExpression(uniqueKey: string[], alias: string, timestampExpression: string): string {
-    const inputs = uniqueKey.map((key) => `${alias}.${this.quote(key)}`);
-    inputs.push(timestampExpression);
-    if (this.type === "clickhouse") {
-      const argumentsSql = inputs.map((input) => `COALESCE(CAST(${input} AS String), '')`);
-      return `halfMD5(${argumentsSql.join(" || '|' || ")})`;
-    }
-    return this.hashExpression(inputs);
+    const keys = uniqueKey.map((key) => `${alias}.${this.quote(key)}`);
+    const usePipes = this.type === "snowflake" || this.type === "redshift" || this.type === "clickhouse";
+    const input = snapshotIdInput(keys, timestampExpression, this.castStringType(), usePipes);
+    if (this.type === "clickhouse") return `halfMD5(${input})`;
+    if (isTrinoCompatible(this.type)) return `TO_HEX(MD5(TO_UTF8(${input})))`;
+    const digest = `MD5(${input})`;
+    return this.type === "bigquery" ? `TO_HEX(${digest})` : digest;
   }
 
   private snapshotTableOptions(config: ModelConfig & Record<string, unknown>, uniqueKey: string[], fileFormat: string | undefined): string {
@@ -1884,6 +1897,7 @@ export class AdbcAdapter implements DbtAdapter {
         relation: snapshot.relation,
         stageQuery,
         insertColumns,
+        uniqueKey,
         scdId,
         validTo,
         changeType,
@@ -1896,6 +1910,7 @@ export class AdbcAdapter implements DbtAdapter {
         relation: snapshot.relation,
         stageQuery,
         insertColumns,
+        uniqueKey,
         scdId,
         changeType,
         ...(snapshotHasDeletes ? { isDeleted } : {}),
@@ -1903,16 +1918,17 @@ export class AdbcAdapter implements DbtAdapter {
       });
       return;
     }
+    const versionMatch = this.snapshotVersionMatch(uniqueKey, scdId, "dbt_target", "dbt_stage");
     const stageName = this.quote(`__dbt_snapshot_${randomUUID().replaceAll("-", "")}`);
     if (this.type === "redshift") {
       await this.execute(`CREATE TEMP TABLE ${stageName} AS ${stageQuery}`);
       try {
         await this.execute("BEGIN TRANSACTION");
         await this.execute(
-          `UPDATE ${relation} AS dbt_target SET ${this.quote(validTo)} = dbt_stage.${this.quote(validTo)} FROM ${stageName} AS dbt_stage WHERE dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} AND ${mergeActive} AND dbt_stage.${this.quote(changeType)} = 'update'`,
+          `UPDATE ${relation} AS dbt_target SET ${this.quote(validTo)} = dbt_stage.${this.quote(validTo)} FROM ${stageName} AS dbt_stage WHERE ${versionMatch} AND ${mergeActive} AND dbt_stage.${this.quote(changeType)} = 'update'`,
         );
         await this.execute(
-          `INSERT INTO ${relation} (${insertColumns.map((name) => this.quote(name)).join(", ")}) SELECT ${insertColumns.map((name) => `dbt_stage.${this.quote(name)}`).join(", ")} FROM ${stageName} AS dbt_stage WHERE dbt_stage.${this.quote(changeType)} = 'insert' AND NOT EXISTS (SELECT 1 FROM ${relation} AS dbt_target WHERE dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)})`,
+          `INSERT INTO ${relation} (${insertColumns.map((name) => this.quote(name)).join(", ")}) SELECT ${insertColumns.map((name) => `dbt_stage.${this.quote(name)}`).join(", ")} FROM ${stageName} AS dbt_stage WHERE dbt_stage.${this.quote(changeType)} = 'insert' AND NOT EXISTS (SELECT 1 FROM ${relation} AS dbt_target WHERE ${versionMatch})`,
         );
         await this.execute("COMMIT");
       } catch (error) {
@@ -1926,9 +1942,7 @@ export class AdbcAdapter implements DbtAdapter {
     if (this.type === "spark" || this.type === "databricks") {
       await this.execute(`CREATE OR REPLACE TEMP VIEW ${stageName} AS ${stageQuery}`);
       try {
-        await this.execute(
-          `MERGE INTO ${relation} AS dbt_target USING ${stageName} AS dbt_stage ON dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} ${updateClause} ${insertClause}`,
-        );
+        await this.execute(`MERGE INTO ${relation} AS dbt_target USING ${stageName} AS dbt_stage ON ${versionMatch} ${updateClause} ${insertClause}`);
       } finally {
         await this.execute(`DROP VIEW IF EXISTS ${stageName}`).catch(() => undefined);
       }
@@ -1937,7 +1951,7 @@ export class AdbcAdapter implements DbtAdapter {
     const mergeSource = `(${stageQuery})`;
     const aliasKeyword = this.type === "exasol" ? "" : " AS";
     await this.execute(
-      `MERGE INTO ${relation}${aliasKeyword} dbt_target USING ${mergeSource}${aliasKeyword} dbt_stage ON dbt_target.${this.quote(scdId)} = dbt_stage.${this.quote(scdId)} ${updateClause} ${insertClause}`,
+      `MERGE INTO ${relation}${aliasKeyword} dbt_target USING ${mergeSource}${aliasKeyword} dbt_stage ON ${versionMatch} ${updateClause} ${insertClause}`,
     );
   }
 
@@ -1945,6 +1959,7 @@ export class AdbcAdapter implements DbtAdapter {
     relation: RelationParts;
     stageQuery: string;
     insertColumns: string[];
+    uniqueKey: string[];
     scdId: string;
     validTo: string;
     changeType: string;
@@ -1958,23 +1973,26 @@ export class AdbcAdapter implements DbtAdapter {
     const upsertName = this.renderRelation(upsert);
     const insertColumns = options.insertColumns.map((column) => this.quote(column)).join(", ");
     const querySettings = this.modelMaterialization.clickhouseQuerySettings(options.modelConfig);
+    const versionMatch = this.snapshotVersionMatch(options.uniqueKey, options.scdId, "dbt_snapshot_target", "dbt_snapshot_changes");
+    const retainedColumns = options.insertColumns.map((column) => `dbt_snapshot_target.${this.quote(column)}`).join(", ");
     let targetMovedToBackup = false;
     let preserveBackup = false;
     try {
       await this.modelMaterialization.createClickhouseTableFromQuery(stage, options.stageQuery, options.modelConfig);
       await this.execute(`CREATE TABLE ${upsertName} AS ${targetName}`);
       await this.execute(
-        `INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${insertColumns} FROM ${targetName} WHERE ${this.quote(options.scdId)} NOT IN (SELECT ${this.quote(options.scdId)} FROM ${stageName})${querySettings}`,
+        `INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${retainedColumns} FROM ${targetName} AS dbt_snapshot_target LEFT ANTI JOIN ${stageName} AS dbt_snapshot_changes ON ${versionMatch}${querySettings}`,
       );
 
-      const changedRows = `SELECT ${this.quote(options.scdId)}, ${this.quote(options.validTo)} FROM ${stageName} WHERE ${this.quote(options.changeType)} IN ('update', 'delete')`;
+      const changedFields = [...new Set([options.scdId, ...options.uniqueKey, options.validTo])].map((name) => this.quote(name));
+      const changedRows = `SELECT ${changedFields.join(", ")} FROM ${stageName} WHERE ${this.quote(options.changeType)} IN ('update', 'delete')`;
       const updatedColumns = options.insertColumns.map((column) =>
         column.toLowerCase() === options.validTo.toLowerCase()
           ? `dbt_snapshot_changes.${this.quote(options.validTo)}`
           : `dbt_snapshot_target.${this.quote(column)}`,
       );
       await this.execute(
-        `INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${updatedColumns.join(", ")} FROM ${targetName} AS dbt_snapshot_target INNER JOIN (${changedRows}) AS dbt_snapshot_changes ON dbt_snapshot_target.${this.quote(options.scdId)} = dbt_snapshot_changes.${this.quote(options.scdId)}${querySettings}`,
+        `INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${updatedColumns.join(", ")} FROM ${targetName} AS dbt_snapshot_target INNER JOIN (${changedRows}) AS dbt_snapshot_changes ON ${versionMatch}${querySettings}`,
       );
       await this.execute(
         `INSERT INTO ${upsertName} (${insertColumns})\nSELECT ${insertColumns} FROM ${stageName} WHERE ${this.quote(options.changeType)} = 'insert'${querySettings}`,
@@ -2263,19 +2281,11 @@ export class AdbcAdapter implements DbtAdapter {
   }
 
   private castStringType(): string {
-    return this.type === "bigquery" || this.type === "spark" || this.type === "databricks" ? "STRING" : this.type === "clickhouse" ? "String" : "VARCHAR";
-  }
-
-  private hashExpression(values: string[]): string {
-    const argumentsSql = values.map((value) => `COALESCE(CAST(${value} AS ${this.castStringType()}), '')`);
-    if (this.type === "snowflake" || this.type === "redshift") {
-      return `MD5(${argumentsSql.join(" || '|' || ")})`;
-    }
-    const delimitedArguments = argumentsSql.flatMap((argument, index) => (index === 0 ? [argument] : ["'|'", argument]));
-    if (this.type === "clickhouse") return `hex(MD5(concat(${delimitedArguments.join(", ")})))`;
-    if (isTrinoCompatible(this.type)) return `TO_HEX(MD5(TO_UTF8(CONCAT(${delimitedArguments.join(", ")}))))`;
-    const digest = `MD5(CONCAT(${delimitedArguments.join(", ")}))`;
-    return this.type === "bigquery" ? `TO_HEX(${digest})` : digest;
+    return this.type === "bigquery" || this.type === "spark" || this.type === "databricks"
+      ? "STRING"
+      : this.type === "clickhouse"
+        ? "Nullable(String)"
+        : "VARCHAR";
   }
 
   private relationMetadataQuery(relation: RelationParts): string {
