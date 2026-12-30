@@ -47,7 +47,8 @@ test("prints shell completions and validates the requested shell", async (t) => 
 });
 
 test("output and cancellation belong to the calling runner", async () => {
-  const first = [], second = [];
+  const first = [],
+    second = [];
   const a = new DbtRunner({ onOutput: (_, text) => first.push(text) });
   const b = new DbtRunner({ onOutput: (_, text) => second.push(text) });
   const results = await Promise.all([a.invoke(["--version"]), b.invoke(["completions", "bash"])]);

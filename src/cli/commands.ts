@@ -2468,94 +2468,96 @@ async function executeCommand(args: CliArguments, retrying: boolean, handleSigin
       }),
     );
   }
-  const invocation = invocationQueue.then(() => withCommandLogging(async () => {
-    const signal = runnerOptions()?.signal;
-    if (signal?.aborted) return 2;
-    warnedDeprecatedFlagArguments.delete(args);
-    const helpOrVersion = args.help || args.version || args.command === "help" || args.command === "man" || args.command === "completions";
-    if (!helpOrVersion && args.userSettingsFlags === undefined) args.userSettingsFlags = await loadUserSettingsFlags();
-    const previousWarningPolicy = setDbtWarningPolicy(undefined);
-    const featureSnapshot = new FeatureFlagSnapshot(args.features ?? [], args.userSettingsFlags ?? {});
-    let projectRoot = path.resolve(projectDirectory ?? process.cwd());
-    if (projectDirectory === undefined) {
-      try {
-        projectRoot = path.dirname(await findProjectFile(projectRoot));
-      } catch {
-        // Commands such as init and system install can run without a project.
-      }
-    }
-    const restoreLogging = helpOrVersion
-      ? () => undefined
-      : beginCliLogging({
-          projectRoot,
-          command: args.command,
-          ...(args.userSettingsFlags === undefined ? {} : { userSettingsFlags: args.userSettingsFlags }),
-          ...(args.logPath ? { logPath: args.logPath } : {}),
-          ...(args.logFormat ? { logFormat: args.logFormat } : {}),
-          ...(args.logLevel ? { logLevel: args.logLevel } : {}),
-          ...(args.logFormatFile ? { logFormatFile: args.logFormatFile } : {}),
-          ...(args.logLevelFile ? { logLevelFile: args.logLevelFile } : {}),
-          ...(args.otelFileName ? { otelFileName: args.otelFileName } : {}),
-          ...(args.otelParquetFileName ? { otelParquetFileName: args.otelParquetFileName } : {}),
-          ...(args.exportToOtlp === undefined ? {} : { exportToOtlp: args.exportToOtlp }),
-          ...(args.sendAnonymousUsageStats === undefined ? {} : { sendAnonymousUsageStats: args.sendAnonymousUsageStats }),
-          ...(args.profilesDirectory === undefined ? {} : { profilesDirectory: args.profilesDirectory }),
-          ...(args.debug === undefined ? {} : { debug: args.debug }),
-          ...(args.quiet === undefined ? {} : { quiet: args.quiet }),
-          ...(args.useColors === undefined ? {} : { useColors: args.useColors }),
-          ...(args.useColorsFile === undefined ? {} : { useColorsFile: args.useColorsFile }),
-        });
-    const cancellation: ActiveCommandCancellation = { requested: false, signalCount: 0 };
-    activeCommandCancellation = cancellation;
-    const handleInterrupt = AsyncLocalStorage.bind((): void => {
-      cancellation.signalCount += 1;
-      if (handleSigint && cancellation.signalCount > 1) process.exit(2);
-      if (cancellation.requested) return;
-      cancellation.requested = true;
-      dbtConsole.error("Interrupt received; stopping the current dbt command.");
-      attachCommandAdapter(cancellation.adapter);
-    });
-    if (handleSigint) process.on("SIGINT", handleInterrupt);
-    signal?.addEventListener("abort", handleInterrupt, { once: true });
-    let exitCode = 1;
-    const stateServiceClients = new Set<StateServiceClient>();
-    try {
-      if (signal?.aborted) {
-        exitCode = 2;
-        return exitCode;
-      }
-      exitCode = await withFeatureFlagSnapshot(featureSnapshot, async () => {
+  const invocation = invocationQueue.then(() =>
+    withCommandLogging(async () => {
+      const signal = runnerOptions()?.signal;
+      if (signal?.aborted) return 2;
+      warnedDeprecatedFlagArguments.delete(args);
+      const helpOrVersion = args.help || args.version || args.command === "help" || args.command === "man" || args.command === "completions";
+      if (!helpOrVersion && args.userSettingsFlags === undefined) args.userSettingsFlags = await loadUserSettingsFlags();
+      const previousWarningPolicy = setDbtWarningPolicy(undefined);
+      const featureSnapshot = new FeatureFlagSnapshot(args.features ?? [], args.userSettingsFlags ?? {});
+      let projectRoot = path.resolve(projectDirectory ?? process.cwd());
+      if (projectDirectory === undefined) {
         try {
-          return await runCommandInternal(args, retrying, stateServiceClients);
-        } finally {
-          emitFeatureFlagWarnings(args);
-          emitLegacyRunCacheModeWarning(args);
+          projectRoot = path.dirname(await findProjectFile(projectRoot));
+        } catch {
+          // Commands such as init and system install can run without a project.
         }
+      }
+      const restoreLogging = helpOrVersion
+        ? () => undefined
+        : beginCliLogging({
+            projectRoot,
+            command: args.command,
+            ...(args.userSettingsFlags === undefined ? {} : { userSettingsFlags: args.userSettingsFlags }),
+            ...(args.logPath ? { logPath: args.logPath } : {}),
+            ...(args.logFormat ? { logFormat: args.logFormat } : {}),
+            ...(args.logLevel ? { logLevel: args.logLevel } : {}),
+            ...(args.logFormatFile ? { logFormatFile: args.logFormatFile } : {}),
+            ...(args.logLevelFile ? { logLevelFile: args.logLevelFile } : {}),
+            ...(args.otelFileName ? { otelFileName: args.otelFileName } : {}),
+            ...(args.otelParquetFileName ? { otelParquetFileName: args.otelParquetFileName } : {}),
+            ...(args.exportToOtlp === undefined ? {} : { exportToOtlp: args.exportToOtlp }),
+            ...(args.sendAnonymousUsageStats === undefined ? {} : { sendAnonymousUsageStats: args.sendAnonymousUsageStats }),
+            ...(args.profilesDirectory === undefined ? {} : { profilesDirectory: args.profilesDirectory }),
+            ...(args.debug === undefined ? {} : { debug: args.debug }),
+            ...(args.quiet === undefined ? {} : { quiet: args.quiet }),
+            ...(args.useColors === undefined ? {} : { useColors: args.useColors }),
+            ...(args.useColorsFile === undefined ? {} : { useColorsFile: args.useColorsFile }),
+          });
+      const cancellation: ActiveCommandCancellation = { requested: false, signalCount: 0 };
+      activeCommandCancellation = cancellation;
+      const handleInterrupt = AsyncLocalStorage.bind((): void => {
+        cancellation.signalCount += 1;
+        if (handleSigint && cancellation.signalCount > 1) process.exit(2);
+        if (cancellation.requested) return;
+        cancellation.requested = true;
+        dbtConsole.error("Interrupt received; stopping the current dbt command.");
+        attachCommandAdapter(cancellation.adapter);
       });
-      if (cancellation.requested) exitCode = 2;
-      return exitCode;
-    } catch (error) {
-      if (cancellation.requested) {
-        exitCode = 2;
+      if (handleSigint) process.on("SIGINT", handleInterrupt);
+      signal?.addEventListener("abort", handleInterrupt, { once: true });
+      let exitCode = 1;
+      const stateServiceClients = new Set<StateServiceClient>();
+      try {
+        if (signal?.aborted) {
+          exitCode = 2;
+          return exitCode;
+        }
+        exitCode = await withFeatureFlagSnapshot(featureSnapshot, async () => {
+          try {
+            return await runCommandInternal(args, retrying, stateServiceClients);
+          } finally {
+            emitFeatureFlagWarnings(args);
+            emitLegacyRunCacheModeWarning(args);
+          }
+        });
+        if (cancellation.requested) exitCode = 2;
         return exitCode;
+      } catch (error) {
+        if (cancellation.requested) {
+          exitCode = 2;
+          return exitCode;
+        }
+        if (!helpOrVersion) {
+          const detail = error instanceof DbtError ? `${error.code}: ${error.message}` : errorText(error);
+          writeDbtLog(detail, "error", projectRoot, "Error");
+        }
+        exitCode = 2;
+        throw error;
+      } finally {
+        await cancellation.cancelPromise?.catch(() => false);
+        for (const client of stateServiceClients) client.close();
+        if (handleSigint) process.off("SIGINT", handleInterrupt);
+        signal?.removeEventListener("abort", handleInterrupt);
+        if (activeCommandCancellation === cancellation) activeCommandCancellation = undefined;
+        setDbtWarningPolicy(previousWarningPolicy);
+        await finishCliTelemetry(exitCode);
+        restoreLogging();
       }
-      if (!helpOrVersion) {
-        const detail = error instanceof DbtError ? `${error.code}: ${error.message}` : errorText(error);
-        writeDbtLog(detail, "error", projectRoot, "Error");
-      }
-      exitCode = 2;
-      throw error;
-    } finally {
-      await cancellation.cancelPromise?.catch(() => false);
-      for (const client of stateServiceClients) client.close();
-      if (handleSigint) process.off("SIGINT", handleInterrupt);
-      signal?.removeEventListener("abort", handleInterrupt);
-      if (activeCommandCancellation === cancellation) activeCommandCancellation = undefined;
-      setDbtWarningPolicy(previousWarningPolicy);
-      await finishCliTelemetry(exitCode);
-      restoreLogging();
-    }
-  }));
+    }),
+  );
   invocationQueue = invocation.then(
     () => undefined,
     () => undefined,

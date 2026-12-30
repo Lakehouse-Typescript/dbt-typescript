@@ -4249,7 +4249,10 @@ test("embedded builds leave host logs and signal listeners alone during executio
   const output = [];
   const runner = new DbtRunner({ onOutput: (stream, text) => output.push([stream, text]) });
   t.mock.method(DuckDbAdapter.prototype, "createModel", async function (model) {
-    assert.deepEqual(methods.map((name) => console[name]), originals);
+    assert.deepEqual(
+      methods.map((name) => console[name]),
+      originals,
+    );
     assert.deepEqual(process.listeners("SIGINT"), listeners);
     console.log("host-only-marker");
     return create.call(this, model);
@@ -4266,7 +4269,10 @@ test("embedded builds leave host logs and signal listeners alone during executio
     assert.ok(output.every(([, text]) => !text.includes("host-only-marker")));
     const failed = await runner.invoke(["run"], { ...options, limit: 42 });
     assert.equal(failed.success, false);
-    assert.deepEqual(methods.map((name) => console[name]), originals);
+    assert.deepEqual(
+      methods.map((name) => console[name]),
+      originals,
+    );
     assert.deepEqual(process.listeners("SIGINT"), listeners);
   });
 });
