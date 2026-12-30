@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseDocument } from "yaml";
 import { DbtError } from "../core/errors.js";
 import { yamlToJS } from "../core/yaml.js";
-import type { DbtCatalogDefinition, ModelConfig } from "../core/types.js";
+import type { DbtCatalogDefinition, DbtSourceNode, ModelConfig } from "../core/types.js";
 
 export const CATALOG_TYPES = [
   "horizon",
@@ -158,6 +158,32 @@ export async function readCatalogs(options: {
     names.add(catalog.name);
   }
   return catalogs;
+}
+
+export function sourceCatalogReferenceName(source: DbtSourceNode): string | undefined {
+  const config = source.config;
+  const warehouseConfig = config.__warehouse_specific_config__ ?? config.warehouseSpecificConfig;
+  const value = config.catalog_name ?? config.catalogName ?? (isRecord(warehouseConfig) ? warehouseConfig.catalog_name : undefined);
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+export function resolveSourceCatalog(
+  source: DbtSourceNode,
+  catalogs: readonly DbtCatalogDefinition[],
+  adapterType: string | undefined,
+): { database?: string; schema?: string } {
+  const name = sourceCatalogReferenceName(source);
+  if (!name) {
+    return {};
+  }
+  if (adapterType !== "duckdb") {
+    return { database: name };
+  }
+  const catalog = catalogs.find((entry) => entry.name.toLowerCase() === name.toLowerCase());
+  const config = catalog?.config.duckdb ?? catalog?.config.default;
+  const attachAs = typeof config?.attach_as === "string" ? config.attach_as.trim() : undefined;
+  const schema = typeof config?.default_schema === "string" ? config.default_schema.trim() : undefined;
+  return { database: attachAs || name, ...(schema && !source.schemaExplicit ? { schema } : {}) };
 }
 
 export function resolveCatalogModelConfig(

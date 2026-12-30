@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import os from "node:os";
 import path from "node:path";
@@ -185,5 +185,60 @@ test("serializes optional source, reference, constraint, and adapter manifest fi
     assert.throws(() => buildManifest(discovered), { code: "INVALID_FUNCTION" });
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("manifest relation names match compiled refs, physical aliases, and source identifiers", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dbt-manifest-relations-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { compileProject, loadProfile } = await import("../dist/index.js");
+  await mkdir(path.join(root, "models"));
+  await mkdir(path.join(root, "seeds"));
+  await mkdir(path.join(root, "snapshots"));
+  await mkdir(path.join(root, "tests"));
+  await writeFile(path.join(root, "dbt_project.yml"), "name: trade\nversion: '1.0'\nprofile: trade\nconfig-version: 2\n");
+  await writeFile(
+    path.join(root, "profiles.yml"),
+    stringify({
+      trade: { target: "local", outputs: { local: { type: "duckdb", path: ":memory:", schema: "main", threads: 1 } } },
+    }),
+  );
+  await writeFile(
+    path.join(root, "models", "sources.yml"),
+    stringify({
+      version: 2,
+      sources: [{ name: "raw", schema: "sales", quoting: { schema: false }, tables: [{ name: "orders", identifier: "order.lines" }] }],
+    }),
+  );
+  await writeFile(
+    path.join(root, "models", "lines.sql"),
+    "{{ config(materialized='table', alias='Net.Orders') }} select id from {{ source('raw', 'orders') }}",
+  );
+  await writeFile(path.join(root, "models", "copy.sql"), "{{ config(materialized='ephemeral') }} select id from {{ ref('lines') }}");
+  await writeFile(path.join(root, "models", "report.sql"), "select id from {{ ref('copy') }} join {{ ref('premium') }} using (id)");
+  await writeFile(
+    path.join(root, "snapshots", "history.sql"),
+    "{% snapshot history %}{{ config(unique_key='id', strategy='check', check_cols='all') }} select * from {{ ref('lines') }}{% endsnapshot %}",
+  );
+  await writeFile(path.join(root, "tests", "positive.sql"), "select * from {{ ref('lines') }} where id < 0");
+  await writeFile(path.join(root, "seeds", "premium.csv"), "id\n1\n");
+  const project = await loadProject(root);
+  const profile = await loadProfile(project, { profilesDirectory: root });
+  const discovered = await discoverProject(project, { partialParse: false });
+  const result = await compileProject({ project, profile, discovered });
+  assert.deepEqual(result.errors, []);
+  const artifact = JSON.parse(await readFile(result.manifestPath, "utf8"));
+  const models = artifact.nodes;
+  const source = artifact.sources["source.trade.raw.orders"];
+  assert.equal(source.relation_name, '"memory".sales."order.lines"');
+  assert.equal(models["model.trade.lines"].relation_name, '"memory"."main"."Net.Orders"');
+  assert.equal(models["model.trade.report"].relation_name, '"memory"."main"."report"');
+  assert.equal(models["seed.trade.premium"].relation_name, '"memory"."main"."premium"');
+  assert.equal(models["snapshot.trade.history"].relation_name, '"memory"."main"."history"');
+  assert.equal(models["test.trade.positive"].relation_name, null);
+  assert.equal(models["model.trade.copy"].relation_name, null);
+  assert.ok(models["model.trade.lines"].compiled_code.includes(source.relation_name));
+  for (const id of ["model.trade.lines", "seed.trade.premium"]) {
+    assert.ok(models["model.trade.report"].compiled_code.includes(models[id].relation_name));
   }
 });

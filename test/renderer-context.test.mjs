@@ -2888,9 +2888,12 @@ test("uses catalog schemas only when a source has no explicit schema", async () 
     source.schemaExplicit = false;
     const renderer = new TemplateRenderer({ discovered, profile: { adapterType: "duckdb", schema: "main" } });
     const render = () => renderer.render(node, "{{ source('raw', 'orders').schema }}|{{ source('raw', 'orders').database }}").sql;
+    const relationName = () => buildManifest(discovered).sources[source.uniqueId].relation_name;
     assert.equal(render(), "curated|attached");
+    assert.equal(relationName(), '"attached"."curated"."orders"');
     source.schemaExplicit = true;
     assert.equal(render(), "raw_data|attached");
+    assert.equal(relationName(), '"attached"."raw_data"."orders"');
   });
 });
 

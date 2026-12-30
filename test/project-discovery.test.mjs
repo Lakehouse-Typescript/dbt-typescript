@@ -2183,7 +2183,10 @@ test("restores adapter quoting after manifest relation rendering fails", async (
     const adapter = {
       type: "duckdb",
       setProjectQuotingPolicy: (policy) => policies.push({ ...policy }),
-      renderRelation: () => {
+      renderRelation: ({ identifier }) => {
+        if (identifier !== "double_value") {
+          return identifier;
+        }
         throw new Error("relation rendering failed");
       },
     };

@@ -49,7 +49,7 @@ import {
 import { buildManifest, serializeCheck, setProjectHookReferences, type ProjectHookReferenceData } from "../project/manifest.js";
 import { mergeGrantsConfig } from "../project/grants-config.js";
 import { selectRefCandidates } from "../project/ref-resolution.js";
-import { resolveCatalogModelConfig } from "../project/catalogs.js";
+import { resolveCatalogModelConfig, resolveSourceCatalog, sourceCatalogReferenceName } from "../project/catalogs.js";
 import { adapterDispatchPrefixes } from "../project/macro-dependencies.js";
 import { adapterTypeForNode, profileForAdapterType } from "../config/profile.js";
 import { instrumentTemplateSource, type TemplateSourceSegment, type TemplateSourceTracking } from "./source-map.js";
@@ -2563,27 +2563,6 @@ function relationSql(parts: RelationParts, adapter?: DbtAdapter): string {
   );
 }
 
-function sourceCatalogReferenceName(source: DbtSourceNode): string | undefined {
-  const config = source.config;
-  const warehouseConfigValue = config.__warehouse_specific_config__ ?? config.warehouseSpecificConfig;
-  const warehouseConfig =
-    typeof warehouseConfigValue === "object" && warehouseConfigValue !== null && !Array.isArray(warehouseConfigValue)
-      ? (warehouseConfigValue as Record<string, unknown>)
-      : {};
-  const value = config.catalog_name ?? config.catalogName ?? warehouseConfig.catalog_name;
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
-
-function sourceCatalogName(source: DbtSourceNode, catalogs?: readonly DbtCatalogDefinition[], adapterType?: string): string | undefined {
-  const catalogName = sourceCatalogReferenceName(source);
-  if (catalogName === undefined) return undefined;
-  if (adapterType !== "duckdb") return catalogName;
-  const catalog = catalogs?.find((entry) => entry.name.toLowerCase() === catalogName.toLowerCase());
-  const adapterConfig = catalog?.config.duckdb ?? catalog?.config.default;
-  const attachAs = adapterConfig?.attach_as;
-  return typeof attachAs === "string" && attachAs.trim().length > 0 ? attachAs.trim() : catalogName;
-}
-
 function sourceExternalConfigValue(source: DbtSourceNode, definition: SourceDefinition, key: "external_location" | "formatter"): string | undefined {
   const configValue = source.config[key] ?? (key === "external_location" ? source.config.externalLocation : undefined);
   if (typeof configValue === "string") return configValue;
@@ -2630,7 +2609,7 @@ function duckdbExternalSourceLocation(source: DbtSourceNode, definition: SourceD
     });
   }
 
-  const catalogName = sourceCatalogName(source);
+  const catalogName = sourceCatalogReferenceName(source);
   const catalog = catalogName
     ? catalogs.find((entry) => entry.name.toLowerCase() === catalogName.toLowerCase() && entry.type === "local_filesystem")
     : undefined;
@@ -5102,21 +5081,11 @@ export class TemplateRenderer {
         schema: sourceNode?.quoting?.schema ?? sourceProjectQuoting.schema ?? sourceQuoteByDefault,
         identifier: sourceNode?.quoting?.identifier ?? sourceProjectQuoting.identifier ?? sourceQuoteByDefault,
       };
-      const sourceCatalogReference = sourceNode ? sourceCatalogReferenceName(sourceNode) : undefined;
-      const sourceCatalogNameValue = sourceNode ? sourceCatalogName(sourceNode, this.options.discovered.catalogs, sourceAdapterType) : undefined;
-      const sourceCatalog = sourceCatalogReference
-        ? this.options.discovered.catalogs.find((entry) => entry.name.toLowerCase() === sourceCatalogReference.toLowerCase())
-        : undefined;
-      const sourceCatalogConfig = sourceCatalog?.config.duckdb ?? sourceCatalog?.config.default;
-      const defaultCatalogSchema =
-        sourceAdapterType === "duckdb" && typeof sourceCatalogConfig?.default_schema === "string" ? sourceCatalogConfig.default_schema.trim() : undefined;
+      const catalog = sourceNode ? resolveSourceCatalog(sourceNode, this.options.discovered.catalogs, sourceAdapterType) : {};
       return eventTimeRelation(
         {
-          database: sourceCatalogNameValue ?? sourceNode?.database ?? definition.database ?? sourceProfile?.database ?? null,
-          schema:
-            defaultCatalogSchema && sourceNode?.schemaExplicit !== true
-              ? defaultCatalogSchema
-              : (sourceNode?.schema ?? definition.schema ?? sourceProfile?.schema ?? "main"),
+          database: catalog.database ?? sourceNode?.database ?? definition.database ?? sourceProfile?.database ?? null,
+          schema: catalog.schema ?? sourceNode?.schema ?? definition.schema ?? sourceProfile?.schema ?? "main",
           identifier: sourceNode?.identifier ?? definition.identifier,
         },
         null,

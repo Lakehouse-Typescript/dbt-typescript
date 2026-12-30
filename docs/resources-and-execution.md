@@ -95,6 +95,8 @@ Markdown `{% docs %}` blocks are discovered from `docs-paths`, written to the ma
 
 Project parsing writes a dbt manifest v12 artifact to `target/manifest.json`, a semantic manifest v0 artifact to `target/semantic_manifest.json`, an Apache Ossie 0.1.1 semantic document to `target/osi_document.json`, and parsing timings to `target/perf_info.json` when running `dbt parse`. Compiled SQL is written under `target/compiled/`, and executed model, snapshot, and singular-test SQL is written under `target/run/`.
 
+For lineage tools, `relation_name` identifies each physical model, seed, snapshot, and source using the adapter's quoting policy. A model aliased to `Net.Orders` can appear as `"memory"."main"."Net.Orders"` in both the manifest and compiled `ref()` calls. Pair each compiled SQL model's `relation_name` with its `compiled_code`. Ephemeral models have a null `relation_name` and appear as CTEs in their callers.
+
 `compile`, `docs generate`, `run`, `build`, `run-operation`, `show`, `snapshot`, `seed`, and `test` write `target/run_results.json` with per-resource statuses, execution timing, and invocation metadata.
 
 SQL files in `analyses/` compile with `ref()` and `source()` support. They appear in `dbt ls` and compile to `target/compiled/<package>/analyses/` for use in analysis workflows.

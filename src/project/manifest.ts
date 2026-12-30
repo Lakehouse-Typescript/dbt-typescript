@@ -23,6 +23,7 @@ import type {
 import { DBT_VERSION } from "../core/version.js";
 import { dbtMetadataEnvs } from "../config/environment.js";
 import { projectQuotingPolicyForAdapter } from "../config/project.js";
+import { resolveSourceCatalog } from "./catalogs.js";
 import { genericTestMacroBlock, macroSignaturesInSource, type DiscoveredProject } from "./discover.js";
 
 const MANIFEST_SCHEMA = "https://schemas.getdbt.com/dbt/manifest/v12.json";
@@ -80,7 +81,7 @@ function projectRelationName(
   for (const part of ["database", "schema", "identifier", "snowflake_ignore_case"]) {
     if (typeof nodeQuotingValue[part] === "boolean") resolvedQuoting[part] = nodeQuotingValue[part] as boolean;
   }
-  if (relationAdapter) {
+  if (relationAdapter?.renderRelation) {
     relationAdapter.setProjectQuotingPolicy?.(resolvedQuoting);
     try {
       return relationAdapter.renderRelation(relation);
@@ -88,7 +89,7 @@ function projectRelationName(
       relationAdapter.setProjectQuotingPolicy?.(projectQuoting);
     }
   }
-  const quoteByDefault = selectedAdapterType !== "snowflake";
+  const quoteByDefault = selectedAdapterType !== "snowflake" && selectedAdapterType !== "lakecompute";
   return new DbtRelation(relation, {
     quotePolicy: {
       database: resolvedQuoting.database ?? quoteByDefault,
@@ -98,7 +99,7 @@ function projectRelationName(
   }).render();
 }
 
-function nodeAdapterType(node: DbtNode, defaultAdapterType: string): string {
+function nodeAdapterType(node: DbtNode | DbtSourceNode, defaultAdapterType: string): string {
   const configured = node.adapter ?? node.config.adapter;
   return typeof configured === "string" && configured.trim().length > 0 ? configured.trim().toLowerCase() : defaultAdapterType;
 }
@@ -178,7 +179,7 @@ function serializeFunction(node: DbtNode, macroIds: string[], relationName: stri
   };
 }
 
-function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknown> {
+function serializeNode(node: DbtNode, macroIds: string[], relationName: string | null): Record<string, unknown> {
   const config = node.config;
   const adapter = node.adapter ?? (typeof config.adapter === "string" ? config.adapter : undefined);
   const contract =
@@ -263,7 +264,7 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
       created_at: Date.now() / 1000,
       config_call_dict: {},
       unrendered_config_call_dict: {},
-      relation_name: null,
+      relation_name: relationName,
       raw_code: node.rawCode,
       doc_blocks: [],
       root_path: node.rootPath,
@@ -314,7 +315,7 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
       created_at: Date.now() / 1000,
       config_call_dict: {},
       unrendered_config_call_dict: {},
-      relation_name: null,
+      relation_name: relationName,
       raw_code: node.rawCode,
       doc_blocks: [],
       language: node.language,
@@ -361,7 +362,7 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
     docs: { show: true, node_color: null },
     unrendered_config: serializeUnrenderedConfig(node.unrenderedConfig ?? config),
     created_at: Date.now() / 1000,
-    relation_name: null,
+    relation_name: relationName,
     raw_code: node.rawCode,
     doc_blocks: [],
     language: node.language,
@@ -425,7 +426,7 @@ function serializeNode(node: DbtNode, macroIds: string[]): Record<string, unknow
   };
 }
 
-function serializeSource(source: DbtSourceNode): Record<string, unknown> {
+function serializeSource(source: DbtSourceNode, relationName: string): Record<string, unknown> {
   return {
     database: source.database,
     schema: source.schema,
@@ -486,7 +487,7 @@ function serializeSource(source: DbtSourceNode): Record<string, unknown> {
       ...(source.config.sync === undefined ? {} : { sync: source.config.sync }),
     },
     unrendered_config: serializeUnrenderedConfig(source.unrenderedConfig ?? source.config),
-    relation_name: null,
+    relation_name: relationName,
     created_at: Date.now() / 1000,
     doc_blocks: [],
   };
@@ -1026,17 +1027,29 @@ export function buildManifest(
       ...(node.functionOverloads ?? []).flatMap((overload) => macroIdsFor(overload.rawCode, node.packageName)),
     ]),
   ];
-  const functionRelationName = (node: DbtNode): string => {
+  const relationName = (node: DbtNode | DbtSourceNode): string => {
     const adapterType = nodeAdapterType(node, defaultAdapterType);
     const adapter = options.adapters?.get(adapterType) ?? (options.adapter?.type === adapterType ? options.adapter : undefined);
+    const catalog = node.resourceType === "source" ? resolveSourceCatalog(node, discovered.catalogs, adapterType) : {};
+    const database = catalog.database ?? node.database ?? (adapterType === defaultAdapterType ? options.targetDatabase : undefined) ?? null;
+    const schema = catalog.schema || node.schema || (adapterType === defaultAdapterType && options.targetSchema) || "main";
     return projectRelationName(
       discovered,
-      { database: node.database, schema: node.schema, identifier: node.alias },
+      { database, schema, identifier: node.resourceType === "source" ? node.identifier : node.alias },
       adapter,
       adapterType,
       defaultAdapterType,
-      node.config.quoting,
+      node.resourceType === "source" ? node.quoting : node.config.quoting,
     );
+  };
+  const nodeRelationName = (node: DbtNode): string | null => {
+    if (node.resourceType === "seed" || node.resourceType === "snapshot") {
+      return relationName(node);
+    }
+    if (node.resourceType === "model" && node.config.materialized !== "ephemeral") {
+      return relationName(node);
+    }
+    return null;
   };
   const macros = Object.fromEntries(
     [...macroDefinitions.values()].map((macro) => {
@@ -1100,16 +1113,16 @@ export function buildManifest(
     ...Object.fromEntries(
       discovered.nodes
         .filter((node) => node.resourceType !== "function")
-        .map((node) => [node.uniqueId, serializeNode(node, macroIdsFor(node.rawCode, node.packageName))]),
+        .map((node) => [node.uniqueId, serializeNode(node, macroIdsFor(node.rawCode, node.packageName), nodeRelationName(node))]),
     ),
     ...operationNodes,
   };
   const functions = Object.fromEntries(
     discovered.nodes
       .filter((node) => node.resourceType === "function")
-      .map((node) => [node.uniqueId, serializeFunction(node, functionMacroIdsFor(node), functionRelationName(node))]),
+      .map((node) => [node.uniqueId, serializeFunction(node, functionMacroIdsFor(node), relationName(node))]),
   );
-  const sources = Object.fromEntries(discovered.sources.map((source) => [source.uniqueId, serializeSource(source)]));
+  const sources = Object.fromEntries(discovered.sources.map((source) => [source.uniqueId, serializeSource(source, relationName(source))]));
   const exposures = Object.fromEntries(discovered.exposures.map((exposure) => [exposure.uniqueId, serializeExposure(exposure)]));
   const groups = Object.fromEntries(discovered.groups.map((group) => [group.uniqueId, serializeGroup(group)]));
   const nodesById = new Map([...discovered.nodes, ...discovered.disabledNodes].map((node) => [node.uniqueId, node]));
@@ -1123,8 +1136,8 @@ export function buildManifest(
       node.uniqueId,
       [
         node.resourceType === "function"
-          ? serializeFunction(node, functionMacroIdsFor(node), functionRelationName(node))
-          : serializeNode(node, macroIdsFor(node.rawCode, node.packageName)),
+          ? serializeFunction(node, functionMacroIdsFor(node), relationName(node))
+          : serializeNode(node, macroIdsFor(node.rawCode, node.packageName), null),
       ],
     ]),
     ...discovered.disabledExposures.map((exposure): [string, Record<string, unknown>[]] => [exposure.uniqueId, [serializeExposure(exposure)]]),
