@@ -6,14 +6,14 @@ export { createAdapterForProfile, registerAdapter } from "./adapter/registry.js"
 export { DbtRunner, runDbtCommand } from "./cli/runner.js";
 export type { DbtRunnerOptions } from "./core/output.js";
 export type { DbtRunnerResult } from "./cli/runner.js";
-export type { RunResultEntry } from "./project/run-results.js";
+export type { RunResultEntry, RunResultStatus, RunResultTiming } from "./project/run-results.js";
 export type { CatalogArtifact } from "./project/catalog.js";
 export { parseArguments } from "./cli/arguments.js";
 export type { CliArguments } from "./cli/arguments.js";
 export { runCommand } from "./cli/commands.js";
 export { runDbtLanguageServer } from "./lsp/server.js";
 export type { DbtLanguageServerOptions } from "./lsp/server.js";
-export { compileProject, parseProject } from "./compiler/compiler.js";
+export { compileProject, parseProject, type CompileResult, type ParseResult } from "./compiler/compiler.js";
 export { TemplateRenderer } from "./compiler/renderer.js";
 export { loadProfile } from "./config/profile.js";
 export { findProjectFile, loadProject, resolveProjectPath } from "./config/project.js";
@@ -28,9 +28,9 @@ export {
   validateWarnErrorOptions,
 } from "./core/warnings.js";
 export type { DbtWarnErrorOptions, DbtWarnErrorRule, DbtWarningPolicy } from "./core/warnings.js";
-export { DbtColumn, DbtRelation } from "./core/relation.js";
-export { DependencyGraph } from "./graph/dependency-graph.js";
-export { discoverProject } from "./project/discover.js";
+export { DbtColumn, DbtRelation, type DbtRelationOptions, type RelationIncludePolicy, type RelationQuotePolicy } from "./core/relation.js";
+export { DependencyGraph, type DetailedSelection, type GraphResource, type IndirectSelectionMode } from "./graph/dependency-graph.js";
+export { discoverProject, type DiscoveredProject } from "./project/discover.js";
 export { buildManifest, buildSemanticManifest } from "./project/manifest.js";
 export { buildOsiDocument } from "./project/osi.js";
 export type { OsiConversionIssue } from "./project/osi.js";
