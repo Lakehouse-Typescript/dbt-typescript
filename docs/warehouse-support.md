@@ -16,7 +16,7 @@ DuckDB and PostgreSQL match incremental columns by name, so you can reorder a mo
 
 | `on_schema_change` | DuckDB and PostgreSQL behavior for built-in incremental strategies |
 | --- | --- |
-| `ignore` (default for models without a contract) | Keep the target schema, require each target column and skip extra source columns. |
+| `ignore` (default when the model contract is omitted) | Keep the target schema, require each target column and skip extra source columns. |
 | `fail` | Require matching names and types. |
 | `append_new_columns` | Add new columns and keep existing ones. |
 | `sync_all_columns` | Match the model’s names and types, including column removals. |
@@ -157,7 +157,7 @@ models:
         - openai
 ```
 
-When using manual MLflow spans in a model, configure `unity_catalog` without `integrations` to choose the trace tables while keeping instrumentation in model code.
+When using manual MLflow spans in a model, configure `unity_catalog` and omit `integrations` to choose the trace tables while keeping instrumentation in model code.
 
 For Unity Catalog registration, infer a signature from the classifier inputs and predictions, and include a small example input. Given a fitted classifier and its pandas training features:
 
@@ -188,7 +188,7 @@ Seed CSV input uses the `delimiter` config. Athena `field_delimiter` configures 
 
 BigQuery access tokens use a private per-user cache at `~/.dbt/cache/dbt-typescript/google-auth` with a cross-process refresh lock. Set `DBT_ENGINE_GOOGLE_AUTH_CACHE_DIR` to choose another cache directory.
 
-Snowflake models also support `materialized: dynamic_table`. Set `snowflake_warehouse` (or use the profile warehouse), then configure `refresh_mode`, `initialize`, `cluster_by`, and `immutable_where` as needed. A `target_lag` enables Snowflake scheduling; without one, dbt refreshes the table during each run. `refresh_warehouse` and `snowflake_initialization_warehouse` can choose separate warehouses for scheduled refreshes and initialization. Dynamic Iceberg tables use the Horizon catalog and support `external_volume`, `base_location_root`, `base_location_subpath`, and `iceberg_version`.
+Snowflake models also support `materialized: dynamic_table`. Set `snowflake_warehouse` (or use the profile warehouse), then configure `refresh_mode`, `initialize`, `cluster_by`, and `immutable_where` as needed. By default, dbt refreshes the table during each run. Set `target_lag` to enable Snowflake scheduling. `refresh_warehouse` and `snowflake_initialization_warehouse` can choose separate warehouses for scheduled refreshes and initialization. Dynamic Iceberg tables use the Horizon catalog and support `external_volume`, `base_location_root`, `base_location_subpath`, and `iceberg_version`.
 
 Snowflake models also support `materialized: interactive_table`. Set `cluster_by` to one or more columns, then optionally add `target_lag` for automatic refresh. `snowflake_warehouse` selects the build warehouse; `refresh_warehouse` and `snowflake_initialization_warehouse` can direct regular and initial refreshes to separate warehouses. Supported warehouse and target-lag changes apply in place, while clustering changes and static-to-dynamic transitions rebuild the table. Interactive table relations are identified by the adapter and exposed through `is_interactive_table`.
 
@@ -219,7 +219,7 @@ measures:
 
 Databricks streaming-table models use `materialized: streaming_table` and SQL queries such as `SELECT * FROM STREAM {{ ref('events') }}`. Configure `partition_by`, `liquid_clustered_by` or `auto_liquid_cluster`, `tblproperties`, and `databricks_tags` as needed. A `schedule` can use `cron`, `every`, or `on_update`; `on_configuration_change` accepts `apply`, `continue`, or `fail`. Runs refresh manually scheduled tables and reconcile query and configuration changes for existing streaming tables.
 
-BigQuery Python models use Dataproc Serverless by default. Configure `gcs_bucket` and `dataproc_region` on the profile target or model; for `submission_method: cluster`, also set `dataproc_cluster_name` and prepare the cluster with the Spark BigQuery connector. Serverless submissions accept `dataproc_batch` settings, and both modes honor the Python model `timeout` config. Set `submission_method: bigframes` and configure `gcs_bucket` and `compute_region` to run models with BigQuery DataFrames on Colab Enterprise. BigFrames models can also set `notebook_template_id`, `packages`, and `timeout`; if no template is specified, the adapter reuses or creates a ONE_CLICK runtime template.
+BigQuery Python models use Dataproc Serverless by default. Configure `gcs_bucket` and `dataproc_region` on the profile target or model; for `submission_method: cluster`, also set `dataproc_cluster_name` and prepare the cluster with the Spark BigQuery connector. Serverless submissions accept `dataproc_batch` settings, and both modes honor the Python model `timeout` config. Set `submission_method: bigframes` and configure `gcs_bucket` and `compute_region` to run models with BigQuery DataFrames on Colab Enterprise. BigFrames models can also set `notebook_template_id`, `packages`, and `timeout`. By default, the adapter reuses or creates a ONE_CLICK runtime template.
 
 BigQuery projects can set `flags.bigquery_noop_alter_relation_comment: true` to keep relation descriptions in the creation statement and skip the separate relation-comment statement.
 

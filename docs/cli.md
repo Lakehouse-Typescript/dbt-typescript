@@ -24,7 +24,7 @@ later. See [warehouse support](warehouse-support.md) for adapter setup.
 ## Select a project and artifact directory
 
 Run a command from a dbt project directory or pass `--project-dir`. The command
-option takes precedence over `DBT_ENGINE_PROJECT_DIR`. Without either, the CLI
+option takes precedence over `DBT_ENGINE_PROJECT_DIR`. With both settings unset, the CLI
 searches the current directory and its parents.
 
 Artifacts default to `target/`. `--target-path` takes precedence over

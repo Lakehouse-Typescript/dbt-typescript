@@ -31,7 +31,7 @@ When strict mode has run, `dbt compile --static-analysis strict --generate-info-
 
 Pass `--state <manifest-or-directory> --defer` to resolve unselected `ref()` calls against relations in a saved manifest. `--favor-state` prefers those saved relations when both the current project and state define a relation; `DBT_ENGINE_FAVOR_STATE`, `--favor-state`, and `--no-favor-state` set the invocation default. Selected resources and ephemeral models keep their current project relations, and `retry` carries the state options forward.
 
-Use `--defer-state <manifest-or-directory>` with `--defer --state` when change comparison and deferred relation lookup should use different saved manifests. Without it, deferral uses the `--state` manifest. The `DBT_ENGINE_STATE`, `DBT_ENGINE_DEFER`, and `DBT_ENGINE_DEFER_STATE` environment variables provide the same defaults for automated runs.
+Use `--defer-state <manifest-or-directory>` with `--defer --state` when change comparison and deferred relation lookup should use different saved manifests. By default, deferral uses the `--state` manifest. The `DBT_ENGINE_STATE`, `DBT_ENGINE_DEFER`, and `DBT_ENGINE_DEFER_STATE` environment variables provide the same defaults for automated runs.
 
 Use `dbt clone --state <manifest-or-directory>` to create pointer views for selected models from a saved manifest. Existing target relations are reused; `--full-refresh` replaces them with views over the saved relations.
 
