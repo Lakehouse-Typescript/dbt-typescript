@@ -1368,3 +1368,17 @@ test("resolves documentation, macros, and references across installed packages",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("language server framing handles split UTF-8, adjacent messages and partial headers", async () => {
+  const { MessageReader } = await import("../dist/lsp/framing.js");
+  const messages = [{ text: "é🚲\r\n\r\n" }, { text: "模型" }, { text: "" }];
+  const wire = Buffer.from("Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n" + messages.map(frame).join(""));
+  for (let size = 1; size <= wire.length; size++) {
+    const reader = new MessageReader();
+    const bodies = [];
+    for (let offset = 0; offset < wire.length; offset += size) {
+      bodies.push(...reader.push(wire.subarray(offset, offset + size)));
+    }
+    assert.deepEqual(bodies.map((body) => JSON.parse(body.toString("utf8"))), messages);
+  }
+});

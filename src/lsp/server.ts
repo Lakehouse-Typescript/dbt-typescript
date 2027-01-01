@@ -1,3 +1,4 @@
+import { MessageReader } from "./framing.js";
 import { ENGINE_VERSION } from "../core/version.js";
 import path from "node:path";
 import { readFileSync } from "node:fs";
@@ -497,7 +498,7 @@ class DbtLanguageServer {
   private rootDirectory: string;
   private documents = new Map<string, OpenDocument>();
   private projectDocuments = new Map<string, { document: SqlDocument; provider: DbtTemplateProvider }>();
-  private inputBuffer = Buffer.alloc(0);
+  private readonly reader = new MessageReader();
   private queue: Promise<void> = Promise.resolve();
   private shutdownRequested = false;
   private finish: ((exitCode: number) => void) | undefined;
@@ -537,20 +538,7 @@ class DbtLanguageServer {
   }
 
   private receive(chunk: Buffer): void {
-    this.inputBuffer = Buffer.concat([this.inputBuffer, chunk]);
-    while (true) {
-      const headerEnd = this.inputBuffer.indexOf("\r\n\r\n");
-      if (headerEnd < 0) return;
-      const header = this.inputBuffer.subarray(0, headerEnd).toString("ascii");
-      const contentLength = Number(/(?:^|\r\n)Content-Length:\s*(\d+)/i.exec(header)?.[1]);
-      if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
-        this.inputBuffer = this.inputBuffer.subarray(headerEnd + 4);
-        continue;
-      }
-      const bodyStart = headerEnd + 4;
-      if (this.inputBuffer.length < bodyStart + contentLength) return;
-      const body = this.inputBuffer.subarray(bodyStart, bodyStart + contentLength);
-      this.inputBuffer = this.inputBuffer.subarray(bodyStart + contentLength);
+    for (const body of this.reader.push(chunk)) {
       try {
         const message = JSON.parse(body.toString("utf8")) as JsonRpcMessage;
         this.queue = this.queue
