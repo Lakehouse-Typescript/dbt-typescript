@@ -112,7 +112,7 @@ Project options:
   --vars <yaml>           Project variables as a YAML mapping
   --version-check         Check project and package dbt version compatibility
   --no-version-check      Skip project and package dbt version compatibility checks
-  -h, --help              Display this help
+  -h, --help              Show this help
   -V, --version           Print the MetricFlow version`;
 
 function splitNames(value: string): string[] {

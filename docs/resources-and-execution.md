@@ -1,5 +1,9 @@
 # Resources and execution
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Exposures, groups, and semantic resources](#exposures-groups-and-semantic-resources) · [Snowflake analytics companion](#snowflake-analytics-companion) · [Hooks, macros, and checks](#hooks-macros-and-checks) · [Artifacts and inspection](#artifacts-and-inspection) · [Freshness](#freshness)
+
 ## Exposures, groups, and semantic resources
 
 Exposure metadata is discovered from model property YAML files, written to the manifest and documentation page, and connected to its `ref()` and `source()` dependencies. Use `dbt ls --select +exposure:<name>` to inspect an exposure and its upstream resources; `run`, `build`, `test`, `compile`, `seed`, and freshness selection use the same dependency graph.

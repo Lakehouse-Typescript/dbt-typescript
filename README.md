@@ -8,7 +8,7 @@ Node.js 22.15+ · [`dbt-typescript` on npm](https://www.npmjs.com/package/dbt-ty
 
 ## Quick start
 
-In a fresh directory, create a project called `analytics`. Choose DuckDB when `dbt init` asks you to set up a local profile.
+Build the `analytics.example` view locally. Start in a fresh directory and create a project called `analytics`. Choose DuckDB when `dbt init` asks you to set up a local profile.
 
 ```sh
 npm install --global dbt-typescript @duckdb/node-api
@@ -43,13 +43,26 @@ The script passes the exit code back to your shell. Use `node parse.mjs && dbt r
 
 ## Command line
 
-Use `dbt --help` for options and `dbt --version` to check the installed version.
+Run `dbt --help` to see available options. Run `dbt --version` to check the installed version.
 
 From `analytics`, run `dbt ls --resource-type model` to list models before building them. Use `mf --help` for the separate MetricFlow commands. The [order report](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/order-lineage.md) follows two models into a lineage graph.
 
 [Command line](docs/cli.md) · [Project configuration](docs/project-configuration.md) · [Adapters and development](https://github.com/Lakehouse-Typescript/dbt-typescript/blob/main/GUIDE.md) · [All guides](docs/README.md)
 
 ## Install from source
+
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `dbt`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+Run `npm run` to list the other tools. For example, `npm run --silent cli:mf -- --help` shows the options for `mf`.
+
+### Test the npm archive
 
 From the repository root, install this checkout in a temporary project. The installed `dbt` command reports its compatibility version.
 

@@ -1,5 +1,7 @@
 # Development guide
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 This guide covers the local build, quality checks, and test layout for contributors.
 
 ## Set up the repository

@@ -61,7 +61,7 @@ Options:
   --profiles-dir <path> Directory containing profiles.yml
   --profile <name>      Profile to load
   --target <name>       Profile target
-  --help                Display this help
+  --help                Show this help
   --version             Display the package version`;
 
 function parseArguments(argv: string[]): SnowflakeAnalyticsArguments {

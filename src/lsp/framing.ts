@@ -1,6 +1,7 @@
 /** Language Server Protocol lengths count UTF-8 bytes, including across reads. */
 export class MessageReader {
-  private header: Buffer = Buffer.alloc(0);
+  private readonly headerParts: Buffer[] = [];
+  private suffix = 0;
   private remaining = 0;
   private readonly parts: Buffer[] = [];
 
@@ -8,17 +9,25 @@ export class MessageReader {
     let bytes = chunk;
     while (bytes.length > 0) {
       if (this.remaining === 0) {
-        const previous = this.header.length;
-        if (previous > 0) bytes = Buffer.concat([this.header, bytes]);
-        const end = bytes.indexOf("\r\n\r\n", Math.max(0, previous - 3));
-        if (end < 0) {
-          this.header = bytes;
-          return;
+        const end = this.headerParts.length === 0 ? bytes.indexOf("\r\n\r\n") : -1;
+        let header: string;
+        if (end >= 0) {
+          header = bytes.toString("ascii", 0, end);
+          bytes = bytes.subarray(end + 4);
+        } else {
+          // Carry the last four bytes across reads without copying the following body.
+          let used = 0;
+          while (used < bytes.length && this.suffix !== 0x0d0a0d0a) {
+            this.suffix = (this.suffix << 8) | bytes[used++]!;
+          }
+          this.headerParts.push(used === bytes.length ? bytes : bytes.subarray(0, used));
+          if (this.suffix !== 0x0d0a0d0a) return;
+          header = Buffer.concat(this.headerParts).toString("ascii").slice(0, -4);
+          this.headerParts.length = 0;
+          this.suffix = 0;
+          bytes = bytes.subarray(used);
         }
-        const header = bytes.toString("ascii", 0, end);
-        this.header = Buffer.alloc(0);
-        bytes = bytes.subarray(end + 4);
-        const length = Number(/(?:^|\r\n)Content-Length:\s*(\d+)/i.exec(header)?.[1]);
+        const length = Number(/(?:^|\r\n)Content-Length:[ \t]*(\d+)[ \t]*(?:\r\n|$)/i.exec(header)?.[1]);
         if (!Number.isSafeInteger(length)) continue;
         this.remaining = length;
       }

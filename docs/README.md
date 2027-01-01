@@ -1,5 +1,7 @@
 # Documentation
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 Explore the project documentation by topic:
 
 - [Install and run](../README.md#install-and-run)

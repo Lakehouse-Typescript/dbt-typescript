@@ -1,5 +1,9 @@
 # Warehouse support
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Materializations and relations](#materializations-and-relations) · [Snapshot history](#snapshot-history) · [Python models and distributed execution](#python-models-and-distributed-execution) · [ADBC warehouse connections](#adbc-warehouse-connections) · [Salesforce Data 360](#salesforce-data-360)
+
 ## Materializations and relations
 
 [DataFusion](datafusion.md) builds seeds, views, tables and incremental models in a shared session or a local Arrow catalog.

@@ -1382,3 +1382,15 @@ test("language server framing handles split UTF-8, adjacent messages and partial
     assert.deepEqual(bodies.map((body) => JSON.parse(body.toString("utf8"))), messages);
   }
 });
+
+test("language server skips malformed lengths without consuming the next frame", async () => {
+  const { MessageReader } = await import("../dist/lsp/framing.js");
+  for (const invalid of ["3xyz", "3.5", "\r\n3"]) {
+    const wire = Buffer.from("Content-Length: " + invalid + "\r\n\r\ncontent-length:\t2 \r\n\r\n{}");
+    for (let split = 0; split <= wire.length; split++) {
+      const reader = new MessageReader();
+      const bodies = [...reader.push(wire.subarray(0, split)), ...reader.push(wire.subarray(split))];
+      assert.deepEqual(bodies.map((body) => body.toString()), ["{}"]);
+    }
+  }
+});

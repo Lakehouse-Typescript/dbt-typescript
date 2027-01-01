@@ -1,5 +1,7 @@
 # SQL analysis and selection
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 ## Static analysis
 
 Rendered model SQL uses `baseline` analysis by default. Baseline checks SQL syntax and reports findings as warnings. Use `--static-analysis strict` to validate selected models and their upstream model schemas before materialization; strict analysis also derives column types and column lineage for Information Schema artifacts. Seed types are inferred from the full CSV, with configured `column_types` and YAML column types taking precedence. During `dbt test` and `dbt build`, strict analysis checks unit-test model SQL against each test's fixture schema and analyzes SQL fixtures before execution. Use `--static-analysis off` to skip analysis for a command. The CLI flag overrides model configuration, and `DBT_STATIC_ANALYSIS` sets the command-wide mode.

@@ -1,5 +1,7 @@
 # Packages and project layout
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 ## Packages
 
 Declare dependencies in `packages.yml` or `dependencies.yml`, then run `dbt deps`. Package Hub, Git, private Git, local project, and tarball dependencies are installed under `dbt_packages/` by default. A tarball dependency can set `name` to choose its folder inside that directory. The command writes `package-lock.yml` with resolved versions and revisions so future installs use the same package set. Set `packages-install-path` in `dbt_project.yml` to choose another installation directory.

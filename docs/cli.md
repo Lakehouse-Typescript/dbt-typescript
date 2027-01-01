@@ -1,5 +1,7 @@
 # Command line
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 Use Node.js 22.15 or newer. Install `dbt-typescript` globally or use the
 package in a project. Run `dbt` for project commands and `mf` for MetricFlow.
 The aliases are `dbt-ts` and `dbt-typescript` for dbt, and `mf-ts` and

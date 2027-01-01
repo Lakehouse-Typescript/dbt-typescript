@@ -37,6 +37,8 @@
     "mf-typescript": "dist/mf.js"
   },
   "files": [
+    "!dist/build-docs.js",
+    "!dist/build-docs.d.ts",
     "dist/",
     "!dist/**/*.map",
     "README.md",
@@ -90,6 +92,8 @@
     "./package.json": "./package.json"
   },
   "scripts": {
+    "cli": "node dist/cli.js",
+    "cli:mf": "node dist/mf.js",
     "prepack": "npm run build -- --sourceMap false",
     "build": "tsc -p tsconfig.json",
     "postbuild": "node dist/build-docs.js",

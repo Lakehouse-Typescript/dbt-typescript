@@ -1,6 +1,8 @@
 # dbt adapters, APIs and development
 
-[Quick start](README.md) · [Resource cleanup](#resource-cleanup) · [Development](#development) · [Partial parsing](#trace-a-partial-parse)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
+
+[Resource cleanup](#resource-cleanup) · [Development](#development) · [Partial parsing](#trace-a-partial-parse)
 
 ## CLI and adapter setup
 
