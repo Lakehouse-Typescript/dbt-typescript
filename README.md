@@ -1,4 +1,4 @@
-# dbt TypeScript
+# dbt TypeScript - Compile Jinja templates and run SQL models in Node.js
 
 Build dbt models from TypeScript or the command line in Node.js. You can render Jinja templates, inspect model dependencies and run selected SQL models with DuckDB, DataFusion, PostgreSQL or Apache Arrow ADBC.
 
